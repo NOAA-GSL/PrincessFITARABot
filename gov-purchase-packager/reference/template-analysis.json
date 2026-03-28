@@ -1,0 +1,2068 @@
+{
+  "excel": {
+    "IGCE-template.xlsx": {
+      "Summary": [
+        {
+          "cell": "A1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 1
+        },
+        {
+          "cell": "A4",
+          "label": "START HERE: Enter Procurement Data below.",
+          "row": 4,
+          "col": 1
+        },
+        {
+          "cell": "A5",
+          "label": "PROCUREMENT DATA",
+          "row": 5,
+          "col": 1
+        },
+        {
+          "cell": "A6",
+          "label": "Procurement Name:",
+          "row": 6,
+          "col": 1
+        },
+        {
+          "cell": "A7",
+          "label": "Contract Type:",
+          "row": 7,
+          "col": 1
+        },
+        {
+          "cell": "A8",
+          "label": "Requisition Number:",
+          "row": 8,
+          "col": 1
+        },
+        {
+          "cell": "A9",
+          "label": "Contact Name:",
+          "row": 9,
+          "col": 1
+        },
+        {
+          "cell": "A10",
+          "label": "Contact Number:",
+          "row": 10,
+          "col": 1
+        },
+        {
+          "cell": "A11",
+          "label": "Field Delegate:",
+          "row": 11,
+          "col": 1
+        },
+        {
+          "cell": "C11",
+          "label": "Field Delegate Name Goes Here (if used)",
+          "row": 11,
+          "col": 3
+        },
+        {
+          "cell": "A12",
+          "label": "Period of Performance:",
+          "row": 12,
+          "col": 1
+        },
+        {
+          "cell": "A15",
+          "label": "SUMMARY DATA",
+          "row": 15,
+          "col": 1
+        },
+        {
+          "cell": "E15",
+          "label": "TOTAL",
+          "row": 15,
+          "col": 5
+        },
+        {
+          "cell": "F15",
+          "label": "WITH NOAALINK FEE",
+          "row": 15,
+          "col": 6
+        },
+        {
+          "cell": "A16",
+          "label": "BASE YEAR SUBTOTAL:",
+          "row": 16,
+          "col": 1
+        },
+        {
+          "cell": "F16",
+          "label": "=E16*1.03",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "A17",
+          "label": "OPTION YEAR 1 SUBTOTAL:",
+          "row": 17,
+          "col": 1
+        },
+        {
+          "cell": "F17",
+          "label": "=E17*1.03",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "A18",
+          "label": "OPTION YEAR 2 SUBTOTAL:",
+          "row": 18,
+          "col": 1
+        },
+        {
+          "cell": "F18",
+          "label": "=E18*1.03",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "A19",
+          "label": "OPTION YEAR 3 SUBTOTAL:",
+          "row": 19,
+          "col": 1
+        },
+        {
+          "cell": "F19",
+          "label": "=E19*1.03",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "A20",
+          "label": "OPTION YEAR 4 SUBTOTAL:",
+          "row": 20,
+          "col": 1
+        },
+        {
+          "cell": "F20",
+          "label": "=E20*1.03",
+          "row": 20,
+          "col": 6
+        },
+        {
+          "cell": "A21",
+          "label": "PROCUREMENT TOTAL:",
+          "row": 21,
+          "col": 1
+        },
+        {
+          "cell": "E21",
+          "label": "=SUM(E16:E20)",
+          "row": 21,
+          "col": 5
+        },
+        {
+          "cell": "F21",
+          "label": "=SUM(F16:F20)",
+          "row": 21,
+          "col": 6
+        },
+        {
+          "cell": "A23",
+          "label": "INSTRUCTIONS",
+          "row": 23,
+          "col": 1
+        },
+        {
+          "cell": "A24",
+          "label": "Enter Procurement Data in the Procurement Data section above.",
+          "row": 24,
+          "col": 1
+        },
+        {
+          "cell": "A27",
+          "label": "If applicable, enter Basis for Estimate and Assumptions in the space below.",
+          "row": 27,
+          "col": 1
+        },
+        {
+          "cell": "A29",
+          "label": "BASIS FOR ESTIMATE AND ASSUMPTIONS",
+          "row": 29,
+          "col": 1
+        }
+      ],
+      "Base Year": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "BASE YEAR: 2/14/26 - 2/13/27",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Base Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=+D9*E9",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=+D10*E10",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=+D11*E11",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "B12",
+          "label": "SUBTOTAL",
+          "row": 12,
+          "col": 2
+        },
+        {
+          "cell": "F12",
+          "label": "=SUM(F9:F11)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B14",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 14,
+          "col": 2
+        },
+        {
+          "cell": "F16",
+          "label": "=(D16*E16)",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "F19",
+          "label": "=(D19*E19)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "F20",
+          "label": "=(D20*E20)",
+          "row": 20,
+          "col": 6
+        },
+        {
+          "cell": "F21",
+          "label": "=(D21*E21)",
+          "row": 21,
+          "col": 6
+        },
+        {
+          "cell": "F22",
+          "label": "=(D22*E22)",
+          "row": 22,
+          "col": 6
+        },
+        {
+          "cell": "F23",
+          "label": "=(D23*E23)",
+          "row": 23,
+          "col": 6
+        },
+        {
+          "cell": "B24",
+          "label": "SUBTOTAL",
+          "row": 24,
+          "col": 2
+        },
+        {
+          "cell": "F24",
+          "label": "=SUM(F16:F23)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "B26",
+          "label": "SOFTWARE PURCHASES",
+          "row": 26,
+          "col": 2
+        },
+        {
+          "cell": "F28",
+          "label": "=(D28*E28)",
+          "row": 28,
+          "col": 6
+        },
+        {
+          "cell": "H28",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 28,
+          "col": 8
+        },
+        {
+          "cell": "F29",
+          "label": "=(D29*E29)",
+          "row": 29,
+          "col": 6
+        },
+        {
+          "cell": "F30",
+          "label": "=(D30*E30)",
+          "row": 30,
+          "col": 6
+        },
+        {
+          "cell": "F31",
+          "label": "=(D31*E31)",
+          "row": 31,
+          "col": 6
+        },
+        {
+          "cell": "B32",
+          "label": "SUBTOTAL",
+          "row": 32,
+          "col": 2
+        },
+        {
+          "cell": "F32",
+          "label": "=SUM(F28:F31)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "B34",
+          "label": "OTHER DIRECT COST",
+          "row": 34,
+          "col": 2
+        },
+        {
+          "cell": "F37",
+          "label": "=(D37*E37)",
+          "row": 37,
+          "col": 6
+        },
+        {
+          "cell": "F38",
+          "label": "=(D38*E38)",
+          "row": 38,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "B40",
+          "label": "SUBTOTAL",
+          "row": 40,
+          "col": 2
+        },
+        {
+          "cell": "F40",
+          "label": "=SUM(F37:F39)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "F44",
+          "label": "=(D44*E44)",
+          "row": 44,
+          "col": 6
+        },
+        {
+          "cell": "F45",
+          "label": "=(D45*E45)",
+          "row": 45,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "B47",
+          "label": "SUBTOTAL",
+          "row": 47,
+          "col": 2
+        },
+        {
+          "cell": "F47",
+          "label": "=SUM(F44:F46)",
+          "row": 47,
+          "col": 6
+        }
+      ],
+      "Option Year 1": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "OPTION YEAR 1: MM-DD-YY - MM-DD-YY",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Option Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=(D9*E9)",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=(D10*E10)",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=(D11*E11)",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "B12",
+          "label": "SUBTOTAL",
+          "row": 12,
+          "col": 2
+        },
+        {
+          "cell": "F12",
+          "label": "=SUM(F9:F11)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B14",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 14,
+          "col": 2
+        },
+        {
+          "cell": "F16",
+          "label": "=(D16*E16)",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "B19",
+          "label": "SUBTOTAL",
+          "row": 19,
+          "col": 2
+        },
+        {
+          "cell": "F19",
+          "label": "=SUM(F16:F18)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "B21",
+          "label": "SOFTWARE PURCHASES",
+          "row": 21,
+          "col": 2
+        },
+        {
+          "cell": "F23",
+          "label": "=(D23*E23)",
+          "row": 23,
+          "col": 6
+        },
+        {
+          "cell": "H23",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 23,
+          "col": 8
+        },
+        {
+          "cell": "F24",
+          "label": "=(D24*E24)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "F25",
+          "label": "=(D25*E25)",
+          "row": 25,
+          "col": 6
+        },
+        {
+          "cell": "B26",
+          "label": "SUBTOTAL",
+          "row": 26,
+          "col": 2
+        },
+        {
+          "cell": "F26",
+          "label": "=SUM(F23:F25)",
+          "row": 26,
+          "col": 6
+        },
+        {
+          "cell": "B28",
+          "label": "OTHER DIRECT COST",
+          "row": 28,
+          "col": 2
+        },
+        {
+          "cell": "F31",
+          "label": "=(D31*E31)",
+          "row": 31,
+          "col": 6
+        },
+        {
+          "cell": "F32",
+          "label": "=(D32*E32)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "F33",
+          "label": "=(D33*E33)",
+          "row": 33,
+          "col": 6
+        },
+        {
+          "cell": "B34",
+          "label": "SUBTOTAL",
+          "row": 34,
+          "col": 2
+        },
+        {
+          "cell": "F34",
+          "label": "=SUM(F31:F33)",
+          "row": 34,
+          "col": 6
+        },
+        {
+          "cell": "F38",
+          "label": "=(D38*E38)",
+          "row": 38,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "F40",
+          "label": "=(D40*E40)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "B41",
+          "label": "SUBTOTAL",
+          "row": 41,
+          "col": 2
+        },
+        {
+          "cell": "F41",
+          "label": "=SUM(F38:F40)",
+          "row": 41,
+          "col": 6
+        },
+        {
+          "cell": "F45",
+          "label": "=(D45*E45)",
+          "row": 45,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "F47",
+          "label": "=(D47*E47)",
+          "row": 47,
+          "col": 6
+        },
+        {
+          "cell": "B48",
+          "label": "SUBTOTAL",
+          "row": 48,
+          "col": 2
+        },
+        {
+          "cell": "F48",
+          "label": "=SUM(F45:F47)",
+          "row": 48,
+          "col": 6
+        },
+        {
+          "cell": "B50",
+          "label": "FY TOTAL",
+          "row": 50,
+          "col": 2
+        }
+      ],
+      "Option Year 2": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "OPTION YEAR 2: MM-DD-YY - MM-DD-YY",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Option Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=(D9*E9)",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=(D10*E10)",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=(D11*E11)",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "B12",
+          "label": "SUBTOTAL",
+          "row": 12,
+          "col": 2
+        },
+        {
+          "cell": "F12",
+          "label": "=SUM(F9:F11)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B14",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 14,
+          "col": 2
+        },
+        {
+          "cell": "F16",
+          "label": "=(D16*E16)",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "B19",
+          "label": "SUBTOTAL",
+          "row": 19,
+          "col": 2
+        },
+        {
+          "cell": "F19",
+          "label": "=SUM(F16:F18)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "B21",
+          "label": "SOFTWARE PURCHASES",
+          "row": 21,
+          "col": 2
+        },
+        {
+          "cell": "F23",
+          "label": "=(D23*E23)",
+          "row": 23,
+          "col": 6
+        },
+        {
+          "cell": "H23",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 23,
+          "col": 8
+        },
+        {
+          "cell": "F24",
+          "label": "=(D24*E24)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "F25",
+          "label": "=(D25*E25)",
+          "row": 25,
+          "col": 6
+        },
+        {
+          "cell": "B26",
+          "label": "SUBTOTAL",
+          "row": 26,
+          "col": 2
+        },
+        {
+          "cell": "F26",
+          "label": "=SUM(F23:F25)",
+          "row": 26,
+          "col": 6
+        },
+        {
+          "cell": "B28",
+          "label": "OTHER DIRECT COST",
+          "row": 28,
+          "col": 2
+        },
+        {
+          "cell": "F31",
+          "label": "=(D31*E31)",
+          "row": 31,
+          "col": 6
+        },
+        {
+          "cell": "F32",
+          "label": "=(D32*E32)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "F33",
+          "label": "=(D33*E33)",
+          "row": 33,
+          "col": 6
+        },
+        {
+          "cell": "B34",
+          "label": "SUBTOTAL",
+          "row": 34,
+          "col": 2
+        },
+        {
+          "cell": "F34",
+          "label": "=SUM(F31:F33)",
+          "row": 34,
+          "col": 6
+        },
+        {
+          "cell": "F38",
+          "label": "=(D38*E38)",
+          "row": 38,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "F40",
+          "label": "=(D40*E40)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "B41",
+          "label": "SUBTOTAL",
+          "row": 41,
+          "col": 2
+        },
+        {
+          "cell": "F41",
+          "label": "=SUM(F38:F40)",
+          "row": 41,
+          "col": 6
+        },
+        {
+          "cell": "F45",
+          "label": "=(D45*E45)",
+          "row": 45,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "F47",
+          "label": "=(D47*E47)",
+          "row": 47,
+          "col": 6
+        },
+        {
+          "cell": "B48",
+          "label": "SUBTOTAL",
+          "row": 48,
+          "col": 2
+        },
+        {
+          "cell": "F48",
+          "label": "=SUM(F45:F47)",
+          "row": 48,
+          "col": 6
+        },
+        {
+          "cell": "B50",
+          "label": "FY TOTAL",
+          "row": 50,
+          "col": 2
+        }
+      ],
+      "Option Year 3": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "OPTION YEAR 3: MM-DD-YY - MM-DD-YY",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Option Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=(D9*E9)",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=(D10*E10)",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=(D11*E11)",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "B12",
+          "label": "SUBTOTAL",
+          "row": 12,
+          "col": 2
+        },
+        {
+          "cell": "F12",
+          "label": "=SUM(F9:F11)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B14",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 14,
+          "col": 2
+        },
+        {
+          "cell": "F16",
+          "label": "=(D16*E16)",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "B19",
+          "label": "SUBTOTAL",
+          "row": 19,
+          "col": 2
+        },
+        {
+          "cell": "F19",
+          "label": "=SUM(F16:F18)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "B21",
+          "label": "SOFTWARE PURCHASES",
+          "row": 21,
+          "col": 2
+        },
+        {
+          "cell": "F23",
+          "label": "=(D23*E23)",
+          "row": 23,
+          "col": 6
+        },
+        {
+          "cell": "H23",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 23,
+          "col": 8
+        },
+        {
+          "cell": "F24",
+          "label": "=(D24*E24)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "F25",
+          "label": "=(D25*E25)",
+          "row": 25,
+          "col": 6
+        },
+        {
+          "cell": "B26",
+          "label": "SUBTOTAL",
+          "row": 26,
+          "col": 2
+        },
+        {
+          "cell": "F26",
+          "label": "=SUM(F23:F25)",
+          "row": 26,
+          "col": 6
+        },
+        {
+          "cell": "B28",
+          "label": "OTHER DIRECT COST",
+          "row": 28,
+          "col": 2
+        },
+        {
+          "cell": "F31",
+          "label": "=(D31*E31)",
+          "row": 31,
+          "col": 6
+        },
+        {
+          "cell": "F32",
+          "label": "=(D32*E32)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "F33",
+          "label": "=(D33*E33)",
+          "row": 33,
+          "col": 6
+        },
+        {
+          "cell": "B34",
+          "label": "SUBTOTAL",
+          "row": 34,
+          "col": 2
+        },
+        {
+          "cell": "F34",
+          "label": "=SUM(F31:F33)",
+          "row": 34,
+          "col": 6
+        },
+        {
+          "cell": "F38",
+          "label": "=(D38*E38)",
+          "row": 38,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "F40",
+          "label": "=(D40*E40)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "B41",
+          "label": "SUBTOTAL",
+          "row": 41,
+          "col": 2
+        },
+        {
+          "cell": "F41",
+          "label": "=SUM(F38:F40)",
+          "row": 41,
+          "col": 6
+        },
+        {
+          "cell": "F45",
+          "label": "=(D45*E45)",
+          "row": 45,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "F47",
+          "label": "=(D47*E47)",
+          "row": 47,
+          "col": 6
+        },
+        {
+          "cell": "B48",
+          "label": "SUBTOTAL",
+          "row": 48,
+          "col": 2
+        },
+        {
+          "cell": "F48",
+          "label": "=SUM(F45:F47)",
+          "row": 48,
+          "col": 6
+        },
+        {
+          "cell": "B50",
+          "label": "FY TOTAL",
+          "row": 50,
+          "col": 2
+        }
+      ],
+      "Option Year 4": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "OPTION YEAR 4: MM-DD-YY - MM-DD-YY",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Option Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=(D9*E9)",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=(D10*E10)",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=(D11*E11)",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "B12",
+          "label": "SUBTOTAL",
+          "row": 12,
+          "col": 2
+        },
+        {
+          "cell": "F12",
+          "label": "=SUM(F9:F11)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B14",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 14,
+          "col": 2
+        },
+        {
+          "cell": "F16",
+          "label": "=(D16*E16)",
+          "row": 16,
+          "col": 6
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "B19",
+          "label": "SUBTOTAL",
+          "row": 19,
+          "col": 2
+        },
+        {
+          "cell": "F19",
+          "label": "=SUM(F16:F18)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "B21",
+          "label": "SOFTWARE PURCHASES",
+          "row": 21,
+          "col": 2
+        },
+        {
+          "cell": "F23",
+          "label": "=(D23*E23)",
+          "row": 23,
+          "col": 6
+        },
+        {
+          "cell": "H23",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 23,
+          "col": 8
+        },
+        {
+          "cell": "F24",
+          "label": "=(D24*E24)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "F25",
+          "label": "=(D25*E25)",
+          "row": 25,
+          "col": 6
+        },
+        {
+          "cell": "B26",
+          "label": "SUBTOTAL",
+          "row": 26,
+          "col": 2
+        },
+        {
+          "cell": "F26",
+          "label": "=SUM(F23:F25)",
+          "row": 26,
+          "col": 6
+        },
+        {
+          "cell": "B28",
+          "label": "OTHER DIRECT COST",
+          "row": 28,
+          "col": 2
+        },
+        {
+          "cell": "F31",
+          "label": "=(D31*E31)",
+          "row": 31,
+          "col": 6
+        },
+        {
+          "cell": "F32",
+          "label": "=(D32*E32)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "F33",
+          "label": "=(D33*E33)",
+          "row": 33,
+          "col": 6
+        },
+        {
+          "cell": "B34",
+          "label": "SUBTOTAL",
+          "row": 34,
+          "col": 2
+        },
+        {
+          "cell": "F34",
+          "label": "=SUM(F31:F33)",
+          "row": 34,
+          "col": 6
+        },
+        {
+          "cell": "F38",
+          "label": "=(D38*E38)",
+          "row": 38,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "F40",
+          "label": "=(D40*E40)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "B41",
+          "label": "SUBTOTAL",
+          "row": 41,
+          "col": 2
+        },
+        {
+          "cell": "F41",
+          "label": "=SUM(F38:F40)",
+          "row": 41,
+          "col": 6
+        },
+        {
+          "cell": "F45",
+          "label": "=(D45*E45)",
+          "row": 45,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "F47",
+          "label": "=(D47*E47)",
+          "row": 47,
+          "col": 6
+        },
+        {
+          "cell": "B48",
+          "label": "SUBTOTAL",
+          "row": 48,
+          "col": 2
+        },
+        {
+          "cell": "F48",
+          "label": "=SUM(F45:F47)",
+          "row": 48,
+          "col": 6
+        },
+        {
+          "cell": "B50",
+          "label": "FY TOTAL",
+          "row": 50,
+          "col": 2
+        }
+      ],
+      "Sample": [
+        {
+          "cell": "B1",
+          "label": "INDEPENDENT GOVERNMENT COST ESTIMATE",
+          "row": 1,
+          "col": 2
+        },
+        {
+          "cell": "H1",
+          "label": "DIRECTIONS",
+          "row": 1,
+          "col": 8
+        },
+        {
+          "cell": "B2",
+          "label": "BASE YEAR: 10-01-14 - 09-30-15",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "cell": "H2",
+          "label": "Enter Option Year POP in cell B2",
+          "row": 2,
+          "col": 8
+        },
+        {
+          "cell": "B7",
+          "label": "DIRECT LABOR (BURDENED RATES)",
+          "row": 7,
+          "col": 2
+        },
+        {
+          "cell": "F9",
+          "label": "=(D9*E9)",
+          "row": 9,
+          "col": 6
+        },
+        {
+          "cell": "F10",
+          "label": "=(D10*E10)",
+          "row": 10,
+          "col": 6
+        },
+        {
+          "cell": "F11",
+          "label": "=(D11*E11)",
+          "row": 11,
+          "col": 6
+        },
+        {
+          "cell": "F12",
+          "label": "=(D12*E12)",
+          "row": 12,
+          "col": 6
+        },
+        {
+          "cell": "B13",
+          "label": "SUBTOTAL",
+          "row": 13,
+          "col": 2
+        },
+        {
+          "cell": "F13",
+          "label": "=SUM(F9:F11)",
+          "row": 13,
+          "col": 6
+        },
+        {
+          "cell": "B15",
+          "label": "EQUIPMENT PURCHASES",
+          "row": 15,
+          "col": 2
+        },
+        {
+          "cell": "F17",
+          "label": "=(D17*E17)",
+          "row": 17,
+          "col": 6
+        },
+        {
+          "cell": "F18",
+          "label": "=(D18*E18)",
+          "row": 18,
+          "col": 6
+        },
+        {
+          "cell": "F19",
+          "label": "=(D19*E19)",
+          "row": 19,
+          "col": 6
+        },
+        {
+          "cell": "B20",
+          "label": "SUBTOTAL",
+          "row": 20,
+          "col": 2
+        },
+        {
+          "cell": "F20",
+          "label": "=SUM(F17:F19)",
+          "row": 20,
+          "col": 6
+        },
+        {
+          "cell": "B22",
+          "label": "SOFTWARE PURCHASES",
+          "row": 22,
+          "col": 2
+        },
+        {
+          "cell": "H23",
+          "label": "ODCs in FFP contracts can be hardware and/or software, in which they are primarily part of turnkey solutions. Turnkey solutions are a type of system that can be easily implemented into current business processes. A turnkey solution is immediately ready to use upon implementation and is designed to fulfill a certain process such as billing, website design, training or content management.  With T&M contracts, ODCs are primarily supplies and spare parts.",
+          "row": 23,
+          "col": 8
+        },
+        {
+          "cell": "F24",
+          "label": "=(D24*E24)",
+          "row": 24,
+          "col": 6
+        },
+        {
+          "cell": "F25",
+          "label": "=(D25*E25)",
+          "row": 25,
+          "col": 6
+        },
+        {
+          "cell": "F26",
+          "label": "=(D26*E26)",
+          "row": 26,
+          "col": 6
+        },
+        {
+          "cell": "B27",
+          "label": "SUBTOTAL",
+          "row": 27,
+          "col": 2
+        },
+        {
+          "cell": "F27",
+          "label": "=SUM(F24:F26)",
+          "row": 27,
+          "col": 6
+        },
+        {
+          "cell": "B29",
+          "label": "OTHER DIRECT COST",
+          "row": 29,
+          "col": 2
+        },
+        {
+          "cell": "F32",
+          "label": "=(D32*E32)",
+          "row": 32,
+          "col": 6
+        },
+        {
+          "cell": "F33",
+          "label": "=(D33*E33)",
+          "row": 33,
+          "col": 6
+        },
+        {
+          "cell": "F34",
+          "label": "=(D34*E34)",
+          "row": 34,
+          "col": 6
+        },
+        {
+          "cell": "B35",
+          "label": "SUBTOTAL",
+          "row": 35,
+          "col": 2
+        },
+        {
+          "cell": "F35",
+          "label": "=SUM(F32:F34)",
+          "row": 35,
+          "col": 6
+        },
+        {
+          "cell": "F39",
+          "label": "=(D39*E39)",
+          "row": 39,
+          "col": 6
+        },
+        {
+          "cell": "F40",
+          "label": "=(D40*E40)",
+          "row": 40,
+          "col": 6
+        },
+        {
+          "cell": "F41",
+          "label": "=(D41*E41)",
+          "row": 41,
+          "col": 6
+        },
+        {
+          "cell": "B42",
+          "label": "SUBTOTAL",
+          "row": 42,
+          "col": 2
+        },
+        {
+          "cell": "F42",
+          "label": "=SUM(F39:F41)",
+          "row": 42,
+          "col": 6
+        },
+        {
+          "cell": "F46",
+          "label": "=(D46*E46)",
+          "row": 46,
+          "col": 6
+        },
+        {
+          "cell": "F47",
+          "label": "=(D47*E47)",
+          "row": 47,
+          "col": 6
+        },
+        {
+          "cell": "F48",
+          "label": "=(D48*E48)",
+          "row": 48,
+          "col": 6
+        },
+        {
+          "cell": "B49",
+          "label": "SUBTOTAL",
+          "row": 49,
+          "col": 2
+        },
+        {
+          "cell": "F49",
+          "label": "=SUM(F46:F48)",
+          "row": 49,
+          "col": 6
+        }
+      ]
+    }
+  },
+  "docx": {
+    "BRAND OR SOLE SOURCE Blank Form.docx": [
+      {
+        "type": "paragraph",
+        "index": 3,
+        "text": "(AUTHORITY: FAR 13.106-1(b)(1))"
+      },
+      {
+        "type": "paragraph",
+        "index": 5,
+        "text": "Insert PR number here"
+      },
+      {
+        "type": "paragraph",
+        "index": 12,
+        "text": "Estimated value:"
+      },
+      {
+        "type": "paragraph",
+        "index": 15,
+        "text": "Expected delivery date:"
+      },
+      {
+        "type": "paragraph",
+        "index": 22,
+        "text": "Supporting rationale. Only one source or brand name is reasonably available as detailed below:"
+      },
+      {
+        "type": "paragraph",
+        "index": 42,
+        "text": "_____________________________________\u00a0\u00a0\u00a0 \t________________"
+      },
+      {
+        "type": "paragraph",
+        "index": 43,
+        "text": "Jennifer Fox\t\t\t\t\t\tDate"
+      },
+      {
+        "type": "paragraph",
+        "index": 49,
+        "text": "______________________________________\u00a0\u00a0\u00a0 \t________________"
+      },
+      {
+        "type": "paragraph",
+        "index": 50,
+        "text": "Date"
+      }
+    ],
+    "FY26 TEMPLATE Statement_Of_Need.docx": [
+      {
+        "type": "paragraph",
+        "index": 1,
+        "text": "Requisition Number:  [Insert Requisition Number here]"
+      },
+      {
+        "type": "paragraph",
+        "index": 3,
+        "text": "PURPOSE: [Insert purpose of requisition here]"
+      },
+      {
+        "type": "paragraph",
+        "index": 4,
+        "text": "SCOPE OR MISSION:"
+      },
+      {
+        "type": "paragraph",
+        "index": 5,
+        "text": "BACKGROUND: [Insert justification here]"
+      },
+      {
+        "type": "paragraph",
+        "index": 7,
+        "text": "TECHNICAL SPECIFICATIONS:"
+      },
+      {
+        "type": "paragraph",
+        "index": 8,
+        "text": "[Insert technical specifications here]"
+      },
+      {
+        "type": "paragraph",
+        "index": 10,
+        "text": "DELIVERY SCHEDULE:  [Insert delivery date here]"
+      },
+      {
+        "type": "paragraph",
+        "index": 11,
+        "text": "SPECIAL REQUIREMENTS:"
+      },
+      {
+        "type": "paragraph",
+        "index": 12,
+        "text": "POINTS OF CONTACT: Jenny Fox, Sr. IT Manager, NOAA Global Systems Laboratory"
+      },
+      {
+        "type": "paragraph",
+        "index": 13,
+        "text": "COST: [Insert cost here]"
+      }
+    ]
+  },
+  "pdf": {
+    "NOAA-Section 508-standards-checklist - prefilled template.pdf": [
+      {
+        "page": 0,
+        "line": 2,
+        "text": "System/Product Name:  ____________________________________________________"
+      },
+      {
+        "page": 0,
+        "line": 3,
+        "text": "Office:  _________________________________________________________________"
+      },
+      {
+        "page": 0,
+        "line": 4,
+        "text": "Contact Person:   ______________________________    Telephone: ________________"
+      },
+      {
+        "page": 0,
+        "line": 5,
+        "text": "Requisition No.  ______________________________"
+      },
+      {
+        "page": 0,
+        "line": 6,
+        "text": "Name of ICT Item:   ____________________________________________________"
+      },
+      {
+        "page": 0,
+        "line": 7,
+        "text": "Select all that apply:"
+      },
+      {
+        "page": 0,
+        "line": 38,
+        "text": "this form on the second page:"
+      },
+      {
+        "page": 2,
+        "line": 1,
+        "text": "Instructions:"
+      },
+      {
+        "page": 2,
+        "line": 3,
+        "text": "1. To determin e the applicable Section 508 ICT standards , refer t o this GSA web site :"
+      },
+      {
+        "page": 2,
+        "line": 4,
+        "text": "https://www.section508.gov/buy/dete rmine -ict-standards .  A description of the criteria"
+      },
+      {
+        "page": 2,
+        "line": 5,
+        "text": "associated with each of thes e standards is available here :"
+      },
+      {
+        "page": 2,
+        "line": 6,
+        "text": "https://www.access -board.gov/ict/#508 -chapter -1-application -and-administration . If"
+      },
+      {
+        "page": 2,
+        "line": 29,
+        "text": "to approve the requisition. (NOTE: If \u201cUndue Burden\u201d is identified as an exemption,"
+      },
+      {
+        "page": 2,
+        "line": 32,
+        "text": "A glossary of terms is set forth below:"
+      },
+      {
+        "page": 2,
+        "line": 42,
+        "text": "or their designees whose positions are Executive Level IV or above: The  departments of"
+      },
+      {
+        "page": 3,
+        "line": 2,
+        "text": "E103.4 Defined Terms:"
+      },
+      {
+        "page": 4,
+        "line": 16,
+        "text": "A document that is not: a Web page, embedded in a Web page,  or used in the rendering or"
+      },
+      {
+        "page": 4,
+        "line": 19,
+        "text": "Software that is not: a Web page, not embedded in a Web page, and not used in the rendering  or"
+      },
+      {
+        "page": 4,
+        "line": 30,
+        "text": "of platforms are: desktop operating systems; embedded operating  systems, including mobile"
+      },
+      {
+        "page": 5,
+        "line": 11,
+        "text": "TTY"
+      }
+    ],
+    "NOAALink_Worksheet_Form_GSL Template.pdf": [
+      {
+        "page": 0,
+        "line": 2,
+        "text": "NOAA"
+      },
+      {
+        "page": 0,
+        "line": 4,
+        "text": "Customer NOAA Line Office or Staff Office  or DOC Bureau :"
+      },
+      {
+        "page": 0,
+        "line": 5,
+        "text": "Customer Division or Branch Office:"
+      },
+      {
+        "page": 0,
+        "line": 6,
+        "text": "Customer Task Manager:"
+      },
+      {
+        "page": 0,
+        "line": 8,
+        "text": "Name:"
+      },
+      {
+        "page": 0,
+        "line": 9,
+        "text": "Phone:"
+      },
+      {
+        "page": 0,
+        "line": 10,
+        "text": "E-mail:"
+      },
+      {
+        "page": 0,
+        "line": 11,
+        "text": "Requisitioner:"
+      },
+      {
+        "page": 0,
+        "line": 14,
+        "text": "me:"
+      },
+      {
+        "page": 0,
+        "line": 15,
+        "text": "Phone:"
+      },
+      {
+        "page": 0,
+        "line": 16,
+        "text": "E-mail:"
+      },
+      {
+        "page": 0,
+        "line": 17,
+        "text": "Other Point of Contact (if applicable):"
+      },
+      {
+        "page": 0,
+        "line": 19,
+        "text": "Name:"
+      },
+      {
+        "page": 0,
+        "line": 20,
+        "text": "Phone:"
+      },
+      {
+        "page": 0,
+        "line": 21,
+        "text": "E-mail:"
+      },
+      {
+        "page": 0,
+        "line": 22,
+        "text": "Requirement Title:"
+      },
+      {
+        "page": 0,
+        "line": 24,
+        "text": "Requirement Description:"
+      },
+      {
+        "page": 1,
+        "line": 0,
+        "text": "Type of Requirements:"
+      },
+      {
+        "page": 1,
+        "line": 6,
+        "text": "FAAPS Number related to this Requirement:"
+      },
+      {
+        "page": 1,
+        "line": 8,
+        "text": "IT Investment Authorization (ITIA) Number :"
+      },
+      {
+        "page": 1,
+        "line": 9,
+        "text": "Investment Review Decision (IRD) Number :"
+      },
+      {
+        "page": 1,
+        "line": 10,
+        "text": "FISMA ID (s):"
+      },
+      {
+        "page": 1,
+        "line": 12,
+        "text": "Exhibit 300 Investment Name:"
+      },
+      {
+        "page": 1,
+        "line": 14,
+        "text": "What b est describes your requirement:"
+      },
+      {
+        "page": 1,
+        "line": 18,
+        "text": "Date of Expiration (mm/dd/ yyyy):"
+      },
+      {
+        "page": 1,
+        "line": 19,
+        "text": "Time Constraint (mm/dd/yyyy) :"
+      },
+      {
+        "page": 1,
+        "line": 21,
+        "text": "Estimated Life-cycle Cost :"
+      },
+      {
+        "page": 1,
+        "line": 23,
+        "text": "IT costs  included in Estimated Life-cycle  Cost :"
+      },
+      {
+        "page": 1,
+        "line": 24,
+        "text": "Estimated One-Year Cost  for this requisition:"
+      },
+      {
+        "page": 1,
+        "line": 29,
+        "text": "Cost of this requisition:"
+      },
+      {
+        "page": 2,
+        "line": 10,
+        "text": "Previous Contract Number:"
+      },
+      {
+        "page": 2,
+        "line": 11,
+        "text": "Previous Task Order:"
+      },
+      {
+        "page": 2,
+        "line": 12,
+        "text": "Previous Requisition Number:"
+      },
+      {
+        "page": 2,
+        "line": 13,
+        "text": "Previous Award Amount :"
+      },
+      {
+        "page": 2,
+        "line": 14,
+        "text": "Name of Previous Contractor:"
+      },
+      {
+        "page": 2,
+        "line": 15,
+        "text": "Previous Contract or Status:"
+      },
+      {
+        "page": 2,
+        "line": 18,
+        "text": "--------------- -- For NOAALink Program Office (NPO) Use Only: -----------------"
+      },
+      {
+        "page": 2,
+        "line": 19,
+        "text": "Contains Information Technology (IT):"
+      },
+      {
+        "page": 2,
+        "line": 22,
+        "text": "Details:"
+      },
+      {
+        "page": 3,
+        "line": 12,
+        "text": "Comments:"
+      },
+      {
+        "page": 3,
+        "line": 13,
+        "text": "Worksheet Status:"
+      },
+      {
+        "page": 3,
+        "line": 15,
+        "text": "Requisition  Number:"
+      },
+      {
+        "page": 3,
+        "line": 16,
+        "text": "Signature:"
+      }
+    ]
+  }
+}

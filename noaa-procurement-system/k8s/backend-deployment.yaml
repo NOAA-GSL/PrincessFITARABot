@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: noaa-procurement-backend
+  namespace: noaa-procurement
+  labels:
+    app: noaa-procurement-backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: noaa-procurement-backend
+  template:
+    metadata:
+      labels:
+        app: noaa-procurement-backend
+    spec:
+      containers:
+      - name: backend
+        image: noaa-procurement/backend:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: noaa-procurement-config
+        - secretRef:
+            name: noaa-procurement-secrets
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /api/health/ready
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: uploads
+          mountPath: /app/uploads
+        - name: output
+          mountPath: /app/output
+      volumes:
+      - name: uploads
+        persistentVolumeClaim:
+          claimName: noaa-uploads-pvc
+      - name: output
+        persistentVolumeClaim:
+          claimName: noaa-output-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: noaa-procurement-backend
+  namespace: noaa-procurement
+spec:
+  selector:
+    app: noaa-procurement-backend
+  ports:
+  - port: 8000
+    targetPort: 8000
+    name: http
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: noaa-uploads-pvc
+  namespace: noaa-procurement
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: noaa-output-pvc
+  namespace: noaa-procurement
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi

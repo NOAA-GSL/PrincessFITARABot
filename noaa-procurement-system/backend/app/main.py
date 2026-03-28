@@ -1,0 +1,81 @@
+"""FastAPI application entry point."""
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from app.config import get_settings
+from app.api.routes import health, intake, quotes, packages
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan handler for startup/shutdown."""
+    # Startup
+    logger.info(f"Starting {settings.APP_NAME} v1.0.0")
+    logger.info(f"Environment: {settings.APP_ENV}")
+    logger.info(f"LLM Provider: {settings.LLM_PROVIDER}")
+
+    # Create required directories
+    for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
+        Path(dir_path).mkdir(parents=True, exist_ok=True)
+
+    yield
+
+    # Shutdown
+    logger.info("Shutting down application")
+
+
+def create_app() -> FastAPI:
+    """Create and configure FastAPI application."""
+    app = FastAPI(
+        title=settings.APP_NAME,
+        description="Automated NOAA procurement package generation system",
+        version="1.0.0",
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+
+    # CORS middleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Include routers
+    app.include_router(health.router, prefix=settings.API_V1_PREFIX, tags=["Health"])
+    app.include_router(intake.router, prefix=settings.API_V1_PREFIX, tags=["Intake"])
+    app.include_router(quotes.router, prefix=settings.API_V1_PREFIX, tags=["Quotes"])
+    app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=settings.DEBUG,
+    )

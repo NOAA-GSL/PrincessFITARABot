@@ -1,0 +1,102 @@
+{
+  "form_name": "FY26 Contracts/IAA Attachment B",
+  "form_file": "FY26_Contracts_IAA-Attachment B_Template.docx",
+  "description": "FY26 Contracts IAA Attachment B template for NOAA procurement packages",
+  "field_mappings": {
+    "from_intake_data": {
+      "title": {
+        "placeholder": "GSL - <Procurement Name/Title>",
+        "source": "procurement_name",
+        "format": "GSL - {value}"
+      },
+      "recipient": {
+        "placeholder": "<Vendor from Quote>",
+        "source": "vendor_name",
+        "fallback": "quote_data.vendor"
+      },
+      "piid": {
+        "placeholder": "<PR Number>",
+        "source": "requisition_number"
+      },
+      "requested_amount": {
+        "placeholder": "<Amount from Quote>",
+        "source": "estimated_value",
+        "format": "${value}"
+      },
+      "approval_required_by": {
+        "placeholder": "<2 weeks before start date>",
+        "source": "base_year_start",
+        "transform": "subtract_14_days"
+      },
+      "start_date": {
+        "placeholder": "<Start date>",
+        "source": "base_year_start"
+      },
+      "end_date": {
+        "placeholder": "<End Date>",
+        "source": "base_year_end"
+      },
+      "potential_total_value": {
+        "placeholder": "<Amount from Quote>",
+        "source": "estimated_value",
+        "format": "${value}"
+      },
+      "contract_period_start": {
+        "placeholder": "<Start Date>",
+        "source": "base_year_start"
+      },
+      "contract_period_end": {
+        "placeholder": "<End Date>",
+        "source": "base_year_end"
+      }
+    },
+    "ai_generated": {
+      "description": {
+        "placeholder": "<Needs to be generated>",
+        "location": "Description section (4-5 sentences)",
+        "prompt_template": "Generate a 4-5 sentence description for a government procurement contract. Product/Service: {procurement_name}. Vendor: {vendor_name}. Purpose: {purpose}. The description should explain what the contract is for in clear, professional government procurement language.",
+        "example": "GSL currently uses Oracle Linux Virtualization Manager (OLVM) software on its hypervisors. This purchase request is for 18 Oracle Linux Premier licenses needed in order to ensure Oracle can provide software updates and support, when needed."
+      },
+      "purpose_and_mission": {
+        "placeholder": "<Needs to be generated>",
+        "location": "Explain the purpose of this acquisition section",
+        "prompt_template": "Generate a professional explanation of how this procurement supports the mission. Product: {procurement_name}. Office: {office}. Context: {purpose}. Explain how this acquisition supports NOAA's mission and the specific office's objectives.",
+        "example": "OLVM software is used on GSL's hypervisors. This is software that can enable multiple virtual machines (VMs) to run on a single physical server, allowing efficient resource allocation and management. This capability assists GSL's project development of meteorological applications, verification systems, data assimilation systems and forecast models in support of requirements from the National Weather Service (NWS), the Federal Aviation Administration (FAA), and other agencies."
+      },
+      "impact_if_not_renewed": {
+        "placeholder": "<Needs to be generated>",
+        "location": "Concise, factual description of impact if not renewed/awarded",
+        "prompt_template": "Generate a concise, factual description of the negative impact if this procurement is not renewed/awarded. Product: {procurement_name}. Purpose: {purpose}. Describe the operational consequences in 2-3 sentences.",
+        "example": "Not having support increases risk in the loss of GSL hypervisors which would lead to the immediate unavailability of all virtualized infrastructure. Because GSL relies on virtual machines to run its many of its information systems, and data analysis software, the impact would be comprehensive, causing severe disruptions to daily operations, data security, and GSL projects overall."
+      }
+    },
+    "boilerplate": {
+      "note": "These fields have markers (<Remains Unchanged>) that should be REMOVED, leaving the existing template text intact",
+      "line_office": "OAR/ GSL (already in template)",
+      "poc_email": "melissa.a.petty@noaa.gov (already in template)",
+      "poc_name": "Melissa Petty (already in template)",
+      "ppa_title": "Required Weather and Air Chemistry Research | Weather Laboratories and Cooperative Institutes (already in template)",
+      "fy25_carryover": "No (already in template)",
+      "bil_ira_funds": "No (already in template)",
+      "solicitation_procedures": "SIMPLIFIED ACQUISITION (already in template)",
+      "protech_nmits": "No (already in template)",
+      "statutory_requirement": "Weather Act text (already in template after <Remains Unchanged> marker)",
+      "maintain_improve_operations": "Administration priority text (already in template after <Remains unchanged> marker)"
+    }
+  },
+  "optional_sections": {
+    "additional_info": "text field",
+    "igce_appendix": "attachment reference",
+    "deliverables": "attachment",
+    "materials": "attachment",
+    "funding_realignment": {
+      "funding_shift_amount": "number",
+      "cost_efficiencies": "text",
+      "funding_shifted_to": "text"
+    },
+    "earmark_cds": {
+      "legislation_text": "text",
+      "appropriations_language": "text"
+    }
+  }
+}

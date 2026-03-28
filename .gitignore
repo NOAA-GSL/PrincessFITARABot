@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Environment & credentials - NEVER commit these
+.env
+*.env
+credentials/
+*.pem
+*.key
+*.secret
+
+# IDE & editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Claude Code local settings
+.claude/
+
+# Windows Zone.Identifier files
+*:Zone.Identifier
+
+# Session data - contains real procurement intake data
+sessions/
+
+# Generated output - contains filled procurement forms
+output/
+
+# Input: exclude real vendor quotes and samples, keep templates
+input/quotes/
+input/samples/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Misc
+*.log
+*.tmp
+*.bak

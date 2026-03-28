@@ -1,0 +1,104 @@
+name: gov-purchase-packager
+version: "1.0.0"
+description: Government purchasing package assembly (SOW, Section 508, IGCE) with automated document generation and FAR compliance validation
+
+category: government
+tags:
+  - procurement
+  - government
+  - FAR
+  - Section508
+  - IGCE
+  - SOW
+  - acquisition
+
+dependencies:
+  required:
+    - name: python3
+      type: system
+      verify: "python3 --version"
+      description: "Python 3.8 or higher for scripts"
+
+scripts:
+  - name: intake-wizard
+    path: scripts/intake-wizard.py
+    description: Interactive wizard to collect all procurement requirement information
+    usage: "python scripts/intake-wizard.py"
+    interactive: true
+
+  - name: assemble-package
+    path: scripts/assemble-package.py
+    description: Assemble complete procurement package from templates and intake data
+    usage: "python scripts/assemble-package.py <REQ-NUMBER>"
+
+  - name: validate-package
+    path: scripts/validate-package.py
+    description: Validate package completeness and cross-document consistency
+    usage: "python scripts/validate-package.py <REQ-NUMBER>"
+
+templates:
+  - name: SOW-SERVICES
+    path: templates/SOW-SERVICES.md
+    description: Statement of Work template for service contracts
+
+  - name: SECTION-508-CHECKLIST
+    path: templates/SECTION-508-CHECKLIST.md
+    description: Section 508 accessibility compliance checklist
+
+  - name: IGCE-SERVICES
+    path: templates/IGCE-SERVICES.md
+    description: Independent Government Cost Estimate template for services
+
+document_types:
+  - name: Statement of Work (SOW)
+    purpose: Technical requirements and deliverables
+    compliance: FAR Part 37 (Services), Performance-based contracting
+
+  - name: Section 508 Checklist
+    purpose: Accessibility compliance documentation
+    compliance: Revised Section 508 Standards (2017), WCAG 2.0 Level AA
+
+  - name: IGCE
+    purpose: Independent cost estimate for budgeting and negotiation
+    compliance: FAR 36.203, GAO Cost Estimating Guide
+
+workflow_phases:
+  - name: Intake
+    description: Collect requisition details and requirements
+    outputs:
+      - sessions/procurement-{req-number}.json
+
+  - name: Generate
+    description: Create SOW, Section 508, and IGCE from templates
+    outputs:
+      - output/procurement/{req-number}/SOW.md
+      - output/procurement/{req-number}/Section508-Checklist.md
+      - output/procurement/{req-number}/IGCE.md
+
+  - name: Validate
+    description: Check completeness and consistency
+    outputs:
+      - output/procurement/{req-number}/validation-report.md
+
+  - name: Package
+    description: Assemble final submission package
+    outputs:
+      - output/procurement/{req-number}/ (complete package)
+
+output_directory: output/procurement/{req-number}/
+
+supported_acquisition_types:
+  - Services contracts
+  - IT acquisitions
+  - Supplies purchases
+  - Simplified acquisitions
+  - Full FAR procedures
+
+key_features:
+  - Automated document generation from templates
+  - FAR compliance guidance
+  - Section 508 applicability determination
+  - IGCE basis of estimate documentation
+  - Cross-document consistency validation
+  - Submission checklist generation
+  - Audit trail maintenance

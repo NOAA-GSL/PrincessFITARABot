@@ -1,0 +1,263 @@
+{
+  "metadata": {
+    "form_version": "1.0.0",
+    "description": "Unified intake form for NOAA OAR simplified acquisition threshold procurement packages",
+    "last_updated": "2026-01-02",
+    "required_templates": [
+      "IGCE-template.xlsx",
+      "BRAND OR SOLE SOURCE Blank Form.docx",
+      "FY26 TEMPLATE Statement_Of_Need.docx",
+      "NOAA-Section 508-standards-checklist.pdf",
+      "NOAALink_Worksheet_Form_GSL Template.pdf"
+    ]
+  },
+
+  "procurement_basic_info": {
+    "requisition_number": {
+      "value": "",
+      "description": "PR or Requisition number (e.g., PR-2026-001, 1305M325F0073)",
+      "required": true,
+      "maps_to": ["IGCE:Summary:A8", "Statement_Of_Need:Para1", "Section508:Page0:Line5", "NOAALink:Page3:Line15", "BrandName:Para5"]
+    },
+    "procurement_name": {
+      "value": "",
+      "description": "Short name/title for this procurement",
+      "required": true,
+      "maps_to": ["IGCE:Summary:A6", "NOAALink:Page0:Line22"]
+    },
+    "contract_type": {
+      "value": "",
+      "description": "Contract type (e.g., FFP, T&M, Cost Plus)",
+      "required": true,
+      "maps_to": ["IGCE:Summary:A7"]
+    }
+  },
+
+  "contact_information": {
+    "primary_contact": {
+      "name": {
+        "value": "",
+        "description": "Primary contact person",
+        "required": true,
+        "maps_to": ["IGCE:Summary:A9", "Section508:Page0:Line4", "NOAALink:Page0:Line8-10"]
+      },
+      "phone": {
+        "value": "",
+        "description": "Contact phone number",
+        "required": true,
+        "maps_to": ["IGCE:Summary:A10", "Section508:Page0:Line4", "NOAALink:Page0:Line9"]
+      },
+      "email": {
+        "value": "",
+        "description": "Contact email address",
+        "required": true,
+        "maps_to": ["NOAALink:Page0:Line10"]
+      },
+      "office": {
+        "value": "NOAA Global Systems Laboratory",
+        "description": "NOAA office/division",
+        "required": true,
+        "maps_to": ["Section508:Page0:Line3", "NOAALink:Page0:Line4-5"]
+      }
+    },
+    "task_manager": {
+      "name": {
+        "value": "",
+        "description": "Task manager if different from primary contact",
+        "required": false,
+        "maps_to": ["NOAALink:Page0:Line6-8"]
+      },
+      "phone": {
+        "value": "",
+        "required": false
+      },
+      "email": {
+        "value": "",
+        "required": false
+      }
+    },
+    "field_delegate": {
+      "name": {
+        "value": "",
+        "description": "Field delegate name (if applicable)",
+        "required": false,
+        "maps_to": ["IGCE:Summary:C11"]
+      }
+    }
+  },
+
+  "requirement_details": {
+    "purpose": {
+      "value": "",
+      "description": "Brief purpose/objective of this procurement",
+      "required": true,
+      "maps_to": ["Statement_Of_Need:Para3"]
+    },
+    "background": {
+      "value": "",
+      "description": "Background and justification",
+      "required": true,
+      "maps_to": ["Statement_Of_Need:Para5", "NOAALink:Page0:Line24"]
+    },
+    "technical_specifications": {
+      "value": "",
+      "description": "Detailed technical requirements",
+      "required": true,
+      "maps_to": ["Statement_Of_Need:Para8"]
+    },
+    "special_requirements": {
+      "value": "",
+      "description": "Any special requirements or constraints",
+      "required": false,
+      "maps_to": ["Statement_Of_Need:Para11"]
+    },
+    "delivery_schedule": {
+      "value": "",
+      "description": "Expected delivery date or schedule",
+      "required": true,
+      "maps_to": ["Statement_Of_Need:Para10", "BrandName:Para15"]
+    }
+  },
+
+  "period_of_performance": {
+    "base_year": {
+      "start_date": {
+        "value": "",
+        "description": "Base year start date (MM/DD/YYYY)",
+        "required": true,
+        "maps_to": ["IGCE:Summary:A12", "IGCE:BaseYear:B2"]
+      },
+      "end_date": {
+        "value": "",
+        "description": "Base year end date (MM/DD/YYYY)",
+        "required": true,
+        "maps_to": ["IGCE:Summary:A12", "IGCE:BaseYear:B2"]
+      }
+    },
+    "option_years": {
+      "value": 0,
+      "description": "Number of option years (0-4)",
+      "required": true,
+      "maps_to": ["IGCE:OptionYear sheets"]
+    }
+  },
+
+  "cost_information": {
+    "estimated_value": {
+      "value": "",
+      "description": "Estimated total value",
+      "required": true,
+      "maps_to": ["BrandName:Para12", "Statement_Of_Need:Para13", "NOAALink:Page1:Line24", "NOAALink:Page1:Line29"]
+    },
+    "basis_of_estimate": {
+      "value": "",
+      "description": "Basis for cost estimate (market research, GSA schedule, etc.)",
+      "required": true,
+      "maps_to": ["IGCE:Summary:A29"]
+    },
+    "quote_file_path": {
+      "value": "",
+      "description": "Path to market research quote file (relative to input/quotes/)",
+      "required": true,
+      "maps_to": ["Used to populate IGCE line items"]
+    }
+  },
+
+  "section_508_info": {
+    "applicable": {
+      "value": true,
+      "description": "Is Section 508 applicable? (IT products/services typically yes)",
+      "required": true,
+      "maps_to": ["Section508:Page0:Line7+"]
+    },
+    "ict_item_name": {
+      "value": "",
+      "description": "Name of ICT item/product",
+      "required": false,
+      "maps_to": ["Section508:Page0:Line6"]
+    },
+    "system_name": {
+      "value": "",
+      "description": "System or product name",
+      "required": false,
+      "maps_to": ["Section508:Page0:Line2"]
+    },
+    "ict_categories": {
+      "value": [],
+      "description": "Applicable ICT categories (Software, Hardware, Web, etc.)",
+      "required": false,
+      "options": ["Software", "Hardware", "Web Content", "Documents", "Support Services"],
+      "maps_to": ["Section508:Page0:Line7"]
+    }
+  },
+
+  "brand_or_sole_source": {
+    "is_sole_source": {
+      "value": false,
+      "description": "Is this a brand name or sole source procurement?",
+      "required": true,
+      "maps_to": ["BrandName form applicability"]
+    },
+    "rationale": {
+      "value": "",
+      "description": "Justification for sole source (if applicable)",
+      "required": false,
+      "maps_to": ["BrandName:Para22"]
+    }
+  },
+
+  "noaalink_info": {
+    "requirement_type": {
+      "value": "",
+      "description": "Type of requirement (Services, Supplies, IT, etc.)",
+      "required": true,
+      "maps_to": ["NOAALink:Page1:Line0"]
+    },
+    "faaps_number": {
+      "value": "",
+      "description": "FAAPS number if available",
+      "required": false,
+      "maps_to": ["NOAALink:Page1:Line6"]
+    },
+    "itia_number": {
+      "value": "",
+      "description": "IT Investment Authorization number",
+      "required": false,
+      "maps_to": ["NOAALink:Page1:Line8"]
+    },
+    "fisma_id": {
+      "value": "",
+      "description": "FISMA ID(s)",
+      "required": false,
+      "maps_to": ["NOAALink:Page1:Line10"]
+    },
+    "time_constraint": {
+      "value": "",
+      "description": "Time constraint or urgency date",
+      "required": false,
+      "maps_to": ["NOAALink:Page1:Line19"]
+    },
+    "is_renewal": {
+      "value": false,
+      "description": "Is this a renewal of existing contract?",
+      "required": true
+    },
+    "previous_contract_info": {
+      "contract_number": {
+        "value": "",
+        "required": false,
+        "maps_to": ["NOAALink:Page2:Line10"]
+      },
+      "contractor_name": {
+        "value": "",
+        "required": false,
+        "maps_to": ["NOAALink:Page2:Line14"]
+      },
+      "previous_award_amount": {
+        "value": "",
+        "required": false,
+        "maps_to": ["NOAALink:Page2:Line13"]
+      }
+    }
+  }
+}

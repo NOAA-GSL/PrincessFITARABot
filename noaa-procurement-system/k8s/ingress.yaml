@@ -1,0 +1,35 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: noaa-procurement-ingress
+  namespace: noaa-procurement
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: procurement.noaa.gov
+    http:
+      paths:
+      # API routes to backend
+      - path: /api
+        pathType: Prefix
+        backend:
+          service:
+            name: noaa-procurement-backend
+            port:
+              number: 8000
+      # All other routes to frontend
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: noaa-procurement-frontend
+            port:
+              number: 80
+  tls:
+  - hosts:
+    - procurement.noaa.gov
+    secretName: noaa-procurement-tls

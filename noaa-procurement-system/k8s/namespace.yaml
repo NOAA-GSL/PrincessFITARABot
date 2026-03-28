@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: noaa-procurement
+  labels:
+    app.kubernetes.io/name: noaa-procurement
+    app.kubernetes.io/part-of: noaa-procurement-system
