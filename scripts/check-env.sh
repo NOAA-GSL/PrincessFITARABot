@@ -39,14 +39,23 @@ set -a
 . "$ENV_FILE"
 set +a
 
-# 2. Reject placeholder values that ship in .env.example
+# 2. Reject placeholder values that ship in .env.example.
+# Commented-out lines are ignored, and provider-specific placeholders
+# are only checked when that provider is actually selected.
+contains_placeholder() {
+  local placeholder="$1"
+  grep -v '^[[:space:]]*#' "$ENV_FILE" | grep -qF -- "$placeholder"
+}
+
 PLACEHOLDERS=(
-  "your-anthropic-api-key-here"
   "your-gcp-project-id"
   "your-service-account.json"
 )
+if [[ "${LLM_PROVIDER:-}" == "anthropic" ]]; then
+  PLACEHOLDERS+=("your-anthropic-api-key-here")
+fi
 for placeholder in "${PLACEHOLDERS[@]}"; do
-  if grep -q -- "$placeholder" "$ENV_FILE"; then
+  if contains_placeholder "$placeholder"; then
     fail "$ENV_FILE still contains placeholder '$placeholder'. Replace it with a real value."
   fi
 done

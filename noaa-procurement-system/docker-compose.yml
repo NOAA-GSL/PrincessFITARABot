@@ -1,8 +1,6 @@
 # NOAA Procurement System - Docker Compose
 # Local development configuration
 
-version: '3.8'
-
 services:
   # FastAPI Backend
   backend:
