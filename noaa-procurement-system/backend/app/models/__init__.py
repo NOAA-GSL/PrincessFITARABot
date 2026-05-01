@@ -4,6 +4,7 @@ from app.models.intake import (
     IntakeUpdate,
     IntakeResponse,
     IntakeData,
+    IntakeListResponse,
 )
 from app.models.quote import (
     QuoteUploadResponse,
@@ -31,6 +32,7 @@ __all__ = [
     "IntakeUpdate",
     "IntakeResponse",
     "IntakeData",
+    "IntakeListResponse",
     # Quote
     "QuoteUploadResponse",
     "QuoteAnalysisRequest",

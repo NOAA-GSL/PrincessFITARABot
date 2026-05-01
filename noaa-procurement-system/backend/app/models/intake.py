@@ -119,3 +119,11 @@ class IntakeResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class IntakeListResponse(BaseModel):
+    """Response model for listing intakes."""
+    intakes: List[IntakeResponse]
+    total: int
+    page: int = 1
+    per_page: int = 20
