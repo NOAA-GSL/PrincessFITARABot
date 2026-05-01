@@ -164,6 +164,10 @@ docker compose --env-file ../.env up
 their team's POCs, FISMA ID, and IAA Attachment B boilerplate. The intake
 wizard, the form fillers, and the web backend all read from it.
 
+Maintainers distributing this to teammates: see [`DEPLOYMENT.md`](./DEPLOYMENT.md)
+for the GitHub-side workflow (creating the private repo, inviting
+collaborators, pushing updates, and the pre-release audit checklist).
+
 Once running:
 
 - **Frontend:** <http://localhost:3000>
@@ -277,15 +281,3 @@ The Statement of Need intentionally excludes cost information per procurement po
 ## License
 
 Internal NOAA OAR/GSL tool.
-ANTHROPIC_API_KEY = "sk-ant-api03-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ-AA"
-AWS_ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
-AWS_SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-ANTHROPIC_API_KEY="sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-AAAAAA"
-AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
-AWS_SECRET_ACCESS_KEY="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
-AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
-AWS_SECRET_ACCESS_KEY="K7MDENG/bPxRfiCYK7MDENG/bPxRfaaaa12345678"
-AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
-GH_TOKEN="ghp_aB12cD34eF56gH78iJ90kL12mN34oP56qR78"
-AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
