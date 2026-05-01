@@ -1,11 +1,13 @@
 """Intake wizard API endpoints."""
 import json
+import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends
+from pydantic import ValidationError
 from app import defaults
 from app.config import get_settings, Settings
 from app.models import (
@@ -18,6 +20,7 @@ from app.models import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def get_sessions_dir(settings: Settings = Depends(get_settings)) -> Path:
@@ -55,21 +58,25 @@ async def list_intakes(
 
     records: list[IntakeResponse] = []
     for intake_file in sessions_dir.glob("intake-*.json"):
-        with intake_file.open("r") as f:
-            data = json.load(f)
-        records.append(
-            IntakeResponse(
-                id=data["id"],
-                requisition_number=data["requisition_number"],
-                procurement_name=data["procurement_name"],
-                status=data.get("status", "draft"),
-                data=IntakeData(
-                    **{k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
-                ),
-                created_at=data["created_at"],
-                updated_at=data["updated_at"],
+        try:
+            with intake_file.open("r") as f:
+                data = json.load(f)
+            records.append(
+                IntakeResponse(
+                    id=data["id"],
+                    requisition_number=data["requisition_number"],
+                    procurement_name=data["procurement_name"],
+                    status=data.get("status", "draft"),
+                    data=IntakeData(
+                        **{k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
+                    ),
+                    created_at=data["created_at"],
+                    updated_at=data["updated_at"],
+                )
             )
-        )
+        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
+            continue
 
     records.sort(key=lambda r: r.updated_at, reverse=True)
     start = (page - 1) * per_page

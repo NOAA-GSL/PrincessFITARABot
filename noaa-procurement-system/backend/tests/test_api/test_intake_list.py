@@ -52,3 +52,19 @@ def test_list_paginates(client: TestClient, temp_output_dir: Path) -> None:
     assert body["page"] == 2
     assert body["per_page"] == 10
     assert len(body["intakes"]) == 10
+
+
+def test_list_skips_malformed_intake_files(client: TestClient, temp_output_dir: Path) -> None:
+    sessions_dir = temp_output_dir / "sessions"
+    # one valid file
+    _write_intake(temp_output_dir, "PR-OK", "Valid", "2026-04-01T00:00:00")
+    # one corrupted JSON
+    (sessions_dir / "intake-CORRUPT.json").write_text("{not valid json")
+    # one missing required keys
+    (sessions_dir / "intake-PARTIAL.json").write_text('{"id": "PARTIAL"}')
+
+    response = client.get("/api/intake")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["intakes"][0]["requisition_number"] == "PR-OK"
