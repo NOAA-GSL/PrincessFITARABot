@@ -143,85 +143,174 @@ class NOAAFormFiller:
         base_year = wb['Base Year']
         self._set_cell_value(base_year, 'B2', f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}")
 
-        # Determine which section to use based on requirement type
-        requirement_type = self.data.get('requirement_type', 'IT')
-
-        # Fill line item based on type
-        if requirement_type == 'IT' or 'software' in self.data.get('product_description', '').lower() or 'subscription' in self.data.get('product_description', '').lower():
-            # Software Purchases section (rows 28-31)
-            section_row = 28
-        elif requirement_type == 'Supplies':
-            # Materials/Supplies section (rows 44-46)
-            section_row = 44
-        else:
-            # Equipment or Other (rows 16-23)
-            section_row = 16
-
-        # Fill line items from quote data
-        line_items = self.data.get('line_items')
-
-        if line_items and len(line_items) > 1:
-            # Multi-line quote: fill each line item in a separate row
-            max_rows = 4  # Software: 28-31, Equipment: 16-23, Supplies: 44-46
-            for idx, item in enumerate(line_items):
-                row = section_row + idx
-                if idx >= max_rows:
-                    print(f"    ⚠️  More line items than available rows, truncating at {max_rows}")
-                    break
-
-                desc = item.get('description', '')
-                if desc:
-                    self._set_cell_value(base_year, f'C{row}', desc)
-
-                qty = item.get('quantity')
-                if qty is not None:
-                    self._set_cell_value(base_year, f'D{row}', int(qty))
-
-                up = item.get('unit_price')
-                if up is not None:
-                    self._set_cell_value(base_year, f'E{row}', float(up))
-
-                # Use extended price directly when qty * unit_price != extended_price
-                ext = item.get('extended_price')
-                if ext is not None and qty is not None and up is not None:
-                    expected = int(qty) * float(up)
-                    if abs(expected - float(ext)) > 0.01:
-                        # Subscription pricing: override formula with actual extended price
-                        self._set_cell_value(base_year, f'F{row}', float(ext))
-                elif ext is not None:
-                    self._set_cell_value(base_year, f'F{row}', float(ext))
-        else:
-            # Single-line or legacy: use existing scalar fields
-            if self.data.get('product_description'):
-                self._set_cell_value(base_year, f'C{section_row}', self.data.get('product_description', ''))
-
-            if self.data.get('quantity'):
-                try:
-                    qty = int(self.data.get('quantity'))
-                    self._set_cell_value(base_year, f'D{section_row}', qty)
-                except:
-                    pass
-
-            if self.data.get('unit_price'):
-                try:
-                    unit_price = float(self.data.get('unit_price'))
-                    self._set_cell_value(base_year, f'E{section_row}', unit_price)
-                except:
-                    pass
-
-            # Safety net: override formula if line_total doesn't match qty * unit_price
-            if self.data.get('line_total') and self.data.get('quantity') and self.data.get('unit_price'):
-                try:
-                    q = int(self.data['quantity'])
-                    u = float(self.data['unit_price'])
-                    lt = float(self.data['line_total'])
-                    if abs(q * u - lt) > 0.01:
-                        self._set_cell_value(base_year, f'F{section_row}', lt)
-                except (ValueError, TypeError):
-                    pass
+        # Populate quote line items, expanding the chosen section's rows
+        # whenever the quote has more items than the template provides.
+        self._fill_igce_line_items(base_year)
 
         wb.save(output)
         print(f"  ✅ Created: {output}")
+
+    # IGCE Base Year section layout from the template.
+    # (first item row, default last item row, subtotal row, named range)
+    _IGCE_SECTIONS = {
+        'equipment': (16, 23, 24, 'EP_Subtotal'),
+        'software':  (28, 31, 32, 'SP_Subtotal'),
+        'supplies':  (44, 46, 47, 'ODC_MS_Subtotal'),
+        'other':     (51, 53, 54, 'ODC_Other_Subtotal'),
+    }
+
+    def _select_igce_section(self):
+        """Pick which IGCE Base Year section the line items belong in."""
+        requirement_type = self.data.get('requirement_type', 'IT')
+        product_desc = (self.data.get('product_description') or '').lower()
+
+        if requirement_type == 'Supplies':
+            return 'supplies'
+        if requirement_type == 'Services':
+            return 'other'
+        if 'software' in product_desc or 'subscription' in product_desc or 'license' in product_desc:
+            return 'software'
+        return 'equipment'
+
+    def _fill_igce_line_items(self, sheet):
+        """Write quote line items into the chosen Base Year section.
+
+        Inserts extra rows above the SUBTOTAL when there are more line items
+        than the template provides, and rewrites the SUBTOTAL formula plus
+        sheet-scoped named ranges so the FY TOTAL stays correct.
+        """
+        line_items = self.data.get('line_items') or []
+
+        # Fall back to scalar product fields when no itemized list exists
+        if not line_items:
+            scalar_desc = self.data.get('product_description')
+            if not scalar_desc:
+                return
+            line_items = [{
+                'description': scalar_desc,
+                'quantity': self.data.get('quantity'),
+                'unit_price': self.data.get('unit_price'),
+                'extended_price': self.data.get('line_total'),
+            }]
+
+        section_key = self._select_igce_section()
+        first_row, default_last_row, subtotal_row, range_name = self._IGCE_SECTIONS[section_key]
+        default_slots = default_last_row - first_row + 1
+        n_items = len(line_items)
+        extra_rows = max(0, n_items - default_slots)
+
+        if extra_rows > 0:
+            # Unmerge straddling ranges BEFORE shifting cells; openpyxl's
+            # insert_rows leaves merged_cells stale and unmerge afterwards
+            # walks dangling cell-dict keys.
+            captured = self._capture_and_unmerge(sheet, subtotal_row)
+            sheet.insert_rows(subtotal_row, amount=extra_rows)
+            self._restore_merges(sheet, captured, extra_rows)
+            self._translate_shifted_formulas(sheet, subtotal_row, extra_rows)
+            self._shift_named_ranges(sheet, subtotal_row, extra_rows)
+            subtotal_row += extra_rows
+
+        # Re-anchor the SUBTOTAL formula and named range (insert_rows leaves
+        # both pointing at stale rows).
+        sheet[f'F{subtotal_row}'] = f'=SUM(F{first_row}:F{subtotal_row - 1})'
+        if range_name in sheet.defined_names:
+            sheet.defined_names[range_name].value = f"'Base Year'!$F${subtotal_row}"
+
+        for idx, item in enumerate(line_items):
+            row = first_row + idx
+            sheet[f'B{row}'] = idx + 1
+
+            desc = item.get('description') or ''
+            if desc:
+                self._set_cell_value(sheet, f'C{row}', desc)
+
+            qty = item.get('quantity')
+            unit_price = item.get('unit_price')
+            ext = item.get('extended_price')
+
+            qty_num = None
+            if qty is not None:
+                try:
+                    qty_num = int(qty)
+                    self._set_cell_value(sheet, f'D{row}', qty_num)
+                except (TypeError, ValueError):
+                    pass
+
+            unit_num = None
+            if unit_price is not None:
+                try:
+                    unit_num = float(unit_price)
+                    self._set_cell_value(sheet, f'E{row}', unit_num)
+                except (TypeError, ValueError):
+                    pass
+
+            # Default formula = qty * unit_price; only override with literal
+            # extended price when those don't reconcile (e.g. tiered pricing).
+            sheet[f'F{row}'] = f'=(D{row}*E{row})'
+            if ext is not None:
+                try:
+                    ext_num = float(ext)
+                    if qty_num is None or unit_num is None or abs(qty_num * unit_num - ext_num) > 0.01:
+                        sheet[f'F{row}'] = ext_num
+                except (TypeError, ValueError):
+                    pass
+
+        print(
+            f"    → Filled {n_items} line item(s) into '{section_key}' section "
+            f"(rows {first_row}-{first_row + n_items - 1}, +{extra_rows} added)"
+        )
+
+    @staticmethod
+    def _capture_and_unmerge(sheet, insert_row):
+        """Unmerge ranges at/below the insertion point and return their bounds."""
+        captured = []
+        for mr in list(sheet.merged_cells.ranges):
+            if mr.min_row >= insert_row:
+                captured.append((mr.min_row, mr.min_col, mr.max_row, mr.max_col))
+                sheet.unmerge_cells(str(mr))
+        return captured
+
+    @staticmethod
+    def _restore_merges(sheet, captured, amount):
+        """Re-merge ranges captured before insert_rows, shifted by `amount`."""
+        for min_row, min_col, max_row, max_col in captured:
+            sheet.merge_cells(
+                start_row=min_row + amount,
+                start_column=min_col,
+                end_row=max_row + amount,
+                end_column=max_col,
+            )
+
+    @staticmethod
+    def _translate_shifted_formulas(sheet, insert_row, amount):
+        """Translate relative formulas in cells that insert_rows shifted down."""
+        from openpyxl.formula.translate import Translator
+        from openpyxl.utils import get_column_letter
+
+        first_shifted = insert_row + amount
+        for row_cells in sheet.iter_rows(min_row=first_shifted, max_row=sheet.max_row):
+            for cell in row_cells:
+                if cell.data_type != 'f' or not isinstance(cell.value, str):
+                    continue
+                origin = f"{get_column_letter(cell.column)}{cell.row - amount}"
+                cell.value = Translator(cell.value, origin=origin).translate_formula(cell.coordinate)
+
+    @staticmethod
+    def _shift_named_ranges(sheet, insert_row, amount):
+        """Bump sheet-scoped named-range row anchors at/below the insertion."""
+        import re
+        pattern = re.compile(r'(\$[A-Z]+\$)(\d+)')
+
+        def bump(match):
+            row = int(match.group(2))
+            if row >= insert_row:
+                row += amount
+            return f"{match.group(1)}{row}"
+
+        for name in list(sheet.defined_names):
+            dn = sheet.defined_names[name]
+            if dn.value:
+                dn.value = pattern.sub(bump, dn.value)
 
     def fill_statement_of_need(self):
         """Fill out Statement of Need Word document"""

@@ -51,6 +51,11 @@ class IntakeUpdate(BaseModel):
     estimated_value: Optional[str] = None
     delivery_schedule: Optional[str] = None
 
+    # IT classification (drives Section 508 + FITARA routing)
+    # Per FITARA policy, support/service contracts are treated as IT for FITARA
+    # even when the user marks the purchase as non-IT for Section 508.
+    is_it_purchase: Optional[bool] = None
+
     # Compliance
     section_508_applicable: Optional[bool] = None
     ict_item_name: Optional[str] = None

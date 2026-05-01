@@ -25,6 +25,15 @@ class NOAAFormFiller:
         # Ensure output directory exists
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+    # IGCE Base Year section layout (template defaults).
+    # Each section: first item row, default last item row, subtotal row, named range.
+    _IGCE_SECTIONS = {
+        "equipment": (16, 23, 24, "EP_Subtotal"),
+        "software":  (28, 31, 32, "SP_Subtotal"),
+        "supplies":  (44, 46, 47, "ODC_MS_Subtotal"),
+        "other":     (51, 53, 54, "ODC_Other_Subtotal"),
+    }
+
     def fill_igce(self) -> Optional[Path]:
         """Fill IGCE Excel template."""
         logger.info(f"Filling IGCE for {self.req_num}")
@@ -56,6 +65,15 @@ class NOAAFormFiller:
             # Basis for estimate
             self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{self.data.get('basis_of_estimate', '')}")
 
+            # Fill line items into Base Year section, expanding rows when needed
+            base_year = wb["Base Year"]
+            self._set_cell(
+                base_year,
+                "B2",
+                f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}",
+            )
+            self._fill_igce_line_items(base_year)
+
             wb.save(output)
             logger.info(f"Created IGCE: {output}")
             return output
@@ -63,6 +81,181 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to fill IGCE: {e}")
             return None
+
+    def _select_igce_section(self) -> str:
+        """Pick which IGCE Base Year section the line items belong in."""
+        requirement_type = self.data.get("requirement_type", "IT")
+        product_desc = (self.data.get("product_description") or "").lower()
+
+        if requirement_type == "Supplies":
+            return "supplies"
+        if requirement_type == "Services":
+            return "other"
+        if "software" in product_desc or "subscription" in product_desc or "license" in product_desc:
+            return "software"
+        return "equipment"
+
+    def _fill_igce_line_items(self, sheet) -> None:
+        """Populate quote line items into the chosen Base Year section.
+
+        Inserts additional rows when the line-item count exceeds the
+        template's preset rows so nothing is dropped, and rewrites the
+        SUBTOTAL formula and sheet-scoped named ranges to match.
+        """
+        line_items = self.data.get("line_items") or []
+
+        # Fall back to scalar product fields when no itemized list is present
+        if not line_items:
+            scalar_desc = self.data.get("product_description")
+            if not scalar_desc:
+                return
+            line_items = [{
+                "description": scalar_desc,
+                "quantity": self.data.get("quantity"),
+                "unit_price": self.data.get("unit_price"),
+                "extended_price": self.data.get("line_total"),
+            }]
+
+        section_key = self._select_igce_section()
+        first_row, default_last_row, subtotal_row, range_name = self._IGCE_SECTIONS[section_key]
+        default_slots = default_last_row - first_row + 1
+        n_items = len(line_items)
+        extra_rows = max(0, n_items - default_slots)
+
+        if extra_rows > 0:
+            # Capture and unmerge ranges that will straddle the insertion BEFORE
+            # shifting cells, otherwise openpyxl's unmerge_cells walks stale
+            # cell-dict keys and raises KeyError.
+            merges_to_restore = self._capture_and_unmerge(sheet, subtotal_row)
+            sheet.insert_rows(subtotal_row, amount=extra_rows)
+            self._restore_merges(sheet, merges_to_restore, extra_rows)
+            self._translate_shifted_formulas(sheet, subtotal_row, extra_rows)
+            self._shift_igce_named_ranges(sheet, subtotal_row, extra_rows)
+            subtotal_row += extra_rows
+
+        last_item_row = first_row + n_items - 1
+
+        # Rewrite SUBTOTAL formula to cover the actual filled range and
+        # re-anchor the named range (insert_rows leaves both stale).
+        sheet[f"F{subtotal_row}"] = f"=SUM(F{first_row}:F{subtotal_row - 1})"
+        if range_name in sheet.defined_names:
+            sheet.defined_names[range_name].value = f"'Base Year'!$F${subtotal_row}"
+
+        for idx, item in enumerate(line_items):
+            row = first_row + idx
+            sheet[f"B{row}"] = idx + 1
+
+            desc = item.get("description") or ""
+            if desc:
+                self._set_cell(sheet, f"C{row}", desc)
+
+            qty = item.get("quantity")
+            unit_price = item.get("unit_price")
+            ext = item.get("extended_price")
+
+            qty_num = None
+            if qty is not None:
+                try:
+                    qty_num = int(qty)
+                    self._set_cell(sheet, f"D{row}", qty_num)
+                except (TypeError, ValueError):
+                    pass
+
+            unit_num = None
+            if unit_price is not None:
+                try:
+                    unit_num = float(unit_price)
+                    self._set_cell(sheet, f"E{row}", unit_num)
+                except (TypeError, ValueError):
+                    pass
+
+            # Default formula handles qty * unit_price; only override with a
+            # literal extended price when the two don't reconcile (e.g. tiered
+            # subscription pricing) or when qty/unit weren't usable.
+            sheet[f"F{row}"] = f"=(D{row}*E{row})"
+            if ext is not None:
+                try:
+                    ext_num = float(ext)
+                    if qty_num is None or unit_num is None or abs(qty_num * unit_num - ext_num) > 0.01:
+                        sheet[f"F{row}"] = ext_num
+                except (TypeError, ValueError):
+                    pass
+
+        logger.info(
+            f"Filled {n_items} IGCE line item(s) into '{section_key}' section "
+            f"(rows {first_row}-{last_item_row}, +{extra_rows} added)"
+        )
+
+    @staticmethod
+    def _capture_and_unmerge(sheet, insert_row: int):
+        """Unmerge ranges at/below the insertion row and return their bounds.
+
+        Must run BEFORE insert_rows: openpyxl's insert_rows shifts cell-dict
+        entries but leaves merged_cells unchanged, so unmerging afterwards
+        walks stale keys and raises KeyError. We capture the original bounds
+        here and re-merge at shifted positions once cells have moved.
+        """
+        captured = []
+        for mr in list(sheet.merged_cells.ranges):
+            if mr.min_row >= insert_row:
+                captured.append((mr.min_row, mr.min_col, mr.max_row, mr.max_col))
+                sheet.unmerge_cells(str(mr))
+        return captured
+
+    @staticmethod
+    def _restore_merges(sheet, captured, amount: int) -> None:
+        """Re-merge ranges captured before insert_rows, shifted by `amount`."""
+        for min_row, min_col, max_row, max_col in captured:
+            sheet.merge_cells(
+                start_row=min_row + amount,
+                start_column=min_col,
+                end_row=max_row + amount,
+                end_column=max_col,
+            )
+
+    @staticmethod
+    def _translate_shifted_formulas(sheet, insert_row: int, amount: int) -> None:
+        """After insert_rows shifts cells down, translate their formulas so
+        relative row references follow them.
+
+        openpyxl moves cells but leaves formula text untouched, so a cell that
+        held '=(D28*E28)' at row 28 still says '=(D28*E28)' after shifting to
+        row 34. We re-anchor each formula by treating its current cell as the
+        translation origin offset by `amount` rows, which is what openpyxl's
+        Translator expects.
+        """
+        from openpyxl.formula.translate import Translator
+        from openpyxl.utils import get_column_letter
+
+        first_shifted = insert_row + amount
+        for row_cells in sheet.iter_rows(min_row=first_shifted, max_row=sheet.max_row):
+            for cell in row_cells:
+                if cell.data_type != "f" or not isinstance(cell.value, str):
+                    continue
+                # Where this formula used to live before the insert
+                origin = f"{get_column_letter(cell.column)}{cell.row - amount}"
+                cell.value = Translator(cell.value, origin=origin).translate_formula(cell.coordinate)
+
+    @staticmethod
+    def _shift_igce_named_ranges(sheet, insert_row: int, amount: int) -> None:
+        """Shift sheet-scoped named-range row anchors that sit at or below the
+        insertion point. openpyxl's insert_rows does not update these, so any
+        named range pointing past the insertion needs its row number bumped
+        to keep the FY_Total formula referencing the right cells.
+        """
+        import re
+        pattern = re.compile(r"(\$[A-Z]+\$)(\d+)")
+
+        def bump(match):
+            row = int(match.group(2))
+            if row >= insert_row:
+                row += amount
+            return f"{match.group(1)}{row}"
+
+        for name in list(sheet.defined_names):
+            dn = sheet.defined_names[name]
+            if dn.value:
+                dn.value = pattern.sub(bump, dn.value)
 
     def fill_statement_of_need(self) -> Optional[Path]:
         """Fill Statement of Need Word template."""
@@ -207,7 +400,9 @@ class NOAAFormFiller:
             rationale_names = ["Brand Name", "Compatibility", "Exclusive Licensing"]
             logger.info(f"Created Brand/Sole Source: {output} (rationale: {rationale_names[int(rationale_type)-1]})")
 
-            self._convert_to_pdf(output)
+            pdf_path = self._convert_to_pdf(output)
+            if pdf_path:
+                self._add_signature_fields_to_sole_source(pdf_path)
             return output
 
         except Exception as e:
@@ -231,8 +426,31 @@ class NOAAFormFiller:
 
         return justifications.get(rationale_type, justifications["2"])
 
+    def _is_it_for_508(self) -> bool:
+        """User's explicit IT-or-not answer for Section 508.
+
+        Falls back to requirement_type == 'IT' when the explicit flag is unset.
+        """
+        explicit = self.data.get("is_it_purchase")
+        if explicit is not None:
+            return bool(explicit)
+        return self.data.get("requirement_type") == "IT"
+
+    def _is_it_for_fitara(self) -> bool:
+        """IT determination for FITARA.
+
+        Per FITARA policy, support/service contracts count as IT for FITARA
+        even when the requester marks them non-IT for Section 508 purposes.
+        """
+        if self._is_it_for_508():
+            return True
+        return self.data.get("requirement_type") == "Services"
+
     def fill_section_508(self) -> Optional[Path]:
         """Fill Section 508 checklist PDF."""
+        if self.data.get("is_it_purchase") is False:
+            logger.info("Skipping Section 508 (purchase marked non-IT)")
+            return None
         logger.info(f"Filling Section 508 for {self.req_num}")
 
         template = self.templates_dir / "NOAA-Section 508-standards-checklist - prefilled template.pdf"
@@ -306,7 +524,7 @@ class NOAAFormFiller:
                 "Text29": estimated_value,
                 "Text59": self.data.get("requisition_number", ""),
                 "Group2": "Choice1",  # New procurement
-                "Check Box15": "Yes" if self.data.get("requirement_type") == "IT" else "",
+                "Check Box15": "Yes" if self._is_it_for_fitara() else "",
             }
 
             # Remove empty values
@@ -339,8 +557,7 @@ class NOAAFormFiller:
             # Determine IT status for FITARA
             # Per FITARA policy: support and service contracts count as IT
             # for FITARA purposes even if classified as non-IT for Section 508
-            requirement_type = self.data.get("requirement_type", "IT")
-            is_it = requirement_type in ("IT", "Services")
+            is_it = self._is_it_for_fitara()
             estimated_value = self.data.get("estimated_value", "")
 
             # Build period of performance string
@@ -472,6 +689,92 @@ class NOAAFormFiller:
                 cell.value = value
         except Exception as e:
             logger.warning(f"Could not set cell {cell_ref}: {e}")
+
+    def _add_signature_fields_to_sole_source(self, pdf_path: Path) -> None:
+        """Add fillable signature and date form fields to Brand/Sole Source PDF.
+
+        Locates the underscore signature lines in sections 6 and 7 and overlays
+        interactive PDF form fields for signature and date entry.
+        """
+        try:
+            import fitz  # PyMuPDF
+
+            doc = fitz.open(str(pdf_path))
+
+            # Search each page for the signature/date line markers
+            for page_num in range(len(doc)):
+                page = doc[page_num]
+                blocks = page.get_text("dict")["blocks"]
+
+                sig_lines = []  # Collect underscore line positions
+                date_lines = []  # Collect date label positions
+
+                for block in blocks:
+                    if "lines" not in block:
+                        continue
+                    for line in block["lines"]:
+                        for span in line["spans"]:
+                            text = span["text"].strip()
+                            bbox = span["bbox"]
+                            # Signature underscores (long line)
+                            if text.startswith("_____") and len(text) >= 20 and bbox[2] - bbox[0] > 150:
+                                sig_lines.append(bbox)
+                            # Date underscores (shorter line after signature)
+                            elif text == "________________" or (text.startswith("____") and 80 < bbox[2] - bbox[0] < 150):
+                                date_lines.append(bbox)
+
+                if not sig_lines:
+                    continue
+
+                # We expect pairs: each signature line followed by a date line
+                # Section 6: Technical/Requirements Representative (1st pair)
+                # Section 7: Contracting Officer Determination (2nd pair)
+                section_labels = ["Section6", "Section7"]
+
+                for i, sig_bbox in enumerate(sig_lines):
+                    section = section_labels[i] if i < len(section_labels) else f"Sig{i+1}"
+
+                    # Digital signature field (certificate-based) over the underscore line
+                    sig_rect = fitz.Rect(
+                        sig_bbox[0], sig_bbox[1] - 2,
+                        sig_bbox[2], sig_bbox[3] + 2,
+                    )
+                    sig_widget = fitz.Widget()
+                    sig_widget.field_name = f"{section}_Signature"
+                    sig_widget.field_type = fitz.PDF_WIDGET_TYPE_SIGNATURE
+                    sig_widget.rect = sig_rect
+                    sig_widget.border_width = 0.5
+                    sig_widget.border_color = (0.8, 0.8, 0.8)
+                    sig_widget.fill_color = (1, 1, 1)  # White background
+                    page.add_widget(sig_widget)
+
+                    # Date field: fillable text over the corresponding date underscore
+                    if i < len(date_lines):
+                        date_bbox = date_lines[i]
+                        date_rect = fitz.Rect(
+                            date_bbox[0], date_bbox[1] - 2,
+                            date_bbox[2], date_bbox[3] + 2,
+                        )
+                        date_widget = fitz.Widget()
+                        date_widget.field_name = f"{section}_Date"
+                        date_widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+                        date_widget.field_value = ""
+                        date_widget.rect = date_rect
+                        date_widget.text_fontsize = 10
+                        date_widget.border_width = 0
+                        date_widget.fill_color = (1, 1, 1)  # White background
+                        page.add_widget(date_widget)
+
+                logger.info(
+                    f"Added {len(sig_lines)} signature and {len(date_lines)} date "
+                    f"form fields to {pdf_path.name}"
+                )
+
+            doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+
+        except Exception as e:
+            logger.error(f"Failed to add signature fields to PDF: {e}")
 
     def _convert_to_pdf(self, docx_path: Path) -> Optional[Path]:
         """Convert DOCX to PDF using LibreOffice."""

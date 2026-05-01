@@ -5,5 +5,8 @@ The intake process asks whether it is an IT purchase or not. That affects where 
 ## Fixes for filling out the FITARA form
 
 ## Fixes for the Statement of Work/Statement of Need
-The Statement of Work or Statement of Need cannot contain any cost information. 
+
+
+## Fixes for IGCE
+In the latest procurement 145037-26-0010, the number of line items in the quote was greater than the available lines in the IGCE template. I need the system to add lines in the spreadsheet if necessary to make sure that we're getting everything in.  
 
