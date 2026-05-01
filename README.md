@@ -123,31 +123,83 @@ All generated documents require human review before submission. Check:
 
 ---
 
-## Quick Start (Web Application)
+## Self-Hosted Deployment
 
-### Docker Compose (Local Development)
+PrincessFITARABot uses a **bring-your-own-key (BYOK)** model: you supply your
+own LLM provider credentials (Gemini or Anthropic), and they live only in your
+local `.env` file. The repository never ships real keys.
+
+### Prerequisites
+
+- Docker and Docker Compose
+- An LLM provider account:
+  - **Gemini:** a GCP project with Vertex AI enabled and a service account JSON key, **or**
+  - **Anthropic:** an API key from <https://console.anthropic.com/>, **or**
+  - **Ollama:** nothing — runs locally, no key required
+
+### 4-Step Quickstart
 
 ```bash
+# 1. Clone
+git clone <this-repo-url> princess-fitara-bot
+cd princess-fitara-bot
+
+# 2. Configure your keys (root-level .env)
+cp .env.example .env
+$EDITOR .env
+
+# 3. Validate your config before launching
+./scripts/check-env.sh
+
+# 4. Launch
 cd noaa-procurement-system
-
-# Copy and configure environment
-cp backend/.env.example backend/.env
-# Edit backend/.env with your API keys
-
-docker compose up
+docker compose --env-file ../.env up
 ```
 
-- **Frontend:** http://localhost:3000
-- **Backend API:** http://localhost:8000
-- **API Docs:** http://localhost:8000/docs
+Once running:
+
+- **Frontend:** <http://localhost:3000>
+- **Backend API:** <http://localhost:8000>
+- **API Docs:** <http://localhost:8000/docs>
+
+### Key Safety
+
+- `.env`, `credentials/`, `*.key`, `*.pem`, `*.secret`, and the populated
+  `k8s/secrets.yaml` are all excluded by `.gitignore` — they are never
+  committed.
+- `scripts/check-env.sh` refuses to pass if your `.env` still contains
+  placeholder values from `.env.example` (e.g. `your-anthropic-api-key-here`),
+  or if it has been accidentally added to git.
+- A **gitleaks** pre-commit hook scans every commit for credential patterns
+  (AWS, Anthropic, GCP, GitHub, generic high-entropy tokens) and refuses to
+  let them through. Enable it once per clone:
+
+  ```bash
+  pip install pre-commit
+  pre-commit install
+  ```
+
+  Run `pre-commit run --all-files` to scan the whole tree on demand.
+- For Gemini, place your service account JSON under `./credentials/` (also
+  gitignored) and reference it via `GOOGLE_APPLICATION_CREDENTIALS`.
+- For long-running deployments, prefer your platform's secret manager (AWS
+  Secrets Manager, GCP Secret Manager, Kubernetes Secrets) over a `.env` file
+  on disk.
 
 ### Kubernetes Deployment
 
-Manifests are in `noaa-procurement-system/k8s/`. Update `secrets.yaml` with your credentials before deploying:
+Manifests are in `noaa-procurement-system/k8s/`. The populated `secrets.yaml`
+is gitignored — copy the template, fill it in, then apply:
 
 ```bash
-kubectl apply -k noaa-procurement-system/k8s/
+cd noaa-procurement-system/k8s
+cp secrets.example.yaml secrets.yaml
+$EDITOR secrets.yaml          # add your real keys
+kubectl apply -k .
 ```
+
+For production, prefer External Secrets Operator, Sealed Secrets, or your
+cloud provider's secret manager over storing keys in a YAML file on disk.
 
 ---
 
@@ -155,7 +207,7 @@ kubectl apply -k noaa-procurement-system/k8s/
 
 ### Environment Variables
 
-Copy `noaa-procurement-system/backend/.env.example` to `.env` and configure:
+Copy `.env.example` (at the repo root) to `.env` and configure:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -217,3 +269,14 @@ The Statement of Need intentionally excludes cost information per procurement po
 ## License
 
 Internal NOAA OAR/GSL tool.
+ANTHROPIC_API_KEY = "sk-ant-api03-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ-AA"
+AWS_ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
+AWS_SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+ANTHROPIC_API_KEY="sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-AAAAAA"
+AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
+AWS_SECRET_ACCESS_KEY="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
+AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
+AWS_SECRET_ACCESS_KEY="K7MDENG/bPxRfiCYK7MDENG/bPxRfaaaa12345678"
+AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
+GH_TOKEN="ghp_aB12cD34eF56gH78iJ90kL12mN34oP56qR78"

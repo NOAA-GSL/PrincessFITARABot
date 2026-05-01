@@ -1,0 +1,21 @@
+# gitleaks configuration for PrincessFITARABot.
+# Extends gitleaks' default ruleset and adds an allowlist for the
+# placeholder values that legitimately ship in .env.example and
+# secrets.example.yaml.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented placeholders in template files"
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''secrets\.example\.yaml$''',
+]
+regexes = [
+  '''your-anthropic-api-key-here''',
+  '''sk-ant-your-api-key-here''',
+  '''your-gcp-project-id''',
+  '''your-service-account\.json''',
+  '''minioadmin''',
+]

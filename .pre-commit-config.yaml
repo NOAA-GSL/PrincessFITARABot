@@ -1,0 +1,22 @@
+# Pre-commit hooks for PrincessFITARABot.
+# Setup (one-time, per clone):
+#   pip install pre-commit
+#   pre-commit install
+# Run manually against every file:
+#   pre-commit run --all-files
+repos:
+  # Secret scanning — refuses to commit anything matching ~150 known
+  # credential patterns (AWS/GCP keys, Anthropic keys, tokens, PEM blocks, etc.)
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # Security-focused safety net for things gitleaks doesn't cover.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: detect-private-key       # blocks RSA/SSH/PEM private keys
+      - id: check-added-large-files  # blocks accidentally committed binaries
+        args: ['--maxkb=1024']
+      - id: check-merge-conflict

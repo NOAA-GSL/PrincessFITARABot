@@ -6,6 +6,8 @@ namespace: noaa-procurement
 resources:
   - namespace.yaml
   - configmap.yaml
+  # secrets.yaml is gitignored — copy from secrets.example.yaml and fill in
+  # real values before applying (or replace with an ExternalSecret reference).
   - secrets.yaml
   - backend-deployment.yaml
   - frontend-deployment.yaml

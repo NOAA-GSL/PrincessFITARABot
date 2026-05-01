@@ -16,10 +16,14 @@ ENV/
 # Environment & credentials - NEVER commit these
 .env
 *.env
+!.env.example
 credentials/
 *.pem
 *.key
 *.secret
+
+# Populated Kubernetes secrets (use secrets.example.yaml as the template)
+noaa-procurement-system/k8s/secrets.yaml
 
 # IDE & editor
 .vscode/
