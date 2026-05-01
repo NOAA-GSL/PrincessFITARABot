@@ -1,5 +1,6 @@
 """Package generation API endpoints."""
 import json
+import logging
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from app.config import get_settings, Settings
 from app.models import (
     PackageGenerateRequest,
@@ -16,6 +18,8 @@ from app.models import (
     GeneratedDocument,
     SuccessResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -191,29 +195,49 @@ async def list_packages(
     per_page: int = 20,
     settings: Settings = Depends(get_settings)
 ) -> PackageListResponse:
-    """List all generated packages."""
-    packages_dir = Path(settings.OUTPUT_DIR) / "packages"
+    """List all generated packages with summary fields from linked quotes."""
+    base = Path(settings.OUTPUT_DIR)
+    packages_dir = base / "packages"
+    sessions_dir = base / "sessions"
+    quotes_dir = base / "uploads"
     packages_dir.mkdir(parents=True, exist_ok=True)
 
-    packages = []
+    def _summary(intake_id: str) -> tuple[Optional[str], Optional[float]]:
+        intake_file = sessions_dir / f"intake-{intake_id}.json"
+        if not intake_file.exists():
+            return None, None
+        intake = json.loads(intake_file.read_text())
+        quote_id = intake.get("quote_id")
+        if not quote_id:
+            return None, None
+        quote_file = quotes_dir / f"quote-{quote_id}.json"
+        if not quote_file.exists():
+            return None, None
+        extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+        return extracted.get("vendor_name"), extracted.get("total_amount")
+
+    packages: list[PackageResponse] = []
     for pkg_dir in packages_dir.iterdir():
-        if pkg_dir.is_dir():
-            package_file = pkg_dir / "package.json"
-            if package_file.exists():
-                with open(package_file, "r") as f:
-                    pkg_data = json.load(f)
-                packages.append(PackageResponse(**pkg_data))
+        if not pkg_dir.is_dir():
+            continue
+        package_file = pkg_dir / "package.json"
+        if not package_file.exists():
+            continue
+        try:
+            pkg_data = json.loads(package_file.read_text())
+            vendor, total = _summary(pkg_data["intake_id"])
+            pkg_data["vendor_name"] = vendor
+            pkg_data["total_amount"] = total
+            packages.append(PackageResponse(**pkg_data))
+        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            logger.warning("Skipping unreadable package %s: %s", pkg_dir.name, e)
+            continue
 
-    # Sort by created_at descending
     packages.sort(key=lambda x: x.created_at, reverse=True)
-
-    # Paginate
     start = (page - 1) * per_page
     end = start + per_page
-    paginated = packages[start:end]
-
     return PackageListResponse(
-        packages=paginated,
+        packages=packages[start:end],
         total=len(packages),
         page=page,
         per_page=per_page,

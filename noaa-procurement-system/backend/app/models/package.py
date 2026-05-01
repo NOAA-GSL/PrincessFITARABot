@@ -43,6 +43,9 @@ class PackageResponse(BaseModel):
     created_at: str
     completed_at: Optional[str] = None
     download_url: Optional[str] = None  # ZIP download URL
+    # Summary fields populated by the list endpoint from the linked intake's quote
+    vendor_name: Optional[str] = None
+    total_amount: Optional[float] = None
 
 
 class PackageListResponse(BaseModel):
