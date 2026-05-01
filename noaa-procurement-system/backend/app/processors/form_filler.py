@@ -5,6 +5,8 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any
 
+from app import defaults
+
 logger = logging.getLogger(__name__)
 
 
@@ -500,18 +502,21 @@ class NOAAFormFiller:
 
             estimated_value = self.data.get("estimated_value", "")
 
+            c = defaults.contacts()
+            tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
+
             form_data = {
                 "Text2": "NOAA",
                 "Text3": self.data.get("office", ""),
-                "Text4": "Jenny Fox",
-                "Text5": "720-582-3707",
-                "Text6": "jenny.fox@noaa.gov",
-                "Text7": "Simon Lile",
-                "Text8": "307-217-6372",
-                "Text9": "simon.lile@noaa.gov",
-                "Text10": "Greg Pratt",
-                "Text11": "720-372-3548",
-                "Text12": "greg.pratt@noaa.gov",
+                "Text4": tm["name"],
+                "Text5": tm["phone"],
+                "Text6": tm["email"],
+                "Text7": rq["name"],
+                "Text8": rq["phone"],
+                "Text9": rq["email"],
+                "Text10": op["name"],
+                "Text11": op["phone"],
+                "Text12": op["email"],
                 "Text13": self.data.get("procurement_name", ""),
                 "Text14": self.data.get("purpose", ""),
                 "Text19": self.data.get("faaps_number", ""),

@@ -84,4 +84,24 @@ if git ls-files --error-unmatch "$ENV_FILE" >/dev/null 2>&1; then
   fail "$ENV_FILE is tracked by git! Remove it: git rm --cached $ENV_FILE"
 fi
 
+# 5. defaults.json must exist and not contain placeholders
+DEFAULTS_FILE="${DEFAULTS_FILE:-defaults.json}"
+if [[ ! -f "$DEFAULTS_FILE" ]]; then
+  red "FAIL: $DEFAULTS_FILE not found."
+  red "Run: cp defaults.example.json defaults.json  and fill in your team's contacts."
+  exit 1
+fi
+DEFAULT_PLACEHOLDERS=(
+  "<YOUR-LAB-NAME>"
+  "<YOUR-LAB-CODE>"
+  "NOAA<XXXX>"
+  "XXX-XXX-XXXX"
+)
+for placeholder in "${DEFAULT_PLACEHOLDERS[@]}"; do
+  if grep -q -- "$placeholder" "$DEFAULTS_FILE"; then
+    fail "$DEFAULTS_FILE still contains placeholder '$placeholder'. Replace it with a real value."
+  fi
+done
+
 green "OK: $ENV_FILE looks valid for LLM_PROVIDER=$PROVIDER."
+green "OK: $DEFAULTS_FILE has no leftover placeholders."

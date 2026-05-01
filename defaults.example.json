@@ -1,0 +1,46 @@
+{
+  "_comment": "PrincessFITARABot per-team defaults. Copy to defaults.json (gitignored) and fill in your team's values. defaults.json is read by the CLI wizard, the form fillers, and the web backend.",
+
+  "office": {
+    "name": "NOAA <YOUR-LAB-NAME>",
+    "line_office": "OAR/ <YOUR-LAB-CODE>",
+    "fisma_id": "NOAA<XXXX>"
+  },
+
+  "contacts": {
+    "_comment": "Defaults shown by the intake wizard and pre-filled into the NOAALink Worksheet (form fields Text4-Text12). Each colleague should put their own team's POCs here.",
+    "task_manager": {
+      "name": "First Last",
+      "phone": "XXX-XXX-XXXX",
+      "email": "first.last@noaa.gov"
+    },
+    "requisitioner": {
+      "name": "First Last",
+      "phone": "XXX-XXX-XXXX",
+      "email": "first.last@noaa.gov"
+    },
+    "other_poc": {
+      "name": "First Last",
+      "phone": "XXX-XXX-XXXX",
+      "email": "first.last@noaa.gov"
+    }
+  },
+
+  "iaa_attachment_b": {
+    "_comment": "Boilerplate that appears on every IAA Attachment B for your team.",
+    "poc_name": "First Last",
+    "poc_email": "first.last@noaa.gov",
+    "ppa_title": "<Your lab's PPA title>",
+    "fy25_carryover": "No",
+    "bil_ira_funds": "No",
+    "solicitation_procedures": "SIMPLIFIED ACQUISITION",
+    "protech_nmits": "No",
+    "statutory_requirement": "<Your lab's authorizing statute, including citation>",
+    "maintain_improve_operations": "<Your lab's standard 'maintain or improve operations' justification paragraph>"
+  },
+
+  "deployment": {
+    "_comment": "Optional. Used by k8s/ingress.yaml if you deploy to Kubernetes.",
+    "ingress_host": "procurement.example.noaa.gov"
+  }
+}

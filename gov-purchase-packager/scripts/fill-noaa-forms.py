@@ -17,6 +17,9 @@ from reportlab.lib.pagesizes import letter
 import io
 import subprocess
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _defaults
+
 class NOAAFormFiller:
     def __init__(self, requisition_number):
         self.req_num = requisition_number
@@ -986,25 +989,28 @@ Please use the template PDF and fill in the above information.
             # Get the estimated value for cost fields
             estimated_value = self.data.get('estimated_value', '')
 
+            c = _defaults.contacts()
+            tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
+
             form_data = {
                 # Customer Information
                 "Text2": line_office,
                 "Text3": office,
 
-                # Task Manager - ALWAYS Jenny Fox
-                "Text4": "Jenny Fox",
-                "Text5": "720-582-3707",
-                "Text6": "jenny.fox@noaa.gov",
+                # Task Manager (from defaults.json)
+                "Text4": tm["name"],
+                "Text5": tm["phone"],
+                "Text6": tm["email"],
 
-                # Requisitioner - ALWAYS Simon Lile
-                "Text7": "Simon Lile",
-                "Text8": "307-217-6372",
-                "Text9": "simon.lile@noaa.gov",
+                # Requisitioner (from defaults.json)
+                "Text7": rq["name"],
+                "Text8": rq["phone"],
+                "Text9": rq["email"],
 
-                # Other POC - ALWAYS Greg Pratt
-                "Text10": "Greg Pratt",
-                "Text11": "720-372-3548",
-                "Text12": "greg.pratt@noaa.gov",
+                # Other POC (from defaults.json)
+                "Text10": op["name"],
+                "Text11": op["phone"],
+                "Text12": op["email"],
 
                 # Requirement fields
                 "Text13": self.data.get('procurement_name', ''),

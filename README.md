@@ -137,7 +137,7 @@ local `.env` file. The repository never ships real keys.
   - **Anthropic:** an API key from <https://console.anthropic.com/>, **or**
   - **Ollama:** nothing — runs locally, no key required
 
-### 4-Step Quickstart
+### 5-Step Quickstart
 
 ```bash
 # 1. Clone
@@ -148,13 +148,21 @@ cd princess-fitara-bot
 cp .env.example .env
 $EDITOR .env
 
-# 3. Validate your config before launching
+# 3. Configure your team's defaults (contacts, office, IAA boilerplate)
+cp defaults.example.json defaults.json
+$EDITOR defaults.json
+
+# 4. Validate config before launching
 ./scripts/check-env.sh
 
-# 4. Launch
+# 5. Launch
 cd noaa-procurement-system
 docker compose --env-file ../.env up
 ```
+
+`defaults.json` is gitignored — each colleague populates their own copy with
+their team's POCs, FISMA ID, and IAA Attachment B boilerplate. The intake
+wizard, the form fillers, and the web backend all read from it.
 
 Once running:
 
@@ -280,3 +288,4 @@ AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
 AWS_SECRET_ACCESS_KEY="K7MDENG/bPxRfiCYK7MDENG/bPxRfaaaa12345678"
 AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"
 GH_TOKEN="ghp_aB12cD34eF56gH78iJ90kL12mN34oP56qR78"
+AWS_ACCESS_KEY_ID="AKIAQYLPMN5HHHFPZAM2"

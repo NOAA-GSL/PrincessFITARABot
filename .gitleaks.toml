@@ -11,6 +11,7 @@ description = "Allow documented placeholders in template files"
 paths = [
   '''(^|/)\.env\.example$''',
   '''secrets\.example\.yaml$''',
+  '''defaults\.example\.json$''',
 ]
 regexes = [
   '''your-anthropic-api-key-here''',

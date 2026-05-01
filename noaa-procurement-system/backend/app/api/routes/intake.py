@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends
+from app import defaults
 from app.config import get_settings, Settings
 from app.models import (
     IntakeCreate,
@@ -54,18 +55,19 @@ async def create_intake(
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
     now = datetime.utcnow().isoformat()
 
-    # Initialize intake data with defaults
+    # Initialize intake data with per-team defaults from defaults.json
+    tm = defaults.contacts()["task_manager"]
+    off = defaults.office()
     intake_data = IntakeData(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         contract_type=request.contract_type,
         requirement_type=request.requirement_type,
-        # NOAA GSL defaults
-        contact_name="Jenny Fox",
-        contact_phone="720-582-3707",
-        contact_email="jenny.fox@noaa.gov",
-        office="NOAA Global Systems Laboratory",
-        fisma_id="NOAA3500",
+        contact_name=tm["name"],
+        contact_phone=tm["phone"],
+        contact_email=tm["email"],
+        office=off["name"],
+        fisma_id=off["fisma_id"],
     )
 
     # Create session record

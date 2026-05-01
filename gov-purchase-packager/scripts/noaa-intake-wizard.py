@@ -12,6 +12,9 @@ from datetime import datetime
 from pypdf import PdfReader
 import re
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _defaults
+
 # Try to import the Quote Evaluation Agent
 try:
     from importlib.util import spec_from_file_location, module_from_spec
@@ -497,12 +500,14 @@ def main():
     data['procurement_name'] = get_input("Procurement Name/Title")
     data['contract_type'] = get_input("Contract Type", default="FFP")
 
-    # Contact Information
+    # Contact Information — defaults loaded per-team from defaults.json
     print_section("2. Contact Information")
-    data['contact_name'] = get_input("Primary Contact Name", default="Jenny Fox")
-    data['contact_phone'] = get_input("Contact Phone", default="720-582-3707")
-    data['contact_email'] = get_input("Contact Email", default="jenny.fox@noaa.gov")
-    data['office'] = get_input("Office/Division", default="NOAA Global Systems Laboratory")
+    tm = _defaults.contacts().get('task_manager', {})
+    off = _defaults.office()
+    data['contact_name'] = get_input("Primary Contact Name", default=tm.get('name', ''))
+    data['contact_phone'] = get_input("Contact Phone", default=tm.get('phone', ''))
+    data['contact_email'] = get_input("Contact Email", default=tm.get('email', ''))
+    data['office'] = get_input("Office/Division", default=off.get('name', ''))
 
     has_task_mgr = get_yes_no("Is there a separate Task Manager?", default="n")
     if has_task_mgr:

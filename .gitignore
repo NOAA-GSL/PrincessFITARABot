@@ -25,6 +25,9 @@ credentials/
 # Populated Kubernetes secrets (use secrets.example.yaml as the template)
 noaa-procurement-system/k8s/secrets.yaml
 
+# Per-team defaults (use defaults.example.json as the template)
+defaults.json
+
 # IDE & editor
 .vscode/
 .idea/

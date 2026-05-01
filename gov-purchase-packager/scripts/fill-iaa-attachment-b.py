@@ -27,6 +27,9 @@ from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _defaults
+
 
 class Colors:
     HEADER = '\033[95m'
@@ -39,22 +42,29 @@ class Colors:
     END = '\033[0m'
 
 
+def _build_boilerplate() -> dict:
+    """Assemble IAA Attachment B boilerplate from defaults.json."""
+    iaa = _defaults.iaa_attachment_b()
+    office = _defaults.office()
+    return {
+        'line_office': office.get('line_office', ''),
+        'poc_name': iaa.get('poc_name', ''),
+        'poc_email': iaa.get('poc_email', ''),
+        'ppa_title': iaa.get('ppa_title', ''),
+        'fy25_carryover': iaa.get('fy25_carryover', 'No'),
+        'bil_ira_funds': iaa.get('bil_ira_funds', 'No'),
+        'solicitation_procedures': iaa.get('solicitation_procedures', 'SIMPLIFIED ACQUISITION'),
+        'protech_nmits': iaa.get('protech_nmits', 'No'),
+        'statutory_requirement': iaa.get('statutory_requirement', ''),
+        'maintain_improve_operations': iaa.get('maintain_improve_operations', ''),
+    }
+
+
 class IAAAttachmentBFiller:
     """Fills the FY26 Contracts/IAA Attachment B template."""
 
-    # Boilerplate text that remains unchanged
-    BOILERPLATE = {
-        'line_office': 'OAR/ GSL',
-        'poc_name': 'Melissa Petty',
-        'poc_email': 'melissa.a.petty@noaa.gov',
-        'ppa_title': 'Required Weather and Air Chemistry Research | Weather Laboratories and Cooperative Institutes',
-        'fy25_carryover': 'No',
-        'bil_ira_funds': 'No',
-        'solicitation_procedures': 'SIMPLIFIED ACQUISITION',
-        'protech_nmits': 'No',
-        'statutory_requirement': 'The Weather Research and Forecasting Innovation Act (15 US Code Chapter 111, Subchapter 1), also known as the "Weather Act" - a legislative mandate to improve NOAA\'s weather forecasting through research advances in observational, computing, and modeling capabilities, to support substantial improvement in weather forecasting and prediction of high impact weather events',
-        'maintain_improve_operations': 'This action will help maintain existing operations by ensuring the continued availability of operational data used for GSL\'s research and development activities. This action supports the Administration priority Strengthen American Security through Preparedness and Resilience, by conducting R&D that improves the Nation\'s safety and resilience, including R&D to enhance capabilities for anticipating, preventing, responding to, and recovering from threats and natural disasters.'
-    }
+    # Boilerplate text loaded from defaults.json — see defaults.example.json.
+    BOILERPLATE = _build_boilerplate()
 
     def __init__(self, requisition_number: str = None, intake_data: dict = None):
         """
@@ -455,6 +465,7 @@ Return ONLY the impact description, no other commentary."""
 
 def create_test_data() -> dict:
     """Create test data for standalone testing."""
+    tm = _defaults.contacts().get('task_manager', {})
     return {
         'requisition_number': 'TEST-2026-001',
         'procurement_name': 'VAST Storage License Renewal',
@@ -463,11 +474,11 @@ def create_test_data() -> dict:
         'estimated_value': '104500.33',
         'base_year_start': '06/12/2026',
         'base_year_end': '11/11/2027',
-        'office': 'NOAA Global Systems Laboratory',
+        'office': _defaults.office().get('name', ''),
         'purpose': 'Renew VAST storage licenses to maintain 800TB high-performance storage capacity for meteorological data processing and research.',
         'is_renewal': True,
-        'contact_name': 'Jenny Fox',
-        'contact_email': 'jenny.fox@noaa.gov'
+        'contact_name': tm.get('name', ''),
+        'contact_email': tm.get('email', '')
     }
 
 
