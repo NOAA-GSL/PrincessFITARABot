@@ -19,7 +19,7 @@ class GeminiProvider(LLMProvider):
     Required settings:
         VERTEX_PROJECT_ID - Google Cloud project ID
         VERTEX_LOCATION   - Region (default: us-central1)
-        GEMINI_MODEL      - Model name (default: gemini-2.0-flash-001)
+        GEMINI_MODEL      - Model name (default: gemini-2.5-flash)
     """
 
     def __init__(self, project_id: str = None, location: str = None, model: str = None):

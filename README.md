@@ -226,7 +226,7 @@ Copy `.env.example` (at the repo root) to `.env` and configure:
 | `LLM_PROVIDER` | AI provider: `gemini`, `anthropic`, or `ollama` | `gemini` |
 | `VERTEX_PROJECT_ID` | Google Cloud project ID | - |
 | `VERTEX_LOCATION` | Google Cloud region | `us-central1` |
-| `GEMINI_MODEL` | Gemini model name | `gemini-2.0-flash-001` |
+| `GEMINI_MODEL` | Gemini model name | `gemini-2.5-flash` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to GCP service account key | - |
 | `ANTHROPIC_API_KEY` | Anthropic API key (if using Anthropic) | - |
 

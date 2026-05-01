@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # Google Vertex AI Configuration
     VERTEX_PROJECT_ID: Optional[str] = None
     VERTEX_LOCATION: str = "us-central1"
-    GEMINI_MODEL: str = "gemini-2.0-flash-001"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
     GOOGLE_APPLICATION_CREDENTIALS: Optional[str] = None
     OLLAMA_BASE_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "llama3.2"

@@ -25,8 +25,8 @@ VALID_REGIONS = [
 ]
 
 AVAILABLE_MODELS = [
-    "gemini-2.0-flash-001",
-    "gemini-2.0-flash-lite-001",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-1.5-pro-002",
     "gemini-1.5-flash-002",
 ]
@@ -221,7 +221,7 @@ def section_location(existing: dict) -> str:
 def section_model(existing: dict) -> str:
     print_section("Gemini Model")
     print_info("Select the Gemini model for document generation and quote extraction.")
-    existing_val = existing.get("GEMINI_MODEL", "gemini-2.0-flash-001")
+    existing_val = existing.get("GEMINI_MODEL", "gemini-2.5-flash")
     return choose_from_list("Select a model:", AVAILABLE_MODELS, default=existing_val)
 
 
