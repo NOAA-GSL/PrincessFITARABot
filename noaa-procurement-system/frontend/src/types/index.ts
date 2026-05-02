@@ -136,11 +136,20 @@ export interface QuoteUploadResponse {
 
 export interface QuoteAnalysisResponse {
   quote_id: string;
-  status: string; // "analyzing" | "completed" | "failed"
+  status: string;
   extracted_data?: ExtractedQuoteData | null;
   llm_provider?: string | null;
   processing_time_ms?: number | null;
   error_message?: string | null;
+  intake_id?: string | null;
+  filename?: string | null;
+  file_size?: number | null;
+  uploaded_at?: string | null;
+}
+
+export interface QuoteListResponse {
+  quotes: QuoteAnalysisResponse[];
+  total: number;
 }
 
 // Package types --------------------------------------------------------------
