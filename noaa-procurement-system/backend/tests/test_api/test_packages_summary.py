@@ -20,9 +20,10 @@ def _write_intake_with_quote(output_dir: Path, intake_id: str, quote_id: str) ->
     (output_dir / "sessions" / f"intake-{intake_id}.json").write_text(json.dumps(intake))
 
     quote = {
-        "id": quote_id,
-        "filename": "vendor.pdf",
+        "quote_id": quote_id,
         "intake_id": intake_id,
+        "filename": "vendor.pdf",
+        "status": "completed",
         "extracted_data": {
             "vendor_name": "Acme Corp",
             "total_amount": 12345.67,
@@ -31,9 +32,9 @@ def _write_intake_with_quote(output_dir: Path, intake_id: str, quote_id: str) ->
             "confidence_score": 0.9,
         },
     }
-    quotes_dir = output_dir / "uploads"
-    quotes_dir.mkdir(exist_ok=True)
-    (quotes_dir / f"quote-{quote_id}.json").write_text(json.dumps(quote))
+    metadata_dir = output_dir / "quote-analysis"
+    metadata_dir.mkdir(exist_ok=True)
+    (metadata_dir / f"{quote_id}.json").write_text(json.dumps(quote))
 
 
 def _write_package(output_dir: Path, package_id: str, intake_id: str) -> None:
