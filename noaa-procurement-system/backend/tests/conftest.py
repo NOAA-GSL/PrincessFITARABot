@@ -12,7 +12,7 @@ from app.main import app
 
 @pytest.fixture
 def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
-    """Override the OUTPUT_DIR setting to a temp dir for the duration of one test."""
+    """Override the OUTPUT_DIR and UPLOAD_DIR settings to temp dirs for the duration of one test."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     (output_dir / "sessions").mkdir()
@@ -20,10 +20,15 @@ def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generato
     (output_dir / "uploads").mkdir()
     (output_dir / "quote-analysis").mkdir()
 
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+
     settings = get_settings()
     monkeypatch.setattr(settings, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(upload_dir))
     yield output_dir
     shutil.rmtree(output_dir, ignore_errors=True)
+    shutil.rmtree(upload_dir, ignore_errors=True)
 
 
 @pytest.fixture

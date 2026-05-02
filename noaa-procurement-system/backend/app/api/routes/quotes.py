@@ -1,11 +1,12 @@
 """Quote upload and analysis API endpoints."""
+import json
 import uuid
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Depends
+from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Depends
 from app.config import get_settings, Settings
 from app.models import (
     QuoteUploadResponse,
@@ -21,25 +22,40 @@ router = APIRouter()
 @router.post("/quotes/upload", response_model=QuoteUploadResponse)
 async def upload_quote(
     file: UploadFile = File(...),
-    settings: Settings = Depends(get_settings)
+    intake_id: Optional[str] = Form(None),
+    settings: Settings = Depends(get_settings),
 ) -> QuoteUploadResponse:
-    """Upload a vendor quote PDF for analysis."""
-    # Validate file type
+    """Upload a vendor quote PDF and persist metadata."""
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
-    # Generate unique ID
     quote_id = str(uuid.uuid4())[:8]
 
-    # Create upload directory
+    # Save the PDF
     upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
     upload_dir.mkdir(parents=True, exist_ok=True)
-
-    # Save file
     file_path = upload_dir / f"{quote_id}-{file.filename}"
     content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
+    file_path.write_bytes(content)
+
+    # Persist metadata
+    now = datetime.utcnow().isoformat()
+    metadata = {
+        "quote_id": quote_id,
+        "status": "uploaded",
+        "intake_id": intake_id,
+        "filename": file.filename,
+        "file_size": len(content),
+        "uploaded_at": now,
+        "upload_path": str(file_path),
+        "extracted_data": None,
+        "llm_provider": None,
+        "processing_time_ms": None,
+        "error_message": None,
+    }
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    (metadata_dir / f"{quote_id}.json").write_text(json.dumps(metadata, indent=2))
 
     return QuoteUploadResponse(
         id=quote_id,
@@ -47,7 +63,7 @@ async def upload_quote(
         file_size=len(content),
         mime_type="application/pdf",
         upload_path=str(file_path),
-        status="uploaded"
+        status="uploaded",
     )
 
 
