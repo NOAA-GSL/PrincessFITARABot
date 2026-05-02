@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { FilePlus, Inbox } from 'lucide-react';
 import { useIntakes } from '@/hooks/useIntakes';
 import { usePackages } from '@/hooks/usePackages';
@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PackageStatusBadge, IntakeStatusBadge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { currentStepToUrl } from '@/lib/resume';
 import type { IntakeResponse, PackageResponse } from '@/types';
 
 function ErrorCard({ message }: { message: string }) {
@@ -31,6 +32,7 @@ function TableSkeleton({ rows = 3 }: { rows?: number }) {
 }
 
 export default function Dashboard() {
+  const navigate = useNavigate();
   const intakesQuery = useIntakes();
   const packagesQuery = usePackages();
 
@@ -113,7 +115,7 @@ export default function Dashboard() {
                   <tr
                     key={i.id}
                     className="hover:bg-gray-50 cursor-pointer"
-                    onClick={() => (window.location.href = `/new/${i.id}`)}
+                    onClick={() => navigate(currentStepToUrl(i.id, i.data.current_step))}
                   >
                     <td className="px-3 py-2 text-sm font-medium text-noaa-blue">{i.requisition_number}</td>
                     <td className="px-3 py-2 text-sm text-gray-900">{i.procurement_name}</td>
@@ -155,7 +157,7 @@ export default function Dashboard() {
                   <tr
                     key={pkg.id}
                     className="hover:bg-gray-50 cursor-pointer"
-                    onClick={() => (window.location.href = `/packages/${pkg.id}`)}
+                    onClick={() => navigate(`/packages/${pkg.id}`)}
                   >
                     <td className="px-3 py-2 text-sm font-medium text-noaa-blue">{pkg.requisition_number}</td>
                     <td className="px-3 py-2 text-sm text-gray-900">{intake.procurement_name}</td>
