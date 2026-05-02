@@ -18,6 +18,7 @@ def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generato
     (output_dir / "sessions").mkdir()
     (output_dir / "packages").mkdir()
     (output_dir / "uploads").mkdir()
+    (output_dir / "quote-analysis").mkdir()
 
     settings = get_settings()
     monkeypatch.setattr(settings, "OUTPUT_DIR", str(output_dir))
