@@ -1,153 +1,194 @@
-// Intake data types
+// Generated to mirror the backend Pydantic models in
+// noaa-procurement-system/backend/app/models/.
+// Keep in sync with backend changes.
+
+export type ContractType = 'FFP' | 'CPFF' | 'TM';
+export type RequirementType = 'IT' | 'Services' | 'Supplies';
+
+export type IntakeStatus = 'draft' | 'complete' | 'generated';
+
 export interface IntakeData {
-  id: string;
-  pr_number: string;
-  pr_title: string;
-  procurement_type: ProcurementType;
-  estimated_value: number;
-  funding_source?: string;
-  program_office?: string;
-  requester_name?: string;
-  requester_email?: string;
-  requester_phone?: string;
-  description: string;
-  technical_requirements?: string;
-  delivery_requirements?: string;
-  period_of_performance?: string;
-  special_instructions?: string;
-  is_508_compliant: boolean;
-  is_cloud_service: boolean;
-  requires_fisma: boolean;
-  fisma_level?: FISMALevel;
-  requires_security_review: boolean;
-  is_sole_source: boolean;
-  sole_source_justification?: string;
-  created_at: string;
-  updated_at: string;
-  status: IntakeStatus;
+  // Required (set on create)
+  requisition_number: string;
+  procurement_name: string;
+  contract_type: ContractType;
+  requirement_type: RequirementType;
+
+  // Wizard progress (added by PR 2)
+  current_step?: number;
+
+  // Contact information
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  office?: string | null;
+  field_delegate?: string | null;
+
+  // Quote reference
+  quote_file?: string | null;
+  quote_id?: string | null;
+
+  // Period of performance
+  base_year_start?: string | null;
+  base_year_end?: string | null;
+  option_years?: number | null;
+
+  // Cost
+  estimated_value?: string | null;
+  delivery_schedule?: string | null;
+
+  // Compliance
+  is_it_purchase?: boolean | null;
+  section_508_applicable?: boolean | null;
+  ict_item_name?: string | null;
+  system_name?: string | null;
+  faaps_number?: string | null;
+  itia_number?: string | null;
+  fisma_id?: string | null;
+
+  // Time
+  time_constraint?: string | null;
+
+  // Renewal/Sole source
+  is_renewal?: boolean | null;
+  is_sole_source?: boolean | null;
+  sole_source_rationale_type?: string | null;
+  sole_source_rationale?: string | null;
+
+  // Generated content
+  purpose?: string | null;
+  background?: string | null;
+  technical_specifications?: string | null;
+  special_requirements?: string | null;
+  basis_of_estimate?: string | null;
+
+  // FITARA-specific
+  existing_itia_number?: string | null;
+  itia_expiration_date?: string | null;
+  itia_approved_limit?: string | null;
+  federal_acquisition_cert?: string | null;
+  ecpic_business_case?: string | null;
+  non_it_description?: string | null;
+  it_description?: string | null;
+  mission_purpose?: string | null;
+  life_cycle_it_total?: string | null;
+  life_cycle_non_it_total?: string | null;
+  acquisition_strategy?: string | null;
+  requires_new_fisma?: boolean | null;
+  it_cost_breakdown?: string | null;
+  shared_service?: string | null;
+  fitara_comment?: string | null;
+  ird_number?: string | null;
 }
 
-export type ProcurementType =
-  | 'software_license'
-  | 'saas_subscription'
-  | 'hardware'
-  | 'professional_services'
-  | 'maintenance'
-  | 'other';
-
-export type FISMALevel = 'low' | 'moderate' | 'high';
-
-export type IntakeStatus =
-  | 'draft'
-  | 'in_progress'
-  | 'pending_quotes'
-  | 'pending_review'
-  | 'approved'
-  | 'completed';
-
-// Quote types
-export interface Quote {
+export interface IntakeResponse {
   id: string;
-  intake_id: string;
-  filename: string;
-  file_path: string;
-  uploaded_at: string;
-  analyzed: boolean;
-  extracted_data?: ExtractedQuoteData;
+  requisition_number: string;
+  procurement_name: string;
+  status: string; // backend free-form string today; "draft" | "complete" | "generated"
+  data: IntakeData;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IntakeListResponse {
+  intakes: IntakeResponse[];
+  total: number;
+  page: number;
+  per_page: number;
+}
+
+// Quote types ----------------------------------------------------------------
+
+export interface LineItem {
+  description: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+  part_number?: string | null;
 }
 
 export interface ExtractedQuoteData {
-  vendor_name?: string;
-  vendor_address?: string;
-  quote_number?: string;
-  quote_date?: string;
-  valid_until?: string;
+  quote_number?: string | null;
+  vendor_name?: string | null;
+  product_name?: string | null;
+  product_description?: string | null;
+  quote_date?: string | null;
+  valid_until?: string | null;
+  total_amount?: number | null;
+  currency: string;
   line_items: LineItem[];
-  subtotal?: number;
-  tax?: number;
-  shipping?: number;
-  total: number;
-  payment_terms?: string;
-  delivery_terms?: string;
-  warranty_info?: string;
-  raw_text?: string;
+  period_start?: string | null;
+  period_end?: string | null;
+  terms_and_conditions?: string | null;
+  confidence_score: number;
+  raw_text?: string | null;
 }
 
-export interface LineItem {
-  item_number?: string;
-  description: string;
-  manufacturer?: string;
-  part_number?: string;
-  quantity: number;
-  unit_price: number;
-  extended_price: number;
-}
-
-// Package types
-export interface Package {
+export interface QuoteUploadResponse {
   id: string;
-  intake_id: string;
-  created_at: string;
-  status: PackageStatus;
-  documents: GeneratedDocument[];
-  download_url?: string;
+  filename: string;
+  file_size: number;
+  mime_type: string;
+  upload_path: string;
+  status: string; // "uploaded" | "analyzing" | "analyzed" | "error"
 }
+
+export interface QuoteAnalysisResponse {
+  quote_id: string;
+  status: string; // "analyzing" | "completed" | "failed"
+  extracted_data?: ExtractedQuoteData | null;
+  llm_provider?: string | null;
+  processing_time_ms?: number | null;
+  error_message?: string | null;
+}
+
+// Package types --------------------------------------------------------------
 
 export type PackageStatus =
   | 'pending'
   | 'generating'
   | 'completed'
-  | 'failed';
+  | 'failed'
+  | 'validated';
 
 export interface GeneratedDocument {
   name: string;
-  type: DocumentType;
-  path: string;
+  filename: string;
+  file_type: string; // "xlsx" | "docx" | "pdf" | "md"
+  file_size: number;
+  download_url: string;
   generated_at: string;
 }
 
-export type DocumentType =
-  | 'igce'
-  | 'statement_of_need'
-  | 'brand_justification'
-  | 'sole_source_justification'
-  | 'section_508_checklist'
-  | 'noaalink_worksheet'
-  | 'itia'
-  | 'fitara_checklist'
-  | 'package_zip';
-
-// API response types
-export interface ApiResponse<T> {
-  data?: T;
-  error?: string;
-  message?: string;
+export interface PackageGenerateRequest {
+  intake_id: string;
+  include_sole_source?: boolean;
+  convert_to_pdf?: boolean;
 }
 
-export interface PaginatedResponse<T> {
-  items: T[];
+export interface PackageResponse {
+  id: string;
+  intake_id: string;
+  requisition_number: string;
+  procurement_name: string;
+  status: PackageStatus;
+  documents: GeneratedDocument[];
+  validation_passed?: boolean | null;
+  validation_issues: string[];
+  validation_warnings: string[];
+  created_at: string;
+  completed_at?: string | null;
+  download_url?: string | null;
+
+  // Summary fields populated by GET /packages from the linked quote
+  vendor_name?: string | null;
+  total_amount?: number | null;
+}
+
+export interface PackageListResponse {
+  packages: PackageResponse[];
   total: number;
   page: number;
-  page_size: number;
-  total_pages: number;
-}
-
-// Wizard step types
-export interface WizardStep {
-  id: string;
-  title: string;
-  description: string;
-  isComplete: boolean;
-  isActive: boolean;
-}
-
-// Form field types for the wizard
-export interface FormField {
-  name: string;
-  label: string;
-  type: 'text' | 'textarea' | 'number' | 'select' | 'checkbox' | 'file';
-  required: boolean;
-  options?: { value: string; label: string }[];
-  placeholder?: string;
-  helpText?: string;
+  per_page: number;
 }

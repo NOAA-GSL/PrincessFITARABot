@@ -1,54 +1,40 @@
 import apiClient from './client';
-import { IntakeData } from '@/types';
+import type { IntakeData, IntakeResponse, IntakeListResponse, ContractType, RequirementType } from '@/types';
 
 export interface CreateIntakeRequest {
-  pr_number: string;
-  pr_title: string;
-  procurement_type: string;
-  estimated_value: number;
-  description: string;
+  requisition_number: string;
+  procurement_name: string;
+  contract_type?: ContractType;
+  requirement_type?: RequirementType;
 }
 
-export interface UpdateIntakeRequest extends Partial<IntakeData> {}
+export type UpdateIntakeRequest = Partial<IntakeData>;
 
 export const intakeApi = {
-  /**
-   * Create a new intake session
-   */
-  create: async (data: CreateIntakeRequest): Promise<IntakeData> => {
-    const response = await apiClient.post<IntakeData>('/intake', data);
+  create: async (data: CreateIntakeRequest): Promise<IntakeResponse> => {
+    const response = await apiClient.post<IntakeResponse>('/intake', data);
     return response.data;
   },
 
-  /**
-   * Get intake by ID
-   */
-  getById: async (id: string): Promise<IntakeData> => {
-    const response = await apiClient.get<IntakeData>(`/intake/${id}`);
+  getById: async (id: string): Promise<IntakeResponse> => {
+    const response = await apiClient.get<IntakeResponse>(`/intake/${id}`);
     return response.data;
   },
 
-  /**
-   * Update intake data
-   */
-  update: async (id: string, data: UpdateIntakeRequest): Promise<IntakeData> => {
-    const response = await apiClient.put<IntakeData>(`/intake/${id}`, data);
+  update: async (id: string, data: UpdateIntakeRequest): Promise<IntakeResponse> => {
+    const response = await apiClient.put<IntakeResponse>(`/intake/${id}`, data);
     return response.data;
   },
 
-  /**
-   * Delete intake session
-   */
   delete: async (id: string): Promise<void> => {
     await apiClient.delete(`/intake/${id}`);
   },
 
-  /**
-   * List all intake sessions
-   */
-  list: async (): Promise<IntakeData[]> => {
-    const response = await apiClient.get<IntakeData[]>('/intake');
-    return response.data;
+  list: async (page = 1, perPage = 50): Promise<IntakeResponse[]> => {
+    const response = await apiClient.get<IntakeListResponse>('/intake', {
+      params: { page, per_page: perPage },
+    });
+    return response.data.intakes;
   },
 };
 

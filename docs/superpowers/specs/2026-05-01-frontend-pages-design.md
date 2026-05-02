@@ -12,12 +12,14 @@
 - React 18 + Vite + TypeScript + Tailwind, with NOAA brand tokens (`noaa-blue`, `noaa-navy`, `noaa-lightblue`).
 - Working `Header.tsx`, `Sidebar.tsx`, `main.tsx`, `App.tsx`.
 - API clients for `intake`, `quotes`, `packages` (`src/api/*.ts`).
-- A complete `IntakeData` / `Quote` / `Package` / `IntakeStatus` / `PackageStatus` type model in `src/types/index.ts`.
+- An aspirational `IntakeData` / `Quote` / `Package` type model in `src/types/index.ts` that **does not match the backend Pydantic models** — the backend uses `requisition_number`/`procurement_name` (not `pr_number`/`pr_title`), `contract_type`+`requirement_type` (not `procurement_type`), `section_508_applicable`+`is_it_purchase` (not `is_508_compliant`), `fisma_id` string (not `requires_fisma`+`fisma_level`), flat `contact_*` fields (not requester block), `total_amount` (not `total`), etc.
 - Dependencies installed but unused: `@tanstack/react-query`, `zustand`.
 
 The build is broken: `App.tsx` imports five modules that have never been committed (`components/layout/Layout`, `pages/Dashboard`, `pages/NewProcurement`, `pages/PackageDetails`, `pages/Settings`). `tsconfig.json` is also missing the `vite/client` types so `import.meta.env` fails type-check.
 
-The backend (`noaa-procurement-system/backend`) exposes routes for intake CRUD, quote upload/analyze/get, and package generate/get/list/download/status. It reads team-specific defaults from `defaults.json` (office info, three NOAALink contacts, IAA boilerplate) but does not expose them via API.
+The backend (`noaa-procurement-system/backend`) exposes routes for intake CRUD, quote upload/analyze/get, and package generate/get/list/download/status. Notable gaps: there is **no `GET /intake` (list)** endpoint despite the frontend client calling one, **no `PUT /quotes/{id}`** to persist edited extraction, **no `GET /quotes?intake_id=…` (list)**, and **no `GET`/`PUT /defaults`**. Backend also never updates `IntakeResponse.status` after creation — it's always `"draft"`. It reads team defaults from `defaults.json` (office info, three NOAALink contacts, IAA boilerplate) but does not expose them via API.
+
+**Decision: backend Pydantic models are canonical.** The frontend `src/types/index.ts` will be rewritten in PR 1 to mirror the backend. Wizard form fields and all spec references below use the backend names.
 
 ---
 
@@ -122,14 +124,18 @@ Each PR leaves the app in a runnable state.
 Goal: build is green, app boots, every routed page resolves, Dashboard shows real data.
 
 - `Layout.tsx` (Header + Sidebar + `<Outlet />`).
-- `Dashboard.tsx` with two sections: "In progress" (statuses `draft`/`in_progress`/`pending_quotes`/`pending_review`/`approved`) and "Completed packages" (`completed`). Row click on an in-progress intake routes to the wizard at the appropriate step.
+- **Frontend type rewrite** — replace `src/types/index.ts` with types that mirror the backend Pydantic models (`IntakeData`, `IntakeResponse`, `Quote`, `ExtractedQuoteData`, `LineItem`, `PackageResponse`, `PackageListResponse`, `GeneratedDocument`, enums for `ContractType`, `RequirementType`, `PackageStatus`).
+- **API client fix** — `packagesApi.list` currently returns `Package[]` but the real response is `PackageListResponse` ({ packages, total, page, per_page }). Fix the client to unwrap `.packages`. Same shape for the new `intakesApi.list`.
+- `Dashboard.tsx` with two sections derived from package existence (since backend never sets richer intake statuses): "In progress" = intakes whose `quote_id` doesn't link to a `completed` package; "Completed" = intakes that do. Row click on an in-progress intake routes to `/new/:intakeId` (step 1 — `current_step` lands in PR 2).
 - Sidebar cleanup (remove `/templates`, gate `/packages`).
 - Header trimmed to logo + "+ New" CTA.
 - `lib/queryClient.ts` with `staleTime: 30_000`, `refetchOnWindowFocus: true`, global `onError` mapping.
 - `tsconfig.json` fix — add `"types": ["vite/client"]` so `import.meta.env` type-checks.
 - Stub pages for `NewProcurement`, `PackageDetails`, `Packages`, `Settings` that render only a heading, so all routes resolve and the build is green for PR 1.
 
-**Backend addition (PR 1):** extend `GET /packages` to include `vendor_name` and `total` summary fields from the linked extracted quote, so the Dashboard "Completed packages" section can render without N+1.
+**Backend additions (PR 1):**
+1. `GET /intake` — paginated list endpoint returning `IntakeListResponse` ({ intakes: List[IntakeResponse], total, page, per_page }) sorted by `updated_at desc`. The frontend client calls this but it doesn't exist.
+2. Extend `GET /packages` so each `PackageResponse` carries `vendor_name` and `total_amount` summary fields read from the linked intake's `quote_id` → quote's `extracted_data` (avoids N+1 from the Dashboard).
 
 ### PR 2 — Wizard (NewProcurement)
 
@@ -145,50 +151,51 @@ Largest PR. Implements the full 4-step wizard with editable quote review.
 `<StepIndicator>` shows all 4 steps; completed steps are clickable, future steps locked until prerequisites pass. Save-and-exit on every step (just navigates away — backend has the draft).
 
 **Step 1 — `IntakeForm`**
-Fields: `pr_number`, `pr_title`, `procurement_type`, `estimated_value`, `funding_source`, `program_office`, requester block (name/email/phone), `description`, `technical_requirements`, `delivery_requirements`, `period_of_performance`, `special_instructions`. Required: PR #, title, type, value, description.
-Submit: `POST /intake` → redirect to `/new/:newId/compliance`.
+Required fields (`IntakeCreate` shape): `requisition_number`, `procurement_name`, `contract_type` (FFP/CPFF/TM select, default FFP), `requirement_type` (IT/Services/Supplies select, default IT).
+Optional fields collected on this step (all from `IntakeUpdate`): `estimated_value` (string per backend), `contact_name`/`contact_phone`/`contact_email` (defaults pre-filled from `defaults.json` task_manager), `office`, `field_delegate`, `base_year_start` / `base_year_end` (date pickers), `option_years` (0–4), `delivery_schedule`, `time_constraint`, `purpose`, `background`.
+Submit: `POST /intake` (with the create-only fields) immediately followed by `PUT /intake/:id` (with the optional fields) → redirect to `/new/:newId/compliance`. Sets `current_step: 2`.
 
 **Step 2 — `ComplianceForm`**
-Toggles: `is_508_compliant`, `is_cloud_service`, `requires_fisma` (with conditional `fisma_level` select), `requires_security_review`, `is_sole_source` (with conditional `sole_source_justification` textarea).
-Submit: `PUT /intake/:id` → next.
+Toggles & fields (from `IntakeUpdate`): `is_it_purchase` (bool), `section_508_applicable` (bool, conditional `ict_item_name` text when true), `system_name`, `faaps_number`, `itia_number`, `fisma_id`, `is_renewal` (bool), `is_sole_source` (bool, with conditional `sole_source_rationale_type` select + `sole_source_rationale` textarea when true).
+Submit: `PUT /intake/:id` with these fields + `current_step: 3` → next.
 
 **Step 3 — `QuotesStep`**
-- Upload zone: drag-drop or click-to-pick; PDF only; multiple files allowed; per-file progress; `POST /quotes/upload` per file.
-- Quote list: cards showing filename + status (`unanalyzed` / `analyzing` / `analyzed`); "Analyze" button → `POST /quotes/{id}/analyze`.
-- Editable review: clicking a card expands an editable form covering vendor block, quote # / date / valid_until, line items table (add/remove rows), totals, terms. Save → **`PUT /quotes/{id}`** (new endpoint).
+- Upload zone: drag-drop or click-to-pick; PDF only; multiple files allowed; per-file progress; `POST /quotes/upload` per file (passes `intake_id`).
+- Quote list: cards showing filename + status (`uploaded` / `analyzing` / `analyzed`); "Analyze" button → `POST /quotes/{id}/analyze`.
+- Editable review: clicking an analyzed card expands an editable form covering: vendor block (`vendor_name`, `quote_number`, `quote_date`, `valid_until`), product (`product_name`, `product_description`), period (`period_start`, `period_end`), `total_amount`, `currency`, line items table (`description`, `part_number`, `quantity`, `unit_price`, `total`; add/remove rows), `terms_and_conditions`. Save → **`PUT /quotes/{id}`** (new endpoint).
+- "Use this quote" button on a card → `PUT /intake/:id` setting `quote_id` and `current_step: 4`.
 
 **Step 4 — `GenerateStep`**
-Summary card with intake snapshot + selected quote. Checkbox list of documents to include (defaults computed from compliance flags — e.g., sole-source justification only if `is_sole_source`). "Generate" → `POST /packages/generate` → redirect to `/packages/:id`.
+Summary card with intake snapshot + selected quote. Two checkboxes mapping to `PackageGenerateRequest` fields: `include_sole_source` (default = the intake's `is_sole_source`) and `convert_to_pdf` (default true). "Generate" → `POST /packages/generate` → redirect to `/packages/:id`.
 
-**Resume mapping** (used by Dashboard row click and by direct URL hits):
-- `draft` → step 1, with intake ID in URL (`/new/:intakeId`)
-- `in_progress` → step 2 (`/new/:intakeId/compliance`)
-- `pending_quotes` → step 3 (`/new/:intakeId/quotes`)
-- `pending_review` / `approved` → step 4 (`/new/:intakeId/generate`)
+**Resume mapping** (used by Dashboard row click and by direct URL hits) — based on `current_step`:
+- `current_step ≤ 1` → `/new/:intakeId` (step 1 with form pre-filled)
+- `current_step == 2` → `/new/:intakeId/compliance`
+- `current_step == 3` → `/new/:intakeId/quotes`
+- `current_step ≥ 4` → `/new/:intakeId/generate`
 
 **Backend additions (PR 2):**
-1. `PUT /quotes/{quote_id}` — accepts `ExtractedQuoteData`, persists, returns updated `Quote`.
-2. `GET /quotes?intake_id=…` — list endpoint that the existing `quotesApi.listByIntake` client already expects.
+1. `PUT /quotes/{quote_id}` — accepts `ExtractedQuoteData`, persists into the saved quote record, returns updated quote analysis.
+2. `GET /quotes?intake_id=…` — list endpoint returning quotes (with `extracted_data` if analyzed) for an intake.
+3. Add `current_step: int = 1` field to `IntakeData`. Existing intake JSON files without this field default to 1 on read.
 
 ### PR 3 — Output side (`Packages` + `PackageDetails`)
 
-**`Packages.tsx`** — table of every package returned by `GET /packages`.
-Columns: PR # · Title · Vendor · Total · Status badge · Generated date · Actions (View · Download).
-- Status badge maps `PackageStatus`: `pending`/`generating` → blue, `completed` → green, `failed` → red.
-- Download enabled only for `completed`.
-- Sortable by Generated date (default desc); filterable by status (chip toggles).
+**`Packages.tsx`** — table of every package returned by `GET /packages` (unwrapping `PackageListResponse.packages`).
+Columns: Requisition # · Procurement name · Vendor (`vendor_name` summary from PR 1 extension) · Total (`total_amount` summary) · Status badge · Created date · Actions (View · Download).
+- Status badge maps `PackageStatus` (`pending`/`generating` → blue, `completed`/`validated` → green, `failed` → red).
+- Download enabled only for `completed`/`validated`.
+- Sortable by Created date (default desc); filterable by status (chip toggles).
 - Empty state: "No packages generated yet → Start a procurement."
 
 **`PackageDetails.tsx`** — `/packages/:id`. Three sections stacked:
-1. Header card: status badge, PR #, title, "Download all (zip)" button (`packagesApi.downloadAndSave`).
-2. Intake summary: read-only mini-view of the source intake (PR info, type, value, vendor, total, key compliance flags). "View full intake" link routes back into the wizard at step 4 (which is already mostly read-only) — no separate read-only view component.
-3. Documents list: table of `GeneratedDocument`s with Name · Type badge · Generated at · per-row Download button. Skeleton rows while `generating`.
+1. Header card: status badge, `requisition_number`, `procurement_name`, "Download all (zip)" button using `download_url` from the response.
+2. Intake summary: read-only mini-view of the source intake (requisition info, contract/requirement type, estimated value, vendor + total from linked quote, key compliance flags). "View full intake" link routes back into the wizard at step 4 (which is already mostly read-only) — no separate read-only view component.
+3. Documents list: table of `GeneratedDocument`s with `name` · `file_type` badge · `file_size` (formatted) · `generated_at` · per-row Download button using `download_url`. Skeleton rows while `generating`. Also surface `validation_passed` / `validation_issues` / `validation_warnings` in a dedicated card if present.
 
 **Polling pattern:** when `status === 'generating'`, react-query `refetchInterval: 2000` until status changes. Toast on completion. On `failed`, show inline error card with the failure message + a "Retry" button (calls `POST /packages/generate` again with the same intake).
 
-**Type alignment fix in PR 3:** update `Package` interface to include `requisition_number` and `procurement_name` (which the backend already returns).
-
-**No new backend endpoints in PR 3** (assuming the `GET /packages` summary extension landed in PR 1).
+**No new backend endpoints in PR 3** (the `GET /packages` summary extension and type rewrite both landed in PR 1).
 
 ### PR 4 — Settings (defaults editor)
 
@@ -219,10 +226,10 @@ About footer card: read-only `LLM_PROVIDER`, app version (from `package.json`), 
 
 ### 5.2 Type alignment audit
 
-When touching a backend endpoint, verify Pydantic model ≡ TS interface. Known mismatches to fix:
-- PR 3: `Package` missing `requisition_number`, `procurement_name`.
-- PR 2: `Quote` shape verified once `PUT /quotes/{id}` lands.
-- PR 4: brand-new `Defaults` TS type.
+The frontend `src/types/index.ts` is rewritten in PR 1 to mirror backend Pydantic models (this is the bulk of the alignment work). Subsequent PRs verify per-endpoint:
+- PR 1: full type rewrite + `packagesApi.list` and `intakesApi.list` unwrap `PackageListResponse.packages` / `IntakeListResponse.intakes` envelopes.
+- PR 2: `Quote` and `ExtractedQuoteData` shape re-verified once `PUT /quotes/{id}` lands; `current_step` added to `IntakeData`.
+- PR 4: brand-new `Defaults` TS type matches backend's `defaults.json` schema.
 
 ### 5.3 Accessibility minimum
 

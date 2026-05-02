@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom';
-import { CloudCog, Settings } from 'lucide-react';
+import { CloudCog, FilePlus } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
 
 export default function Header() {
   return (
-    <header className="bg-noaa-navy text-white shadow-lg">
+    <header className="bg-noaa-navy text-white shadow-lg sticky top-0 z-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16">
           <Link to="/" className="flex items-center space-x-3">
@@ -14,27 +15,12 @@ export default function Header() {
             </div>
           </Link>
 
-          <nav className="flex items-center space-x-4">
-            <Link
-              to="/"
-              className="px-3 py-2 rounded-md text-sm font-medium hover:bg-noaa-blue transition-colors"
-            >
-              Dashboard
-            </Link>
-            <Link
-              to="/new"
-              className="px-3 py-2 rounded-md text-sm font-medium bg-noaa-lightblue hover:bg-noaa-blue transition-colors"
-            >
-              New Procurement
-            </Link>
-            <Link
-              to="/settings"
-              className="p-2 rounded-md hover:bg-noaa-blue transition-colors"
-              title="Settings"
-            >
-              <Settings className="h-5 w-5" />
-            </Link>
-          </nav>
+          <Link to="/new">
+            <Button variant="primary" size="md" className="!bg-noaa-lightblue hover:!bg-noaa-blue">
+              <FilePlus className="h-4 w-4 mr-2" />
+              New procurement
+            </Button>
+          </Link>
         </div>
       </div>
     </header>

@@ -1,19 +1,11 @@
 import { NavLink } from 'react-router-dom';
-import {
-  LayoutDashboard,
-  FilePlus,
-  Package,
-  FileText,
-  Settings,
-  HelpCircle,
-} from 'lucide-react';
+import { LayoutDashboard, FilePlus, Package, Settings, HelpCircle } from 'lucide-react';
 import { clsx } from 'clsx';
 
 const navigation = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
   { name: 'New Procurement', href: '/new', icon: FilePlus },
   { name: 'Packages', href: '/packages', icon: Package },
-  { name: 'Templates', href: '/templates', icon: FileText },
   { name: 'Settings', href: '/settings', icon: Settings },
 ];
 
@@ -26,6 +18,7 @@ export default function Sidebar() {
             <NavLink
               key={item.name}
               to={item.href}
+              end={item.href === '/'}
               className={({ isActive }) =>
                 clsx(
                   'group flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors',

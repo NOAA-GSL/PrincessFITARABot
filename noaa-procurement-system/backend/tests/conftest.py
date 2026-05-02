@@ -1,0 +1,31 @@
+"""Shared pytest fixtures."""
+import shutil
+from pathlib import Path
+from typing import Generator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+from app.main import app
+
+
+@pytest.fixture
+def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
+    """Override the OUTPUT_DIR setting to a temp dir for the duration of one test."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    (output_dir / "sessions").mkdir()
+    (output_dir / "packages").mkdir()
+    (output_dir / "uploads").mkdir()
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(output_dir))
+    yield output_dir
+    shutil.rmtree(output_dir, ignore_errors=True)
+
+
+@pytest.fixture
+def client(temp_output_dir: Path) -> TestClient:
+    """FastAPI TestClient that uses the temp output dir."""
+    return TestClient(app)
