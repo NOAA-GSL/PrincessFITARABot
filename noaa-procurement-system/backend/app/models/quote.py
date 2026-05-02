@@ -49,8 +49,20 @@ class QuoteAnalysisRequest(BaseModel):
 class QuoteAnalysisResponse(BaseModel):
     """Response from quote analysis."""
     quote_id: str
-    status: str = Field(..., description="Status: analyzing, completed, failed")
+    status: str = Field(..., description="Status: uploaded, analyzing, completed, failed")
     extracted_data: Optional[ExtractedQuoteData] = None
     llm_provider: Optional[str] = None
     processing_time_ms: Optional[int] = None
     error_message: Optional[str] = None
+
+    # Persistence + listing fields (added in PR 2)
+    intake_id: Optional[str] = None
+    filename: Optional[str] = None
+    file_size: Optional[int] = None
+    uploaded_at: Optional[str] = None
+
+
+class QuoteListResponse(BaseModel):
+    """Response for listing quotes by intake."""
+    quotes: List[QuoteAnalysisResponse]
+    total: int

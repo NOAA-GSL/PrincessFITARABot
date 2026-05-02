@@ -1,5 +1,10 @@
 import apiClient from './client';
-import type { QuoteUploadResponse, QuoteAnalysisResponse } from '@/types';
+import type {
+  QuoteUploadResponse,
+  QuoteAnalysisResponse,
+  QuoteListResponse,
+  ExtractedQuoteData,
+} from '@/types';
 
 export const quotesApi = {
   upload: async (file: File, intakeId?: string): Promise<QuoteUploadResponse> => {
@@ -21,6 +26,18 @@ export const quotesApi = {
   getById: async (quoteId: string): Promise<QuoteAnalysisResponse> => {
     const response = await apiClient.get<QuoteAnalysisResponse>(`/quotes/${quoteId}`);
     return response.data;
+  },
+
+  update: async (quoteId: string, extracted: ExtractedQuoteData): Promise<QuoteAnalysisResponse> => {
+    const response = await apiClient.put<QuoteAnalysisResponse>(`/quotes/${quoteId}`, extracted);
+    return response.data;
+  },
+
+  listByIntake: async (intakeId: string): Promise<QuoteAnalysisResponse[]> => {
+    const response = await apiClient.get<QuoteListResponse>('/quotes', {
+      params: { intake_id: intakeId },
+    });
+    return response.data.quotes;
   },
 };
 

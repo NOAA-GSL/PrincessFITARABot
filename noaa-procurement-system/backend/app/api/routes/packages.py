@@ -199,7 +199,7 @@ async def list_packages(
     base = Path(settings.OUTPUT_DIR)
     packages_dir = base / "packages"
     sessions_dir = base / "sessions"
-    quotes_dir = base / "uploads"
+    quotes_dir = base / "quote-analysis"
     packages_dir.mkdir(parents=True, exist_ok=True)
 
     def _summary(intake_id: str) -> tuple[Optional[str], Optional[float]]:
@@ -210,7 +210,7 @@ async def list_packages(
         quote_id = intake.get("quote_id")
         if not quote_id:
             return None, None
-        quote_file = quotes_dir / f"quote-{quote_id}.json"
+        quote_file = quotes_dir / f"{quote_id}.json"
         if not quote_file.exists():
             return None, None
         extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}

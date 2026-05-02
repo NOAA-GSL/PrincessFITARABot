@@ -1,19 +1,25 @@
 """Quote upload and analysis API endpoints."""
+import json
+import logging
 import uuid
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Depends
+from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Depends
+from pydantic import ValidationError
 from app.config import get_settings, Settings
 from app.models import (
     QuoteUploadResponse,
     QuoteAnalysisRequest,
     QuoteAnalysisResponse,
+    QuoteListResponse,
     ExtractedQuoteData,
 )
 from app.llm import get_llm_provider
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -21,25 +27,40 @@ router = APIRouter()
 @router.post("/quotes/upload", response_model=QuoteUploadResponse)
 async def upload_quote(
     file: UploadFile = File(...),
-    settings: Settings = Depends(get_settings)
+    intake_id: Optional[str] = Form(None),
+    settings: Settings = Depends(get_settings),
 ) -> QuoteUploadResponse:
-    """Upload a vendor quote PDF for analysis."""
-    # Validate file type
+    """Upload a vendor quote PDF and persist metadata."""
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
-    # Generate unique ID
     quote_id = str(uuid.uuid4())[:8]
 
-    # Create upload directory
+    # Save the PDF
     upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
     upload_dir.mkdir(parents=True, exist_ok=True)
-
-    # Save file
     file_path = upload_dir / f"{quote_id}-{file.filename}"
     content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
+    file_path.write_bytes(content)
+
+    # Persist metadata
+    now = datetime.utcnow().isoformat()
+    metadata = {
+        "quote_id": quote_id,
+        "status": "uploaded",
+        "intake_id": intake_id,
+        "filename": file.filename,
+        "file_size": len(content),
+        "uploaded_at": now,
+        "upload_path": str(file_path),
+        "extracted_data": None,
+        "llm_provider": None,
+        "processing_time_ms": None,
+        "error_message": None,
+    }
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    (metadata_dir / f"{quote_id}.json").write_text(json.dumps(metadata, indent=2))
 
     return QuoteUploadResponse(
         id=quote_id,
@@ -47,7 +68,7 @@ async def upload_quote(
         file_size=len(content),
         mime_type="application/pdf",
         upload_path=str(file_path),
-        status="uploaded"
+        status="uploaded",
     )
 
 
@@ -55,86 +76,117 @@ async def upload_quote(
 async def analyze_quote(
     quote_id: str,
     request: Optional[QuoteAnalysisRequest] = None,
-    settings: Settings = Depends(get_settings)
+    settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
-    """Analyze an uploaded quote using LLM or regex extraction."""
+    """Analyze an uploaded quote and persist the result."""
     start_time = time.time()
 
-    # Find the quote file
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_file = metadata_dir / f"{quote_id}.json"
+    if not metadata_file.exists():
+        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+    metadata = json.loads(metadata_file.read_text())
+
     upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
     quote_files = list(upload_dir.glob(f"{quote_id}-*.pdf"))
-
     if not quote_files:
-        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
-
+        raise HTTPException(status_code=404, detail=f"Quote PDF not found: {quote_id}")
     quote_file = quote_files[0]
 
     try:
-        # Extract text from PDF
         from pypdf import PdfReader
+
         reader = PdfReader(str(quote_file))
         text = ""
         for page in reader.pages:
             text += page.extract_text() or ""
 
         use_llm = request.use_llm if request else True
-
         if use_llm and (settings.ANTHROPIC_API_KEY or settings.GEMINI_API_KEY):
-            # Use LLM for extraction
             llm = get_llm_provider()
             extracted_data = await llm.extract_quote_data(text)
             llm_provider = settings.LLM_PROVIDER
         else:
-            # Fallback to regex extraction
             extracted_data = extract_with_regex(text)
             llm_provider = None
 
         processing_time = int((time.time() - start_time) * 1000)
 
-        return QuoteAnalysisResponse(
-            quote_id=quote_id,
-            status="completed",
-            extracted_data=extracted_data,
-            llm_provider=llm_provider,
-            processing_time_ms=processing_time,
-        )
+        metadata.update({
+            "status": "completed",
+            "extracted_data": extracted_data.model_dump(),
+            "llm_provider": llm_provider,
+            "processing_time_ms": processing_time,
+            "error_message": None,
+        })
+        metadata_file.write_text(json.dumps(metadata, indent=2))
+
+        return QuoteAnalysisResponse(**metadata)
 
     except Exception as e:
-        return QuoteAnalysisResponse(
-            quote_id=quote_id,
-            status="failed",
-            error_message=str(e),
-            processing_time_ms=int((time.time() - start_time) * 1000),
-        )
+        processing_time = int((time.time() - start_time) * 1000)
+        metadata.update({
+            "status": "failed",
+            "error_message": str(e),
+            "processing_time_ms": processing_time,
+        })
+        metadata_file.write_text(json.dumps(metadata, indent=2))
+        return QuoteAnalysisResponse(**metadata)
 
 
 @router.get("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
 async def get_quote(
     quote_id: str,
-    settings: Settings = Depends(get_settings)
+    settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
-    """Get quote analysis results."""
-    # Check if analysis results exist
-    results_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
-    results_file = results_dir / f"{quote_id}.json"
+    """Get quote metadata and analysis results (if any)."""
+    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
+    if not metadata_file.exists():
+        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+    metadata = json.loads(metadata_file.read_text())
+    return QuoteAnalysisResponse(**metadata)
 
-    if results_file.exists():
-        import json
-        with open(results_file, "r") as f:
-            data = json.load(f)
-        return QuoteAnalysisResponse(**data)
 
-    # Check if file exists but not analyzed
-    upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
-    quote_files = list(upload_dir.glob(f"{quote_id}-*.pdf"))
+@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
+async def update_quote(
+    quote_id: str,
+    extracted_data: ExtractedQuoteData,
+    settings: Settings = Depends(get_settings),
+) -> QuoteAnalysisResponse:
+    """Overwrite the extracted_data for a quote (manual edit after LLM extraction)."""
+    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
+    if not metadata_file.exists():
+        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+    metadata = json.loads(metadata_file.read_text())
+    metadata["extracted_data"] = extracted_data.model_dump()
+    metadata["status"] = "completed"
+    metadata["error_message"] = None
+    metadata_file.write_text(json.dumps(metadata, indent=2))
+    return QuoteAnalysisResponse(**metadata)
 
-    if quote_files:
-        return QuoteAnalysisResponse(
-            quote_id=quote_id,
-            status="uploaded",
-        )
 
-    raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+@router.get("/quotes", response_model=QuoteListResponse)
+async def list_quotes(
+    intake_id: str,
+    settings: Settings = Depends(get_settings),
+) -> QuoteListResponse:
+    """List quotes for a given intake."""
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+
+    quotes: list[QuoteAnalysisResponse] = []
+    for metadata_file in metadata_dir.glob("*.json"):
+        try:
+            data = json.loads(metadata_file.read_text())
+            if data.get("intake_id") != intake_id:
+                continue
+            quotes.append(QuoteAnalysisResponse(**data))
+        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            logger.warning("Skipping unreadable quote metadata %s: %s", metadata_file.name, e)
+            continue
+
+    quotes.sort(key=lambda q: q.uploaded_at or "", reverse=True)
+    return QuoteListResponse(quotes=quotes, total=len(quotes))
 
 
 def extract_with_regex(text: str) -> ExtractedQuoteData:

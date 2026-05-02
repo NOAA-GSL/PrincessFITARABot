@@ -10,6 +10,7 @@ from app.models.quote import (
     QuoteUploadResponse,
     QuoteAnalysisRequest,
     QuoteAnalysisResponse,
+    QuoteListResponse,
     ExtractedQuoteData,
     LineItem,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "QuoteUploadResponse",
     "QuoteAnalysisRequest",
     "QuoteAnalysisResponse",
+    "QuoteListResponse",
     "ExtractedQuoteData",
     "LineItem",
     # Package
