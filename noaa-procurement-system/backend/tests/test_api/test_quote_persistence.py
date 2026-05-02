@@ -41,3 +41,23 @@ def test_upload_without_intake_id_persists_with_null_intake(client: TestClient, 
     metadata = json.loads((temp_output_dir / "quote-analysis" / f"{quote_id}.json").read_text())
     assert metadata["intake_id"] is None
     assert metadata["filename"] == "orphan.pdf"
+
+
+def test_analyze_updates_persisted_metadata(client: TestClient, temp_output_dir: Path) -> None:
+    # Upload first
+    files = {"file": ("vendor.pdf", io.BytesIO(_fake_pdf_bytes()), "application/pdf")}
+    data = {"intake_id": "PR-100"}
+    upload_response = client.post("/api/quotes/upload", files=files, data=data)
+    quote_id = upload_response.json()["id"]
+
+    # Analyze (will fall back to regex since no LLM key in tests)
+    response = client.post(f"/api/quotes/{quote_id}/analyze")
+    assert response.status_code == 200
+
+    metadata = json.loads((temp_output_dir / "quote-analysis" / f"{quote_id}.json").read_text())
+    # status should now be completed (or failed, depending on env), but no longer "uploaded"
+    assert metadata["status"] in ("completed", "failed")
+    if metadata["status"] == "completed":
+        assert metadata["extracted_data"] is not None
+        assert metadata["intake_id"] == "PR-100"  # preserved from upload
+        assert metadata["filename"] == "vendor.pdf"  # preserved from upload
