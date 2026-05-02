@@ -38,6 +38,9 @@ class IntakeUpdate(BaseModel):
     office: Optional[str] = None
     field_delegate: Optional[str] = None
 
+    # Wizard progress (1..4)
+    current_step: Optional[int] = Field(default=None, ge=1, le=4)
+
     # Quote reference
     quote_file: Optional[str] = None
     quote_id: Optional[str] = None
@@ -105,6 +108,7 @@ class IntakeData(IntakeUpdate):
     procurement_name: str
     contract_type: ContractType = ContractType.FFP
     requirement_type: RequirementType = RequirementType.IT
+    current_step: int = Field(default=1, ge=1, le=4)
 
 
 class IntakeResponse(BaseModel):
