@@ -1,5 +1,6 @@
 """Quote upload and analysis API endpoints."""
 import json
+import logging
 import uuid
 import time
 from datetime import datetime
@@ -7,14 +8,18 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Depends
+from pydantic import ValidationError
 from app.config import get_settings, Settings
 from app.models import (
     QuoteUploadResponse,
     QuoteAnalysisRequest,
     QuoteAnalysisResponse,
+    QuoteListResponse,
     ExtractedQuoteData,
 )
 from app.llm import get_llm_provider
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -158,6 +163,30 @@ async def update_quote(
     metadata["error_message"] = None
     metadata_file.write_text(json.dumps(metadata, indent=2))
     return QuoteAnalysisResponse(**metadata)
+
+
+@router.get("/quotes", response_model=QuoteListResponse)
+async def list_quotes(
+    intake_id: str,
+    settings: Settings = Depends(get_settings),
+) -> QuoteListResponse:
+    """List quotes for a given intake."""
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+
+    quotes: list[QuoteAnalysisResponse] = []
+    for metadata_file in metadata_dir.glob("*.json"):
+        try:
+            data = json.loads(metadata_file.read_text())
+            if data.get("intake_id") != intake_id:
+                continue
+            quotes.append(QuoteAnalysisResponse(**data))
+        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            logger.warning("Skipping unreadable quote metadata %s: %s", metadata_file.name, e)
+            continue
+
+    quotes.sort(key=lambda q: q.uploaded_at or "", reverse=True)
+    return QuoteListResponse(quotes=quotes, total=len(quotes))
 
 
 def extract_with_regex(text: str) -> ExtractedQuoteData:
