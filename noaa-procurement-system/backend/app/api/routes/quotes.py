@@ -142,6 +142,24 @@ async def get_quote(
     return QuoteAnalysisResponse(**metadata)
 
 
+@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
+async def update_quote(
+    quote_id: str,
+    extracted_data: ExtractedQuoteData,
+    settings: Settings = Depends(get_settings),
+) -> QuoteAnalysisResponse:
+    """Overwrite the extracted_data for a quote (manual edit after LLM extraction)."""
+    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
+    if not metadata_file.exists():
+        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+    metadata = json.loads(metadata_file.read_text())
+    metadata["extracted_data"] = extracted_data.model_dump()
+    metadata["status"] = "completed"
+    metadata["error_message"] = None
+    metadata_file.write_text(json.dumps(metadata, indent=2))
+    return QuoteAnalysisResponse(**metadata)
+
+
 def extract_with_regex(text: str) -> ExtractedQuoteData:
     """Fallback regex-based extraction."""
     import re
