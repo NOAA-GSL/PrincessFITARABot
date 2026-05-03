@@ -34,3 +34,8 @@ def test_download_file_rejects_absolute_path(client: TestClient, temp_output_dir
     # FastAPI routing treats // as a single / so this resolves to /api/files/etc/passwd,
     # which simply won't exist under OUTPUT_DIR; expect 404.
     assert response.status_code in (400, 404)
+
+
+def test_download_file_rejects_nul_byte(client: TestClient, temp_output_dir: Path) -> None:
+    response = client.get("/api/files/pkg/%00..%2Fsecret.txt")
+    assert response.status_code == 400

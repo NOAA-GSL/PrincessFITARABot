@@ -16,12 +16,13 @@ async def download_file(
 ) -> FileResponse:
     """Serve a file under OUTPUT_DIR. Rejects any path that resolves outside OUTPUT_DIR."""
     base = Path(settings.OUTPUT_DIR).resolve()
-    candidate = (base / file_path).resolve()
 
-    # Defence in depth: candidate.is_relative_to(base) is the canonical check (Python 3.9+).
+    # Catch ValueError (NUL bytes) and OSError (extreme paths) from resolve()
+    # in addition to the relative_to check that detects traversal.
     try:
+        candidate = (base / file_path).resolve()
         candidate.relative_to(base)
-    except ValueError:
+    except (ValueError, OSError):
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     if not candidate.is_file():
