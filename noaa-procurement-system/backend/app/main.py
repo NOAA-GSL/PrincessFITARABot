@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
-from app.api.routes import health, intake, quotes, packages
+from app.api.routes import health, intake, quotes, packages, files
 
 # Configure logging
 logging.basicConfig(
@@ -64,6 +64,7 @@ def create_app() -> FastAPI:
     app.include_router(intake.router, prefix=settings.API_V1_PREFIX, tags=["Intake"])
     app.include_router(quotes.router, prefix=settings.API_V1_PREFIX, tags=["Quotes"])
     app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
+    app.include_router(files.router, prefix=settings.API_V1_PREFIX, tags=["Files"])
 
     return app
 
