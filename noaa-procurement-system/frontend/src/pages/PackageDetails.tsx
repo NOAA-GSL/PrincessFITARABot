@@ -1,8 +1,107 @@
+import { useEffect, useRef } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
+import { usePackage, useGeneratePackage } from '@/hooks/usePackages';
+import { useIntake } from '@/hooks/useIntake';
+import { packagesApi } from '@/api/packages';
+import { Card, CardBody } from '@/components/ui/Card';
+import { Spinner } from '@/components/ui/Spinner';
+import { PackageHeaderCard } from '@/components/packages/PackageHeaderCard';
+import { IntakeSummaryCard } from '@/components/packages/IntakeSummaryCard';
+import { DocumentsTable } from '@/components/packages/DocumentsTable';
+import { ValidationCard } from '@/components/packages/ValidationCard';
+import { PackageFailedCard } from '@/components/packages/PackageFailedCard';
+import { toast } from '@/lib/toast';
+import type { GeneratedDocument, PackageResponse } from '@/types';
+
 export default function PackageDetails() {
+  const { id } = useParams<{ id: string }>();
+  const pkgQuery = usePackage(id);
+  const intakeQuery = useIntake(pkgQuery.data?.intake_id);
+  const generate = useGeneratePackage();
+
+  // Toast on transition into a successful terminal state.
+  const previousStatusRef = useRef<PackageResponse['status'] | null>(null);
+  useEffect(() => {
+    const current = pkgQuery.data?.status ?? null;
+    const prev = previousStatusRef.current;
+    if (prev && prev !== current && (current === 'completed' || current === 'validated')) {
+      toast.success('Package generation complete');
+    }
+    previousStatusRef.current = current;
+  }, [pkgQuery.data?.status]);
+
+  if (pkgQuery.isLoading) {
+    return <div className="flex justify-center py-12"><Spinner /></div>;
+  }
+  if (pkgQuery.error || !pkgQuery.data) {
+    return (
+      <Card><CardBody>
+        <p className="text-sm text-red-700">Couldn't load package.</p>
+        <Link to="/packages" className="mt-2 inline-flex items-center text-sm text-noaa-blue">
+          <ArrowLeft className="h-4 w-4 mr-1" /> Back to packages
+        </Link>
+      </CardBody></Card>
+    );
+  }
+
+  const pkg = pkgQuery.data;
+
+  async function handleDownloadAll() {
+    try {
+      await packagesApi.downloadAndSave(pkg.id, `${pkg.requisition_number}.zip`);
+    } catch {
+      toast.error('Download failed');
+    }
+  }
+
+  async function handleDownloadDoc(doc: GeneratedDocument) {
+    try {
+      await packagesApi.downloadDocument(doc.download_url, doc.filename);
+    } catch {
+      toast.error('Download failed');
+    }
+  }
+
+  async function handleRetry() {
+    if (!pkg) return;
+    await generate.mutateAsync({ intake_id: pkg.intake_id });
+  }
+
+  const isGenerating = pkg.status === 'pending' || pkg.status === 'generating';
+
   return (
-    <div>
-      <h1 className="text-2xl font-bold text-gray-900">Package Details</h1>
-      <p className="mt-2 text-gray-500">Lands in PR 3.</p>
+    <div className="space-y-4">
+      <Link to="/packages" className="inline-flex items-center text-sm text-noaa-blue hover:underline">
+        <ArrowLeft className="h-4 w-4 mr-1" /> All packages
+      </Link>
+
+      <PackageHeaderCard pkg={pkg} onDownloadAll={handleDownloadAll} />
+
+      <IntakeSummaryCard
+        intakeId={pkg.intake_id}
+        intake={intakeQuery.data?.data}
+        isLoading={intakeQuery.isLoading}
+        pkg={pkg}
+      />
+
+      {pkg.status === 'failed' && (
+        <PackageFailedCard
+          errorMessage={null}
+          onRetry={handleRetry}
+          isRetrying={generate.isPending}
+        />
+      )}
+
+      {pkg.status !== 'failed' && (
+        <DocumentsTable
+          documents={pkg.documents}
+          isGenerating={isGenerating}
+          onDownload={handleDownloadDoc}
+        />
+      )}
+
+      <ValidationCard pkg={pkg} />
     </div>
   );
 }

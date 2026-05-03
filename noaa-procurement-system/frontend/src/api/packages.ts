@@ -37,6 +37,21 @@ export const packagesApi = {
     document.body.removeChild(link);
     window.URL.revokeObjectURL(url);
   },
+
+  downloadDocument: async (downloadUrl: string, filename: string): Promise<void> => {
+    // download_url is server-relative like "/api/files/packages/pkg-x/IGCE.xlsx".
+    // Strip the "/api" prefix because apiClient already has baseURL = "/api".
+    const path = downloadUrl.startsWith('/api') ? downloadUrl.slice(4) : downloadUrl;
+    const response = await apiClient.get(path, { responseType: 'blob' });
+    const url = window.URL.createObjectURL(response.data);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  },
 };
 
 export default packagesApi;

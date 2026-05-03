@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { PackageStatusBadge, IntakeStatusBadge } from '@/components/ui/Badge';
+import { PackageStatusBadge, IntakeStatusBadge, FileTypeBadge } from '@/components/ui/Badge';
 
 describe('PackageStatusBadge', () => {
   it('renders the status text', () => {
@@ -29,5 +29,17 @@ describe('IntakeStatusBadge', () => {
   it('renders Generated for generated', () => {
     render(<IntakeStatusBadge status="generated" />);
     expect(screen.getByText('Generated')).toBeInTheDocument();
+  });
+});
+
+describe('FileTypeBadge', () => {
+  it('renders the file type uppercased', () => {
+    const { getByText } = render(<FileTypeBadge fileType="xlsx" />);
+    expect(getByText('XLSX')).toBeInTheDocument();
+  });
+
+  it('falls back to a default style for unknown types', () => {
+    const { getByText } = render(<FileTypeBadge fileType="weird" />);
+    expect(getByText('WEIRD')).toBeInTheDocument();
   });
 });
