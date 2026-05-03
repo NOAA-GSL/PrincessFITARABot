@@ -26,3 +26,17 @@ export function IntakeStatusBadge({ status }: { status: string }) {
   const variant = INTAKE_STATUS[status] ?? { label: status, classes: 'bg-gray-100 text-gray-800' };
   return <span className={clsx(BASE, variant.classes)}>{variant.label}</span>;
 }
+
+const FILE_TYPE: Record<string, string> = {
+  xlsx: 'bg-emerald-100 text-emerald-800',
+  docx: 'bg-sky-100 text-sky-800',
+  pdf: 'bg-rose-100 text-rose-800',
+  md: 'bg-gray-100 text-gray-800',
+  csv: 'bg-amber-100 text-amber-800',
+  zip: 'bg-violet-100 text-violet-800',
+};
+
+export function FileTypeBadge({ fileType }: { fileType: string }) {
+  const classes = FILE_TYPE[fileType.toLowerCase()] ?? 'bg-gray-100 text-gray-800';
+  return <span className={clsx(BASE, classes)}>{fileType.toUpperCase()}</span>;
+}
