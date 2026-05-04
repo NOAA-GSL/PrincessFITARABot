@@ -38,6 +38,9 @@ defaults.json
 # Claude Code local settings
 .claude/
 
+# Local-only planning docs (superpowers workflow notes)
+docs/superpowers/
+
 # Windows Zone.Identifier files
 *:Zone.Identifier
 
