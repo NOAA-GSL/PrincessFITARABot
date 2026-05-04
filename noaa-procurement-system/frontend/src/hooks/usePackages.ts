@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { packagesApi } from '@/api/packages';
+import { intakesKey } from '@/hooks/useIntakes';
 import type { PackageGenerateRequest, PackageResponse } from '@/types';
 
 export const packagesKey = ['packages'] as const;
@@ -31,6 +32,20 @@ export function useGeneratePackage() {
     onSuccess: (pkg) => {
       qc.setQueryData(packageKey(pkg.id), pkg);
       qc.invalidateQueries({ queryKey: packagesKey });
+    },
+  });
+}
+
+export function useDeletePackage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => packagesApi.delete(id),
+    onSuccess: (_, id) => {
+      qc.invalidateQueries({ queryKey: packagesKey });
+      qc.removeQueries({ queryKey: packageKey(id) });
+      // Backend cascades the delete to the linked intake; refresh the
+      // intakes list so the dashboard's "In progress" doesn't show a ghost.
+      qc.invalidateQueries({ queryKey: intakesKey });
     },
   });
 }

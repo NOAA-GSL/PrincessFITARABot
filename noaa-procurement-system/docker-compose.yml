@@ -26,10 +26,16 @@ services:
     volumes:
       - ./backend/app:/app/app:ro
       - ./backend/templates:/app/templates:ro
+      # Mount defaults.json + the example fallback so app/defaults.py can find them.
+      # _repo_root() walks up from /app/app/defaults.py looking for these files.
+      - ../defaults.json:/app/defaults.json:ro
+      - ../defaults.example.json:/app/defaults.example.json:ro
       - uploads_data:/app/uploads
       - output_data:/app/output
-      # Mount service account key if GOOGLE_APPLICATION_CREDENTIALS points to a local file
-      # - ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}:/app/credentials/service-account.json:ro
+      # Mount the host credentials directory so GOOGLE_APPLICATION_CREDENTIALS
+      # (a path like "./credentials/foo.json" relative to /app) resolves inside
+      # the container. The .env file on the host points at a real file in this dir.
+      - ../credentials:/app/credentials:ro
     depends_on:
       - redis
       - minio
@@ -43,8 +49,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "3000:80"
-    environment:
-      - VITE_API_URL=http://localhost:8000
+    # No VITE_API_URL — frontend uses a same-origin /api path that nginx
+    # proxies to the backend service on the docker network.
     depends_on:
       - backend
     networks:

@@ -71,7 +71,10 @@ class GeminiProvider(LLMProvider):
         prompt = self._get_extraction_prompt().format(text=pdf_text[:15000])
 
         try:
-            response_text = self._call(prompt, max_output_tokens=2000)
+            # 2000 tokens truncates real-world quotes mid-JSON when there are
+            # several line items + free-text terms; bump to 8000 to handle
+            # typical NOAA renewal quotes without breaking the parse.
+            response_text = self._call(prompt, max_output_tokens=8000)
 
             if "```json" in response_text:
                 response_text = response_text.split("```json")[1].split("```")[0]

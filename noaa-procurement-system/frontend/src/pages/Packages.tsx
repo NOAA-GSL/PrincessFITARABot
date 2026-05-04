@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { FilePlus, Package as PackageIcon } from 'lucide-react';
-import { usePackages } from '@/hooks/usePackages';
+import { usePackages, useDeletePackage } from '@/hooks/usePackages';
 import { packagesApi } from '@/api/packages';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody } from '@/components/ui/Card';
@@ -27,6 +27,8 @@ function TableSkeleton() {
 export default function Packages() {
   const { data, isLoading, error } = usePackages();
   const [filter, setFilter] = useState<Set<PackageStatus>>(new Set());
+  const deletePackage = useDeletePackage();
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
 
   const packages: PackageResponse[] = data ?? [];
   const visible = useMemo(() => {
@@ -39,6 +41,21 @@ export default function Packages() {
       await packagesApi.downloadAndSave(pkg.id, `${pkg.requisition_number}.zip`);
     } catch (e) {
       toast.error('Download failed');
+    }
+  }
+
+  async function handleDelete(pkg: PackageResponse) {
+    if (!window.confirm('Delete this completed package? The generated files will be removed. This cannot be undone.')) return;
+    setDeletingIds((prev) => new Set(prev).add(pkg.id));
+    try {
+      await deletePackage.mutateAsync(pkg.id);
+      toast.success('Package deleted');
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(pkg.id);
+        return next;
+      });
     }
   }
 
@@ -72,7 +89,14 @@ export default function Packages() {
 
       <Card>
         <CardBody>
-          {isLoading ? <TableSkeleton /> : <PackagesTable packages={visible} onDownload={handleDownload} />}
+          {isLoading ? <TableSkeleton /> : (
+            <PackagesTable
+              packages={visible}
+              onDownload={handleDownload}
+              onDelete={handleDelete}
+              deletingIds={deletingIds}
+            />
+          )}
         </CardBody>
       </Card>
     </div>

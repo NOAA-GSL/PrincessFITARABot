@@ -32,3 +32,14 @@ export function useUpdateIntake(id: string) {
     },
   });
 }
+
+export function useDeleteIntake() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => intakeApi.delete(id),
+    onSuccess: (_, id) => {
+      qc.invalidateQueries({ queryKey: intakesKey });
+      qc.removeQueries({ queryKey: intakeKey(id) });
+    },
+  });
+}

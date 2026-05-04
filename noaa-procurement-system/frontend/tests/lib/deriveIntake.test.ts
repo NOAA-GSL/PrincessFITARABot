@@ -66,10 +66,14 @@ describe('deriveIntake — quote-derived fields', () => {
 describe('deriveIntake — defaults', () => {
   it('applies CLI-parity defaults', () => {
     const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
-    expect(out.section_508_applicable).toBe(true);
     expect(out.is_renewal).toBe(false);
-    expect(out.is_sole_source).toBe(false);
+    expect(out.is_sole_source).toBeUndefined();
     expect(out.option_years).toBe(0);
+  });
+
+  it('does NOT default section_508_applicable (compliance call belongs to user)', () => {
+    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    expect(out.section_508_applicable).toBeUndefined();
   });
 
   it('does not include contract_type/requirement_type (those are POSTed at create time)', () => {

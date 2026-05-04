@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
 import type { QuickStartFormValues } from '@/components/quickstart/QuickStartForm';
 import { QuickStartProgress } from '@/components/quickstart/QuickStartProgress';
@@ -79,7 +80,8 @@ export default function QuickStart() {
 
       const pkg = await packagesApi.generate({
         intake_id: result.intakeId,
-        include_sole_source: false,
+        // Honor the user's sole-source choice from the review screen.
+        include_sole_source: !!args.intake.is_sole_source,
         convert_to_pdf: true,
       });
       toast.success('Generation started');
@@ -95,6 +97,9 @@ export default function QuickStart() {
   if (view === 'form') {
     return (
       <div className="space-y-6">
+        <Link to="/" className="inline-flex items-center text-sm text-noaa-blue hover:underline">
+          <ArrowLeft className="h-4 w-4 mr-1" /> Back to dashboard
+        </Link>
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Quick start</h1>
           <p className="text-sm text-gray-600 mt-1">
@@ -139,8 +144,12 @@ export default function QuickStart() {
 }
 
 function computeGaps(extracted: ExtractedQuoteData | null | undefined): ReviewGap[] {
-  if (!extracted) return ['estimated_value', 'base_year_start', 'base_year_end', 'vendor_name'];
-  const gaps: ReviewGap[] = [];
+  // Section 508 applicability is always a required user decision in quick-start —
+  // we never default it because the call depends on what's being procured.
+  const gaps: ReviewGap[] = ['section_508_applicable'];
+  if (!extracted) {
+    return [...gaps, 'estimated_value', 'base_year_start', 'base_year_end', 'vendor_name'];
+  }
   if (!extracted.total_amount) gaps.push('estimated_value');
   if (!extracted.period_start && !extracted.period_end) {
     gaps.push('base_year_start', 'base_year_end');

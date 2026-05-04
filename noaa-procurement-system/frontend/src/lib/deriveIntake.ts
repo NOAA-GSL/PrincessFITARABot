@@ -4,6 +4,7 @@
 // ITIA threshold). Keep both in sync if the threshold or default value changes.
 
 import type { ExtractedQuoteData, IntakeData } from '@/types';
+import { toIsoDate } from '@/lib/dates';
 
 export interface DeriveIntakeInput {
   pr: string;
@@ -24,16 +25,22 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
     ict_item_name: title,
     system_name: title,
     current_step: 4,
-    section_508_applicable: true,
+    // section_508_applicable and is_sole_source intentionally left unset —
+    // both are compliance determinations the user must confirm explicitly on
+    // the review screen. The review screen blocks Generate until they pick.
     is_renewal: false,
-    is_sole_source: false,
     option_years: 0,
   };
 
   if (extracted !== null) {
-    if (extracted.period_start) out.base_year_start = extracted.period_start;
-    if (extracted.period_end) out.base_year_end = extracted.period_end;
-    if (extracted.period_start) out.delivery_schedule = extracted.period_start;
+    // Normalize to YYYY-MM-DD: the LLM returns MM/DD/YYYY but HTML date inputs
+    // require ISO format. Falls back to the original string if the format is
+    // unrecognized so the value is at least preserved on the intake.
+    const isoStart = toIsoDate(extracted.period_start) ?? extracted.period_start;
+    const isoEnd = toIsoDate(extracted.period_end) ?? extracted.period_end;
+    if (isoStart) out.base_year_start = isoStart;
+    if (isoEnd) out.base_year_end = isoEnd;
+    if (isoStart) out.delivery_schedule = isoStart;
     if (extracted.total_amount != null) out.estimated_value = String(extracted.total_amount);
   }
 
