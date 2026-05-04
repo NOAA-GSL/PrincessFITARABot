@@ -41,6 +41,12 @@ defaults.json
 # Local-only planning docs (superpowers workflow notes)
 docs/superpowers/
 
+# Local-only working notes (planning, fixes, TODOs)
+/webapp-implementation-plan.md
+/fixes.md
+/FIXES-SUMMARY.md
+/TODO.md
+
 # Windows Zone.Identifier files
 *:Zone.Identifier
 
