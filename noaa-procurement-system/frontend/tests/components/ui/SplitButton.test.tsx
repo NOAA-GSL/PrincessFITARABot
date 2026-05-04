@@ -53,6 +53,30 @@ describe('SplitButton', () => {
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
   });
 
+  it('arrow keys navigate items inside the dropdown', async () => {
+    render(
+      <SplitButton
+        primary={{ label: 'Quick start', onClick: () => {} }}
+        items={[
+          { label: 'Full wizard', onClick: () => {} },
+          { label: 'Settings', onClick: () => {} },
+        ]}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /more options/i }));
+    // First item gets focus on open
+    expect(screen.getByRole('menuitem', { name: /full wizard/i })).toHaveFocus();
+    // ArrowDown moves to second
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: /settings/i })).toHaveFocus();
+    // ArrowDown wraps to first
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: /full wizard/i })).toHaveFocus();
+    // ArrowUp wraps to last
+    await userEvent.keyboard('{ArrowUp}');
+    expect(screen.getByRole('menuitem', { name: /settings/i })).toHaveFocus();
+  });
+
   it('disables both buttons when disabled prop is true', () => {
     render(
       <SplitButton
