@@ -181,9 +181,12 @@ export function QuickStartReview({
         <Link to={`/new/${intakeId}`} className="text-sm text-noaa-blue underline">
           Edit in full wizard
         </Link>
-        <Button onClick={submit} disabled={isGenerating || gapsRemaining}>
-          {isGenerating ? 'Generating…' : 'Generate package'}
-        </Button>
+        <div className="flex flex-col items-end gap-1">
+          <span className="text-xs text-gray-500">If you edited the quote, click "Save" in the quote card first.</span>
+          <Button onClick={submit} disabled={isGenerating || gapsRemaining}>
+            {isGenerating ? 'Generating…' : 'Generate package'}
+          </Button>
+        </div>
       </div>
     </div>
   );

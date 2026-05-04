@@ -125,4 +125,9 @@ describe('QuickStartReview', () => {
     await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
     expect(onGenerate.mock.calls[0][0].intakeDirty).toBe(true);
   });
+
+  it('shows a reminder to save quote edits before generating', () => {
+    renderReview();
+    expect(screen.getByText(/click "save" in the quote card/i)).toBeInTheDocument();
+  });
 });
