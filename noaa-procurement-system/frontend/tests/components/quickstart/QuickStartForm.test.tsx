@@ -44,9 +44,6 @@ describe('QuickStartForm', () => {
   it('rejects PR with "/" with a clear error', async () => {
     render(<QuickStartForm onStart={vi.fn()} isSubmitting={false} />);
     await userEvent.type(screen.getByLabelText(/requisition/i), 'PR/1');
-    await userEvent.type(screen.getByLabelText(/procurement title/i), 'X');
-    await userEvent.upload(screen.getByTestId('quickstart-file-input'), makePdf());
-    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
     expect(await screen.findByText(/cannot contain/i)).toBeInTheDocument();
   });
 

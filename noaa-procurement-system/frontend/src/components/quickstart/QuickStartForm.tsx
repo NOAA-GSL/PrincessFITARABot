@@ -26,7 +26,7 @@ export interface QuickStartFormProps {
 }
 
 export function QuickStartForm({ onStart, isSubmitting }: QuickStartFormProps) {
-  const { register, handleSubmit, formState: { errors }, setError } = useForm<FormFields>({
+  const { register, handleSubmit, formState: { errors } } = useForm<FormFields>({
     mode: 'onChange',
     defaultValues: { pr: '', ird: '', title: '' },
   });
@@ -44,10 +44,6 @@ export function QuickStartForm({ onStart, isSubmitting }: QuickStartFormProps) {
   }
 
   function onSubmit(values: FormFields) {
-    if (values.pr.includes('/') || values.pr.includes('..')) {
-      setError('pr', { type: 'manual', message: 'PR number cannot contain "/" or "..".' });
-      return;
-    }
     if (!file) return;
     onStart({ pr: values.pr.trim(), ird: values.ird.trim(), title: values.title.trim(), file });
   }
@@ -58,7 +54,13 @@ export function QuickStartForm({ onStart, isSubmitting }: QuickStartFormProps) {
         <Input
           id="qs-pr"
           placeholder="e.g. 1305M325F0073"
-          {...register('pr', { required: 'Required' })}
+          {...register('pr', {
+            required: 'Required',
+            validate: (v) =>
+              v.includes('/') || v.includes('..')
+                ? 'PR number cannot contain "/" or "..".'
+                : true,
+          })}
         />
       </FormField>
 
