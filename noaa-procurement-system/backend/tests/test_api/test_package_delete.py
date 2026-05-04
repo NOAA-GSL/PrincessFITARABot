@@ -29,7 +29,7 @@ def test_delete_package_happy_path(client: TestClient, temp_output_dir: Path) ->
 
     assert response.status_code == 200
     body = response.json()
-    assert body["message"] == "Package pkg-PR-100 deleted"
+    assert body["message"] == "Package pkg-PR-100 and its source intake/quote deleted"
     assert not pkg_dir.exists()
 
 

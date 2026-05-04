@@ -47,3 +47,17 @@ def office() -> dict[str, str]:
 def iaa_attachment_b() -> dict[str, str]:
     """Return IAA Attachment B boilerplate."""
     return load_defaults().get("iaa_attachment_b", {})
+
+
+def defaults_path() -> Path:
+    """Path the writer targets (always defaults.json, never .example)."""
+    return _repo_root() / "defaults.json"
+
+
+def example_path() -> Path:
+    return _repo_root() / "defaults.example.json"
+
+
+def invalidate_cache() -> None:
+    """Drop memoized defaults so the next read picks up freshly written values."""
+    load_defaults.cache_clear()

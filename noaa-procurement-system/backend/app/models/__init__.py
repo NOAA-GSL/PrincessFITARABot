@@ -26,6 +26,12 @@ from app.models.responses import (
     ErrorResponse,
     HealthResponse,
 )
+from app.models.defaults import (
+    Defaults,
+    OfficeDefaults,
+    ContactDefaults,
+    IaaAttachmentBDefaults,
+)
 
 __all__ = [
     # Intake
@@ -51,4 +57,9 @@ __all__ = [
     "SuccessResponse",
     "ErrorResponse",
     "HealthResponse",
+    # Defaults
+    "Defaults",
+    "OfficeDefaults",
+    "ContactDefaults",
+    "IaaAttachmentBDefaults",
 ]

@@ -203,3 +203,54 @@ export interface PackageListResponse {
   page: number;
   per_page: number;
 }
+
+// ----- Defaults (Settings) -----
+
+export interface OfficeDefaults {
+  name: string;
+  line_office: string;
+  fisma_id: string;
+}
+
+export interface ContactDefaults {
+  name: string;
+  phone: string;
+  email: string;
+}
+
+export type SolicitationProcedures =
+  | 'SIMPLIFIED ACQUISITION'
+  | 'FAR PART 12'
+  | 'FAR PART 15';
+
+export interface IaaAttachmentBDefaults {
+  poc_name: string;
+  poc_email: string;
+  ppa_title: string;
+  fy25_carryover: 'Yes' | 'No';
+  bil_ira_funds: 'Yes' | 'No';
+  solicitation_procedures: SolicitationProcedures;
+  protech_nmits: 'Yes' | 'No';
+  statutory_requirement: string;
+  maintain_improve_operations: string;
+}
+
+export interface Defaults {
+  office: OfficeDefaults;
+  contacts: {
+    task_manager: ContactDefaults;
+    requisitioner: ContactDefaults;
+    other_poc: ContactDefaults;
+  };
+  iaa_attachment_b: IaaAttachmentBDefaults;
+}
+
+// ----- Health -----
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  environment: string;
+  checks: Record<string, boolean>;
+  llm_provider: string;
+}

@@ -1,0 +1,69 @@
+import type { UseFormRegister, FieldErrors } from 'react-hook-form';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
+import { FormField } from '@/components/ui/FormField';
+import { Input } from '@/components/ui/Input';
+import type { Defaults } from '@/types';
+
+const PHONE_RE = /^\d{3}-\d{3}-\d{4}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const KEYS = ['task_manager', 'requisitioner', 'other_poc'] as const;
+const LABELS: Record<typeof KEYS[number], string> = {
+  task_manager: 'Task Manager',
+  requisitioner: 'Requisitioner',
+  other_poc: 'Other POC',
+};
+
+interface Props {
+  register: UseFormRegister<Defaults>;
+  errors: FieldErrors<Defaults>;
+}
+
+export function ContactsSection({ register, errors }: Props) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>NOAALink Contacts</CardTitle>
+        <p className="mt-1 text-sm text-gray-500">
+          Pre-fills NOAALink Worksheet fields Text4–Text12 on every package.
+        </p>
+      </CardHeader>
+      <CardBody className="space-y-6">
+        {KEYS.map((key) => (
+          <div key={key}>
+            <h3 className="text-sm font-medium text-gray-900">{LABELS[key]}</h3>
+            <div className="mt-2 grid gap-4 sm:grid-cols-3">
+              <FormField label="Name" htmlFor={`${key}-name`} required error={errors.contacts?.[key]?.name?.message}>
+                <Input
+                  id={`${key}-name`}
+                  hasError={!!errors.contacts?.[key]?.name}
+                  {...register(`contacts.${key}.name`, { required: 'Required' })}
+                />
+              </FormField>
+              <FormField label="Phone" htmlFor={`${key}-phone`} required helpText="XXX-XXX-XXXX" error={errors.contacts?.[key]?.phone?.message}>
+                <Input
+                  id={`${key}-phone`}
+                  hasError={!!errors.contacts?.[key]?.phone}
+                  {...register(`contacts.${key}.phone`, {
+                    required: 'Required',
+                    pattern: { value: PHONE_RE, message: 'Use XXX-XXX-XXXX' },
+                  })}
+                />
+              </FormField>
+              <FormField label="Email" htmlFor={`${key}-email`} required error={errors.contacts?.[key]?.email?.message}>
+                <Input
+                  id={`${key}-email`}
+                  type="email"
+                  hasError={!!errors.contacts?.[key]?.email}
+                  {...register(`contacts.${key}.email`, {
+                    required: 'Required',
+                    pattern: { value: EMAIL_RE, message: 'Invalid email' },
+                  })}
+                />
+              </FormField>
+            </div>
+          </div>
+        ))}
+      </CardBody>
+    </Card>
+  );
+}
