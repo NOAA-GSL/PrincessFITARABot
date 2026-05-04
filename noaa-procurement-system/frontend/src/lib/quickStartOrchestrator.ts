@@ -15,6 +15,7 @@ export interface OrchestratorResult {
 
 export interface OrchestratorInput {
   pr: string;
+  /** Accepted so callers can spread their form values; consumed by deriveIntake later. */
   ird: string;
   title: string;
   file: File;
@@ -23,10 +24,10 @@ export interface OrchestratorInput {
 
 export function classifySeverity(quoteAnalysis: QuoteAnalysisResponse): Severity {
   if (quoteAnalysis.status === 'failed') return 'failed';
-  const e = quoteAnalysis.extracted_data;
-  if (!e) return 'sparse';
-  const missingDates = !e.period_start && !e.period_end;
-  if (!e.total_amount || !e.vendor_name || missingDates) return 'sparse';
+  const extracted = quoteAnalysis.extracted_data;
+  if (!extracted) return 'sparse';
+  const missingDates = !extracted.period_start && !extracted.period_end;
+  if (!extracted.total_amount || !extracted.vendor_name || missingDates) return 'sparse';
   return 'ok';
 }
 
@@ -34,6 +35,7 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   const { pr, title, file, onProgress } = args;
 
   onProgress('create');
+  // Quick-start defaults to FFP/IT; if the quote is for something else, the user edits on the review screen.
   const intake = await intakeApi.create({
     requisition_number: pr,
     procurement_name: title,
