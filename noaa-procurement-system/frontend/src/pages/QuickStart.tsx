@@ -33,8 +33,9 @@ export default function QuickStart() {
   async function handleStart(values: QuickStartFormValues) {
     setIsStarting(true);
     setView('progress');
+    let r: OrchestratorResult | null = null;
     try {
-      const r = await quickStartOrchestrator({
+      r = await quickStartOrchestrator({
         ...values,
         onProgress: setProgress,
       });
@@ -45,17 +46,22 @@ export default function QuickStart() {
         return;
       }
 
-      // Apply derivation, then PUT intake so the review screen reads the merged state.
       const derived = deriveIntake({ ...values, extracted: r.extracted! });
       await intakeApi.update(r.intakeId, derived);
 
       setResult(r);
       setView('review');
-    } catch {
-      // Best-effort: if create step finished, intakeId is in `result`/the err — but in this
-      // path we don't have it. Land back on form for a retry.
-      toast.error('Something went wrong. Please try again.');
-      setView('form');
+    } catch (err) {
+      console.error('Quick-start failed:', err);
+      if (r?.intakeId) {
+        // Intake was created; recover via the wizard's quote step rather than dropping the user on a fresh form.
+        toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
+        navigate(`/new/${r.intakeId}/quotes`);
+      } else {
+        // POST /intake failed before anything was created.
+        toast.error('Failed to create the intake. Please try again.');
+        setView('form');
+      }
     } finally {
       setIsStarting(false);
     }
@@ -78,7 +84,8 @@ export default function QuickStart() {
       });
       toast.success('Generation started');
       navigate(`/packages/${pkg.id}`);
-    } catch {
+    } catch (err) {
+      console.error('Quick-start generate failed:', err);
       toast.error('Generation failed. Try again, or use the full wizard.');
     } finally {
       setIsGenerating(false);
@@ -120,7 +127,7 @@ export default function QuickStart() {
       intakeId={result.intakeId}
       quoteId={result.quoteId}
       intake={intakeQuery.data.data}
-      quote={extracted ?? emptyExtracted()}
+      quote={extracted!}
       gaps={gaps}
       isGenerating={isGenerating}
       onGenerate={handleGenerate}
@@ -137,16 +144,4 @@ function computeGaps(extracted: ExtractedQuoteData | null | undefined): ReviewGa
   }
   if (!extracted.vendor_name) gaps.push('vendor_name');
   return gaps;
-}
-
-function emptyExtracted(): ExtractedQuoteData {
-  return {
-    vendor_name: null,
-    total_amount: null,
-    currency: 'USD',
-    line_items: [],
-    period_start: null,
-    period_end: null,
-    confidence_score: 0,
-  };
 }
