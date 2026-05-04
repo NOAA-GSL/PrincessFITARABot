@@ -125,6 +125,20 @@ describe('deriveIntake — ITIA auto-fill', () => {
     const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
     expect(typeof out.itia_number).toBe('string');
   });
+
+  it('itia_number is always a string across all total_amount values (NaN-path invariant)', () => {
+    // estimated_value is built via String(total_amount), so NaN is unreachable from the
+    // public API. This test hardens the invariant by exercising multiple parse paths.
+    const amounts = [0, 1, 45000, 249999.99, 250000, 999999, null];
+    for (const total_amount of amounts) {
+      const out = deriveIntake({
+        pr: 'PR-1', ird: '', title: 'X',
+        extracted: { ...fullExtraction, total_amount },
+      });
+      expect(out.itia_number).toBeDefined();
+      expect(typeof out.itia_number).toBe('string');
+    }
+  });
 });
 
 describe('deriveIntake — null extraction', () => {
