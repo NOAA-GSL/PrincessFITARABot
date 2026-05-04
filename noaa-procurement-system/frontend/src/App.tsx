@@ -4,6 +4,7 @@ import Dashboard from './pages/Dashboard';
 import NewProcurement from './pages/NewProcurement';
 import PackageDetails from './pages/PackageDetails';
 import Packages from './pages/Packages';
+import QuickStart from './pages/QuickStart';
 import Settings from './pages/Settings';
 
 export default function App() {
@@ -11,6 +12,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Layout />}>
         <Route index element={<Dashboard />} />
+        <Route path="quick-start" element={<QuickStart />} />
         <Route path="new" element={<NewProcurement />} />
         <Route path="new/:intakeId" element={<NewProcurement />} />
         <Route path="new/:intakeId/compliance" element={<NewProcurement />} />
