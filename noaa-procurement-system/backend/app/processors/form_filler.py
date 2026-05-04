@@ -1,8 +1,9 @@
 """NOAA Form Filler - Refactored from fill-noaa-forms.py for API use."""
+import re
 import shutil
 import logging
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
 from app import defaults
@@ -23,6 +24,12 @@ class NOAAFormFiller:
         self.output_dir = Path(output_dir)
         self.templates_dir = Path(templates_dir)
         self.req_num = intake_data.get("requisition_number", "UNKNOWN")
+
+        # Cache for AI-generated narrative content (description / purpose_mission /
+        # impact) — generated once per package and reused across forms (IAA-B,
+        # NOAALink, SON) so we don't make duplicate LLM calls or end up with
+        # inconsistent text across documents in the same package.
+        self._ai_content_cache: Optional[Dict[str, str]] = None
 
         # Ensure output directory exists
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -259,6 +266,101 @@ class NOAAFormFiller:
             if dn.value:
                 dn.value = pattern.sub(bump, dn.value)
 
+    # ---- Templated narrative generators (ported from
+    #      gov-purchase-packager/scripts/generate-content.py) ---------------
+    # Used by the SON when the intake's purpose/background/technical_specifications
+    # fields are empty — the typical case in quick-start. Mirrors the CLI's
+    # output verbatim. Keep in sync with the CLI script if NOAA updates the
+    # boilerplate. -----------------------------------------------------------
+
+    def _templated_purpose(self) -> str:
+        name = self.data.get("procurement_name", "")
+        rt = self.data.get("requirement_type", "IT")
+        templates = {
+            "IT": (
+                f"Procure {name} to support mission-critical IT infrastructure "
+                f"and operations. This acquisition will ensure continued operational "
+                f"capability, system availability, and technical support for essential "
+                f"IT services."
+            ),
+            "Services": (
+                f"Obtain {name} to support organizational mission requirements. "
+                f"These services are essential for maintaining operational effectiveness "
+                f"and meeting program objectives."
+            ),
+            "Supplies": (
+                f"Acquire {name} to meet operational requirements. These supplies are "
+                f"necessary for continued mission support and program execution."
+            ),
+        }
+        return templates.get(rt, templates["IT"])
+
+    def _templated_background(self) -> str:
+        name = self.data.get("procurement_name", "")
+        is_renewal = bool(self.data.get("is_renewal"))
+        if is_renewal:
+            prev = self.data.get("previous_contract_number") or "previous contract"
+            return (
+                f"NOAA has utilized {name} under {prev} to support critical operations. "
+                f"The current contract period is ending, and continued access to these "
+                f"services/products is essential for uninterrupted mission support.\n\n"
+                f"The existing solution has proven effective and reliable. Continuity of "
+                f"service is critical to avoid disruption to ongoing programs and operations. "
+                f"This renewal represents the most cost-effective approach compared to "
+                f"transitioning to an alternative solution, which would require:\n"
+                f"• Data migration and system reconfiguration\n"
+                f"• Staff retraining and learning curve impacts\n"
+                f"• Potential service interruptions during transition\n"
+                f"• Significantly higher total cost of ownership\n\n"
+                f"Market research confirms that continuing with the current solution "
+                f"provides the best value and lowest risk to the government."
+            )
+        return (
+            f"NOAA requires {name} to support mission-critical operations. This "
+            f"capability is essential for meeting organizational objectives and "
+            f"program requirements.\n\n"
+            f"Market research has been conducted to identify potential sources and "
+            f"establish fair and reasonable pricing. The selected solution meets all "
+            f"technical requirements and provides the best value to the government.\n\n"
+            f"This procurement aligns with agency strategic priorities and will enhance "
+            f"operational effectiveness while ensuring compliance with all applicable "
+            f"regulations and standards."
+        )
+
+    def _templated_technical_specs(self) -> str:
+        name = self.data.get("procurement_name", "")
+        rt = self.data.get("requirement_type", "IT")
+        if rt == "IT":
+            return (
+                f"**{name} Technical Requirements:**\n\n"
+                "**Software/System Requirements:**\n"
+                "• Compatible with existing NOAA IT infrastructure and security requirements\n"
+                "• Meets all applicable NIST cybersecurity standards and guidelines\n"
+                "• Supports required data formats and integration protocols\n"
+                "• Provides adequate scalability for current and projected workloads\n\n"
+                "**Support Requirements:**\n"
+                "• 24x7 technical support availability\n"
+                "• Access to software updates, patches, and security advisories\n"
+                "• Documented escalation procedures for critical issues\n"
+                "• Knowledge base and self-service support portal access\n\n"
+                "**Compliance Requirements:**\n"
+                "• Section 508 accessibility standards (if applicable)\n"
+                "• FISMA compliance and security documentation\n"
+                "• Data protection and privacy requirements\n"
+                "• Government-specific licensing and terms of service"
+            )
+        return (
+            "**General Requirements:**\n"
+            "• Meets or exceeds all specified performance standards\n"
+            "• Complies with all applicable federal, state, and local regulations\n"
+            "• Delivered within required timeframes\n"
+            "• Includes all necessary documentation and support materials\n\n"
+            "**Quality Requirements:**\n"
+            "• Meets industry standards for quality and reliability\n"
+            "• Backed by manufacturer/provider warranty or guarantee\n"
+            "• Proven track record of successful implementation"
+        )
+
     def fill_statement_of_need(self) -> Optional[Path]:
         """Fill Statement of Need Word template."""
         logger.info(f"Filling Statement of Need for {self.req_num}")
@@ -277,27 +379,62 @@ class NOAAFormFiller:
             from docx import Document
             doc = Document(output)
 
-            # NOTE: Cost information must NOT appear in Statement of Need per procurement policy
+            # Build technical specifications: prepend quote-derived item details
+            # ("Quote Item Details: Product/Model / Description / Quantity"),
+            # then either the user's typed-in technical_specifications OR the
+            # CLI-parity templated specs (General Requirements / Quality
+            # Requirements bullet lists for Services/Supplies, or the longer
+            # IT requirements block for IT). NOTE: Cost info (unit_price,
+            # estimated_value) must NOT appear here per procurement policy.
+            user_tech_specs = self.data.get("technical_specifications", "") or ""
+            tech_specs_body = user_tech_specs or self._templated_technical_specs()
+            quote_details = []
+            if self.data.get("product_name"):
+                quote_details.append(f"**Product/Model:** {self.data['product_name']}")
+            if self.data.get("product_description"):
+                quote_details.append(f"**Description:** {self.data['product_description']}")
+            if self.data.get("quantity"):
+                quote_details.append(f"**Quantity:** {self.data['quantity']}")
+            elif self.data.get("line_items"):
+                # Total quantity across line items if no scalar quantity is set.
+                qty_total = sum((item.get("quantity") or 0) for item in self.data["line_items"])
+                if qty_total:
+                    quote_details.append(f"**Quantity:** {qty_total}")
+            if quote_details:
+                tech_specs = "**Quote Item Details:**\n" + "\n".join(quote_details) + "\n\n" + tech_specs_body
+            else:
+                tech_specs = tech_specs_body
+
+            # Purpose / background fall through to CLI-parity templates when
+            # the intake doesn't carry user-entered text (typical for quick-start).
+            purpose_text = self.data.get("purpose") or self._templated_purpose()
+            background_text = self.data.get("background") or self._templated_background()
+
+            # The template uses verbose "[Insert ... here]" placeholders, not
+            # short tokens — match them exactly or python-docx silently leaves
+            # them in place.
             replacements = {
-                "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
-                "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
-                "[PURPOSE]": self.data.get("purpose", ""),
-                "[BACKGROUND]": self.data.get("background", ""),
-                "[TECHNICAL_SPECIFICATIONS]": self.data.get("technical_specifications", ""),
-                "[SPECIAL_REQUIREMENTS]": self.data.get("special_requirements", ""),
-                "[ESTIMATED_VALUE]": "",
-                "[DELIVERY_DATE]": self.data.get("delivery_schedule", ""),
-                "[CONTACT_NAME]": self.data.get("contact_name", ""),
-                "[CONTACT_PHONE]": self.data.get("contact_phone", ""),
-                "[CONTACT_EMAIL]": self.data.get("contact_email", ""),
-                "[DATE]": datetime.now().strftime("%m/%d/%Y"),
-                "Insert date here": datetime.now().strftime("%m/%d/%Y"),
+                "[Insert Requisition Number here]": self.data.get("requisition_number", ""),
+                "[Insert purpose of requisition here]": purpose_text,
+                "[Insert justification here]": background_text,
+                "[Insert technical specifications here]": tech_specs,
+                "[Insert delivery date here]": self.data.get("delivery_schedule", ""),
+                "[Insert cost here]": "",
+                "[Insert date here]": datetime.now().strftime("%B %d, %Y"),
+                "Insert date here": datetime.now().strftime("%B %d, %Y"),
             }
 
             for para in doc.paragraphs:
                 for key, value in replacements.items():
                     if key in para.text:
                         para.text = para.text.replace(key, str(value))
+
+            # Header date placeholder
+            for section in doc.sections:
+                for para in section.header.paragraphs:
+                    for key, value in replacements.items():
+                        if key in para.text:
+                            para.text = para.text.replace(key, str(value))
 
             # Also check tables
             for table in doc.tables:
@@ -310,14 +447,335 @@ class NOAAFormFiller:
             doc.save(output)
             logger.info(f"Created Statement of Need: {output}")
 
-            # Convert to PDF
-            self._convert_to_pdf(output)
-
-            return output
+            # Convert to PDF and return the PDF path when conversion succeeds.
+            # Procurement submissions need the final PDF, not the editable docx.
+            pdf_path = self._convert_to_pdf(output)
+            return pdf_path or output
 
         except Exception as e:
             logger.error(f"Failed to fill Statement of Need: {e}")
             return None
+
+    def fill_iaa_attachment_b(self) -> Optional[Path]:
+        """Fill IAA Attachment B Word template."""
+        logger.info(f"Filling IAA Attachment B for {self.req_num}")
+
+        template = self.templates_dir / "FY26_Contracts_IAA-Attachment B_Template.docx"
+        if not template.exists():
+            logger.warning(f"IAA Attachment B template not found: {template}")
+            return None
+
+        output = self.output_dir / f"IAA_Attachment_B-{self.req_num}.docx"
+        shutil.copy(template, output)
+
+        try:
+            from docx import Document
+            doc = Document(output)
+
+            # --- Build derived values ---
+            procurement_name = self.data.get("procurement_name", "")
+            requisition_number = self.data.get("requisition_number", "")
+            base_year_start = self.data.get("base_year_start", "")
+            base_year_end = self.data.get("base_year_end", "")
+
+            vendor_name = (
+                self.data.get("vendor_name")
+                or self.data.get("product_name")
+                or self.data.get("previous_contractor")
+                or "Vendor"
+            )
+
+            # Format currency
+            raw_amount = self.data.get("estimated_value", "")
+            try:
+                if isinstance(raw_amount, str):
+                    amount_float = float(raw_amount.replace(",", "").replace("$", ""))
+                else:
+                    amount_float = float(raw_amount)
+                amount_str = f"${amount_float:,.2f}"
+            except (ValueError, TypeError):
+                amount_str = str(raw_amount) if raw_amount else ""
+
+            # Calculate approval date (2 weeks before start)
+            approval_date = base_year_start
+            for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
+                try:
+                    start_dt = datetime.strptime(base_year_start, fmt)
+                    approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
+                    break
+                except ValueError:
+                    continue
+
+            # Standard replacements map
+            replacements = {
+                "GSL - <Procurement Name/Title>": f"GSL - {procurement_name}",
+                "<Procurement Name/Title>": procurement_name,
+                "<Vendor from Quote>": vendor_name,
+                "<PR Number>": requisition_number,
+                "<Amount from Quote>": amount_str,
+                "<2 weeks before start date>": approval_date,
+                "<Start date>": base_year_start,
+                "<Start Date>": base_year_start,
+                "<End Date>": base_year_end,
+                "<End date>": base_year_end,
+                # Remove boilerplate markers, leaving the text that follows
+                "<Remains unchanged> ": "",
+                "<Remains Unchanged> ": "",
+                "<Remains unchanged>": "",
+                "<Remains Unchanged>": "",
+            }
+
+            # --- Generate AI content for the three narrative placeholders ---
+            ai_content = self._generate_iaa_ai_content()
+
+            # Pattern for the full AI placeholder including example text
+            ai_pattern = re.compile(r"<Needs to be generated - Example Text:[^>]*>", re.DOTALL)
+
+            def _classify_ai_section(label: str) -> str:
+                """Pick which AI section (description/purpose_mission/impact) belongs
+                in the placeholder, based on the label paragraph that precedes it."""
+                lower = (label or "").lower()
+                if ("provide details of what this contract is for" in lower
+                        or ("description" in lower and "contract" in lower)):
+                    return "description"
+                if ("purpose of this acquisition" in lower
+                        or "tie to mission" in lower):
+                    return "purpose_mission"
+                if ("impact if not renewed" in lower
+                        or "concise, factual description of impact" in lower):
+                    return "impact"
+                if "maintain or improve" in lower:
+                    # Boilerplate from defaults handles this elsewhere; if it's still
+                    # an AI placeholder, treat as a description-style block.
+                    return "description"
+                return ""
+
+            def _replace_in_para(para, ai_section: str):
+                """Apply standard replacements + AI content replacement to one paragraph."""
+                text = para.text
+
+                # Apply standard replacements
+                for old, new in replacements.items():
+                    if old in text:
+                        text = text.replace(old, new)
+
+                # Apply AI content replacements
+                if "<Needs to be generated" in text:
+                    fill = ai_content.get(ai_section, "[CONTENT NEEDED]") if ai_section else "[CONTENT NEEDED]"
+                    text = ai_pattern.sub(fill, text)
+                    if "<Needs to be generated>" in text:
+                        text = text.replace("<Needs to be generated>", fill)
+
+                if text != para.text:
+                    for run in para.runs:
+                        run.text = ""
+                    if para.runs:
+                        para.runs[0].text = text
+                    else:
+                        para.add_run(text)
+
+            def _walk_paragraphs(paragraphs):
+                """Walk a list of paragraphs, carrying the most-recent non-empty
+                paragraph's text as the label context for any placeholder we hit."""
+                last_label = ""
+                for para in paragraphs:
+                    if "<Needs to be generated" in para.text:
+                        section = _classify_ai_section(last_label)
+                        _replace_in_para(para, section)
+                    else:
+                        _replace_in_para(para, "")
+                        # Update label context using the un-replaced original text
+                        # so it still carries label semantics for the next placeholder.
+                        if para.text.strip():
+                            last_label = para.text
+
+            # Top-level paragraphs
+            _walk_paragraphs(doc.paragraphs)
+
+            # Replace in tables — walk per-cell so label context resets per cell.
+            for table in doc.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        _walk_paragraphs(cell.paragraphs)
+
+            doc.save(output)
+            logger.info(f"Created IAA Attachment B: {output}")
+
+            pdf_path = self._convert_to_pdf(output)
+            return pdf_path or output
+
+        except Exception as e:
+            logger.error(f"Failed to fill IAA Attachment B: {e}")
+            return None
+
+    def _generate_iaa_ai_content(self) -> Dict[str, str]:
+        """Generate AI content for the three IAA Attachment B narrative sections.
+
+        Cached on self after the first call so other fillers (NOAALink, SON)
+        can reuse the description without a second LLM round-trip and without
+        producing inconsistent text across documents in the same package.
+
+        Falls back to static text if LLM is unavailable or fails.
+        """
+        if self._ai_content_cache is not None:
+            return self._ai_content_cache
+        procurement_name = self.data.get("procurement_name", "IT Software/Service")
+        vendor = (
+            self.data.get("vendor_name")
+            or self.data.get("product_name")
+            or "the vendor"
+        )
+        product_name = self.data.get("product_name") or procurement_name
+        product_description = self.data.get("product_description") or ""
+        office = self.data.get("office", "NOAA Global Systems Laboratory")
+        office_abbrev = self._extract_office_abbreviation(office)
+        period_start = self.data.get("base_year_start") or ""
+        period_end = self.data.get("base_year_end") or ""
+        period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
+        estimated_value = self.data.get("estimated_value") or ""
+        is_renewal = self.data.get("is_renewal")
+        renewal_context = "This is a renewal of an existing contract." if is_renewal else "This is a new acquisition."
+        line_items = self.data.get("line_items") or []
+        line_items_summary = ""
+        if line_items:
+            previews = []
+            for item in line_items[:6]:
+                desc = (item.get("description") or "").strip()
+                qty = item.get("quantity")
+                if desc:
+                    previews.append(f"  - {desc}" + (f" (qty {qty})" if qty else ""))
+            if previews:
+                line_items_summary = "\n".join(previews)
+        raw_excerpt = (self.data.get("raw_text") or "")[:1500].strip()
+        # generate_content uses str.format internally; escape any literal braces
+        # in the raw quote text so they don't get parsed as format specs.
+        raw_excerpt = raw_excerpt.replace("{", "{{").replace("}", "}}")
+        product_description = product_description.replace("{", "{{").replace("}", "}}")
+
+        # Common context block — every prompt gets the same grounded facts so
+        # the LLM has concrete material to work from instead of guessing.
+        context_block = (
+            f"Procurement title: {procurement_name}\n"
+            f"Product / model: {product_name}\n"
+            f"Vendor: {vendor}\n"
+            f"Product description (from quote): {product_description or 'Not separately provided.'}\n"
+            f"Period of performance: {period}\n"
+            f"Estimated value: ${estimated_value or 'TBD'}\n"
+            f"Office: {office} ({office_abbrev})\n"
+            f"Renewal status: {renewal_context}\n"
+        )
+        if line_items_summary:
+            context_block += f"Line items:\n{line_items_summary}\n"
+        if raw_excerpt:
+            context_block += f"\nRelevant excerpt from the vendor quote:\n\"\"\"\n{raw_excerpt}\n\"\"\"\n"
+
+        fallbacks = {
+            "description": (
+                f"{office_abbrev} requires {product_name} from {vendor} for the period {period}. "
+                f"This purchase covers the line items detailed in the vendor's quote and provides "
+                f"the operational capability described above. {renewal_context} "
+                f"The {vendor} solution was selected based on technical fit, vendor specialization, "
+                f"and best value to the Government. This acquisition enables {office_abbrev} to "
+                f"continue delivering on its research and operational responsibilities."
+            ),
+            "purpose_mission": (
+                f"{product_name} supports {office_abbrev}'s mission by providing the capabilities "
+                f"described in the vendor quote during the period {period}. {office_abbrev} relies on "
+                f"this capability to advance research, operations, and partner-agency support across "
+                f"NOAA. The acquisition directly supports requirements from the National Weather "
+                f"Service (NWS), the Federal Aviation Administration (FAA), and other agencies that "
+                f"depend on {office_abbrev}'s outputs."
+            ),
+            "impact": (
+                f"Without {product_name}, {office_abbrev} would lose the operational capability "
+                f"described in the quote, with immediate consequences for ongoing research and "
+                f"production workflows. {'Failure to renew would interrupt continuous service that downstream users depend on.' if is_renewal else 'Inability to award would prevent the planned capability from coming online.'} "
+                f"The disruption would extend to {office_abbrev}'s ability to meet its commitments "
+                f"to NWS, FAA, and other partner agencies."
+            ),
+        }
+
+        prompts = {
+            "description": (
+                "You are writing a section of a U.S. government Inter-Agency Agreement (IAA) "
+                "Attachment B for a NOAA procurement. Produce 4 to 5 sentences answering "
+                "\"Provide details of what this contract is for.\"\n\n"
+                "Use the concrete facts below. Name the actual product, vendor, and quantity. "
+                "Do NOT mention cost. Do NOT use generic placeholder phrases like \"mission-"
+                "critical IT infrastructure\" — be specific to what's actually being procured.\n\n"
+                f"--- FACTS ---\n{context_block}--- END FACTS ---\n\n"
+                "Return ONLY the 4-5 sentence answer, plain prose, no headings, no commentary."
+            ),
+            "purpose_mission": (
+                "You are writing a section of a NOAA IAA Attachment B. Produce 3 to 4 sentences "
+                "answering \"Explain the purpose of this acquisition and its tie to mission.\"\n\n"
+                "Ground the answer in the actual product capabilities and the office's role. "
+                "Reference NOAA partner agencies (NWS, FAA, etc.) only if it makes sense for the "
+                "specific product. Do NOT use generic phrases like \"essential IT functionality\" — "
+                "describe what the product actually does for the office.\n\n"
+                f"--- FACTS ---\n{context_block}--- END FACTS ---\n\n"
+                "Return ONLY the 3-4 sentence answer, plain prose, no headings, no commentary."
+            ),
+            "impact": (
+                "You are writing a section of a NOAA IAA Attachment B. Produce 2 to 3 sentences "
+                "answering \"Concise, factual description of impact if not renewed/awarded.\"\n\n"
+                "Be specific: name what would fail or become unavailable, and which workflows "
+                "would be disrupted. If this is a renewal, describe the consequence of letting it "
+                "lapse. If new, describe the consequence of not awarding. Do NOT use vague phrases "
+                "like \"significant operational disruptions\" — describe the actual disruption.\n\n"
+                f"--- FACTS ---\n{context_block}--- END FACTS ---\n\n"
+                "Return ONLY the 2-3 sentence answer, plain prose, no headings, no commentary."
+            ),
+        }
+
+        result = {}
+        for section, prompt in prompts.items():
+            try:
+                import asyncio
+                import concurrent.futures
+                from app.llm.factory import get_llm_provider
+                llm = get_llm_provider()
+
+                # _generate_iaa_ai_content is a sync method that may be called
+                # from inside a running async event loop (FastAPI background task).
+                # Running asyncio.run() or loop.run_until_complete() would raise
+                # "Cannot run the event loop while another loop is running".
+                # Safe approach: run the coroutine in a brand-new thread that has
+                # its own event loop, then join it — this never touches the outer loop.
+                def _run_in_thread(coro_factory):
+                    out = {}
+                    def _worker():
+                        loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(loop)
+                        try:
+                            out["result"] = loop.run_until_complete(coro_factory())
+                        except Exception as exc:
+                            out["error"] = exc
+                        finally:
+                            loop.close()
+                    t = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                    fut = t.submit(_worker)
+                    fut.result(timeout=75)
+                    t.shutdown(wait=False)
+                    if "error" in out:
+                        raise out["error"]
+                    return out.get("result", "")
+
+                content = _run_in_thread(lambda: llm.generate_content(prompt, {}, max_tokens=1500))
+                if content and content.strip():
+                    result[section] = content.strip()
+                    logger.info(f"IAA Attachment B: AI content generated for '{section}'")
+                else:
+                    logger.warning(f"IAA Attachment B: empty AI response for '{section}', using fallback")
+                    result[section] = fallbacks[section]
+            except Exception as e:
+                logger.warning(
+                    f"IAA Attachment B: AI generation failed for '{section}' ({e}), using fallback"
+                )
+                result[section] = fallbacks[section]
+
+        self._ai_content_cache = result
+        return result
 
     def fill_brand_sole_source(self) -> Optional[Path]:
         """Fill Brand/Sole Source justification form."""
@@ -405,7 +863,7 @@ class NOAAFormFiller:
             pdf_path = self._convert_to_pdf(output)
             if pdf_path:
                 self._add_signature_fields_to_sole_source(pdf_path)
-            return output
+            return pdf_path or output
 
         except Exception as e:
             logger.error(f"Failed to fill Brand/Sole Source: {e}")
@@ -467,14 +925,38 @@ class NOAAFormFiller:
         try:
             from fillpdf import fillpdfs
 
+            # Field names match the actual PDF form (CLI-verified):
+            # NOTE: "SystemProduct Name" has no "or", and the ICT field is
+            # "Name of ICT Item" — the slightly-off names look right but
+            # fillpdfs silently skips fields it can't match.
             form_data = {
-                "System or Product Name": self.data.get("system_name", self.data.get("procurement_name", "")),
+                "SystemProduct Name": self.data.get("system_name", self.data.get("procurement_name", "")),
                 "Office": self.data.get("office", ""),
                 "Contact Person": self.data.get("contact_name", ""),
                 "Telephone": self.data.get("contact_phone", ""),
                 "Requisition No": self.data.get("requisition_number", ""),
-                "ICT Item Name": self.data.get("ict_item_name", self.data.get("procurement_name", "")),
+                "Name of ICT Item": self.data.get("ict_item_name", self.data.get("procurement_name", "")),
             }
+
+            # Section 508 applicability checkboxes — the PDF uses "On" for checked.
+            if self.data.get("section_508_applicable") is False:
+                form_data["Section 508 is Not Applicable The standards do not apply because this requisition either"] = "On"
+                reason = str(self.data.get("section_508_not_applicable_reason", "1"))
+                if reason == "1":
+                    form_data["1 is for a componentinternal replacement part for any ICT or"] = "On"
+                else:
+                    form_data["2 does not have any controls that fall under the Section 508 technical standard eg USB"] = "On"
+            else:
+                # 508 IS applicable — pre-check common technical-standard boxes
+                # based on ICT category. Quick-start doesn't ask for categories,
+                # so default to ['Software'] (matches the CLI default).
+                ict_categories = self.data.get("ict_categories") or ["Software"]
+                if "Software" in ict_categories:
+                    form_data["3021 Without Vision"] = "On"
+                    form_data["3022 With Limited Vision"] = "On"
+                if "Web Content" in ict_categories:
+                    form_data["111 Nontext Content"] = "On"
+                    form_data["121 Audioonly and Videoonly"] = "On"
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created Section 508: {output}")
@@ -518,7 +1000,17 @@ class NOAAFormFiller:
                 "Text11": op["phone"],
                 "Text12": op["email"],
                 "Text13": self.data.get("procurement_name", ""),
-                "Text14": self.data.get("purpose", ""),
+                # Requirement description — prefer the LLM-generated IAA
+                # description (4-5 sentence rich narrative grounded in the
+                # quote). Falls through to user-entered purpose, then quote
+                # product_description, then the templated IT description.
+                "Text14": (
+                    self.data.get("purpose")
+                    or self._generate_iaa_ai_content().get("description")
+                    or self.data.get("product_description")
+                    or self._generate_it_description()
+                    or self.data.get("procurement_name", "")
+                ),
                 "Text19": self.data.get("faaps_number", ""),
                 "Text20": self.data.get("itia_number", ""),
                 "Text22": self.data.get("fisma_id", ""),
@@ -542,6 +1034,108 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to fill NOAALink: {e}")
             return None
+
+    def _extract_office_abbreviation(self, office: str) -> str:
+        """Extract abbreviation from office name (e.g., 'GSL' from 'NOAA Global Systems Laboratory').
+
+        Mirrors gov-purchase-packager/scripts/fill-noaa-forms.py:622 — keep in sync.
+        """
+        if not office:
+            return "the organization"
+        if "/" in office:
+            return office.split("/")[-1].strip()
+        words = office.replace("NOAA", "").strip().split()
+        if len(words) >= 2:
+            acronym = "".join(w[0] for w in words if w[0].isupper() and len(w) > 2)
+            if len(acronym) >= 2:
+                return acronym
+        if len(office) <= 20:
+            return office
+        return "the organization"
+
+    def _generate_it_description(self) -> str:
+        """Generate mission-focused IT Description so the FITARA template's Rancher
+        example default never leaks through.
+
+        Mirrors gov-purchase-packager/scripts/fill-noaa-forms.py:576 — keep in sync.
+        """
+        existing = self.data.get("it_description")
+        if existing:
+            return existing
+
+        procurement_name = self.data.get("procurement_name", "")
+        product_name = self.data.get("product_name") or procurement_name or "The procured item"
+        office_abbrev = self._extract_office_abbreviation(self.data.get("office", ""))
+        proc_lower = procurement_name.lower()
+
+        if "support" in proc_lower or "renewal" in proc_lower or "maintenance" in proc_lower:
+            return (
+                f"{product_name} provides essential IT functionality {office_abbrev} requires, "
+                "ensures continued system availability and technical support, "
+                "and integrates into existing IT systems."
+            )
+        if "license" in proc_lower or "subscription" in proc_lower:
+            return (
+                f"{product_name} provides software capabilities {office_abbrev} requires, "
+                "enables mission-critical operations, "
+                "and integrates into existing IT infrastructure."
+            )
+        if "hardware" in proc_lower or "server" in proc_lower or "storage" in proc_lower:
+            return (
+                f"{product_name} provides computing infrastructure {office_abbrev} requires, "
+                "supports data processing and storage needs, "
+                "and integrates into existing IT systems."
+            )
+        if "security" in proc_lower or "cyber" in proc_lower:
+            return (
+                f"{product_name} provides security capabilities {office_abbrev} requires, "
+                "protects mission-critical systems and data, "
+                "and integrates into existing security infrastructure."
+            )
+        return (
+            f"{product_name} provides IT functionality {office_abbrev} requires, "
+            "supports mission operations, "
+            "and integrates into existing IT systems."
+        )
+
+    def _generate_mission_purpose(self) -> str:
+        """Generate Mission Purpose of IT field for FITARA, format: NOAA/[LO]/[Mission].
+
+        Mirrors gov-purchase-packager/scripts/fill-noaa-forms.py:647 — keep in sync.
+        """
+        existing = self.data.get("mission_purpose")
+        if existing:
+            return existing
+
+        office = self.data.get("office", "")
+        procurement_name = self.data.get("procurement_name", "")
+
+        if "Global Systems Laboratory" in office or "GSL" in office or "OAR" in office:
+            line_office = "OAR"
+        elif "NWS" in office:
+            line_office = "NWS"
+        elif "NESDIS" in office:
+            line_office = "NESDIS"
+        elif "NMFS" in office:
+            line_office = "NMFS"
+        elif "NOS" in office:
+            line_office = "NOS"
+        else:
+            line_office = "OAR"
+
+        proc_lower = procurement_name.lower()
+        if "support" in proc_lower or "maintenance" in proc_lower:
+            mission_desc = "NOAA Research Scientific Computing Support"
+        elif "security" in proc_lower or "cyber" in proc_lower:
+            mission_desc = "NOAA IT Security Operations"
+        elif "storage" in proc_lower or "data" in proc_lower:
+            mission_desc = "NOAA Research Data Management"
+        elif "network" in proc_lower:
+            mission_desc = "NOAA Network Infrastructure Support"
+        else:
+            mission_desc = "NOAA Research Scientific Computing Support"
+
+        return f"NOAA/{line_office}/ {mission_desc}"
 
     def fill_fitara(self) -> Optional[Path]:
         """Fill OAR FITARA Checklist PDF form."""
@@ -570,13 +1164,15 @@ class NOAAFormFiller:
             pop_end = self.data.get("base_year_end", "")
             pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
 
-            # IT/Non-IT totals
+            # IT/Non-IT totals — use `or` not `dict.get(default)` because the
+            # intake JSON often has these fields as explicit null (which makes
+            # .get return None, not the default).
             if is_it:
-                life_cycle_it = self.data.get("life_cycle_it_total", estimated_value)
-                life_cycle_non_it = self.data.get("life_cycle_non_it_total", "0")
+                life_cycle_it = self.data.get("life_cycle_it_total") or estimated_value
+                life_cycle_non_it = self.data.get("life_cycle_non_it_total") or "0"
             else:
-                life_cycle_it = self.data.get("life_cycle_it_total", "0")
-                life_cycle_non_it = self.data.get("life_cycle_non_it_total", estimated_value)
+                life_cycle_it = self.data.get("life_cycle_it_total") or "0"
+                life_cycle_non_it = self.data.get("life_cycle_non_it_total") or estimated_value
 
             form_data = {
                 # Requestor section
@@ -591,11 +1187,12 @@ class NOAAFormFiller:
                 "FAAPS #": self.data.get("faaps_number", ""),
                 "eCPIC Business Case": self.data.get("ecpic_business_case", ""),
 
-                # Descriptions
+                # Descriptions — always generate IT-side text when applicable
+                # so the template's Rancher-example defaults don't leak through.
                 "Requirements Description": self.data.get("purpose", self.data.get("procurement_name", "")),
                 "NonIT Description": self.data.get("non_it_description", ""),
-                "IT Description": self.data.get("it_description", self.data.get("technical_specifications", "")),
-                "Mission Purpose of IT": self.data.get("mission_purpose", ""),
+                "IT Description": self._generate_it_description() if is_it else "",
+                "Mission Purpose of IT": self._generate_mission_purpose() if is_it else "",
 
                 # Standard adherence statement
                 "Statement of Adherence to FITARA PolicyProcedure": "This purchase adheres to OAR FITARA policy and procedure.",
@@ -627,8 +1224,22 @@ class NOAAFormFiller:
                 "IT Investment Authority Number": self.data.get("itia_number", ""),
             }
 
-            # Remove empty values to preserve template defaults
-            form_data = {k: v for k, v in form_data.items() if v}
+            # Remove empty values to preserve template defaults — EXCEPT for
+            # descriptive text fields, which the template ships with example
+            # text (e.g. Rancher Government Carbide) that would otherwise leak
+            # into unrelated procurements. For those we always overwrite, even
+            # if the user left them blank.
+            always_overwrite = {
+                "Requirements Description",
+                "IT Description",
+                "NonIT Description",
+                "Mission Purpose of IT",
+            }
+            form_data = {
+                k: (v if v is not None else "") if k in always_overwrite else v
+                for k, v in form_data.items()
+                if v or k in always_overwrite
+            }
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created FITARA Checklist: {output}")

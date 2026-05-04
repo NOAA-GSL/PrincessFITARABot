@@ -1,6 +1,7 @@
 """Package generation API endpoints."""
 import json
 import logging
+import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,18 @@ async def generate_package(
 
     with open(intake_file, "r") as f:
         intake_data = json.load(f)
+
+    # Merge linked quote's extracted data so form fillers can access
+    # vendor_name, line_items, product fields, etc. — intake fields take
+    # priority on collision, quote fills in what intake doesn't have.
+    quote_id = intake_data.get("quote_id")
+    if quote_id:
+        quote_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
+        if quote_file.exists():
+            extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+            for k, v in extracted.items():
+                if k not in intake_data and v is not None:
+                    intake_data[k] = v
 
     # Create package ID
     package_id = f"pkg-{request.intake_id}"
@@ -118,6 +131,11 @@ async def generate_package_documents(
         if son_path:
             documents.append(create_document_record(son_path, "Statement of Need", settings))
 
+        # Generate IAA Attachment B
+        iaa_path = filler.fill_iaa_attachment_b()
+        if iaa_path:
+            documents.append(create_document_record(iaa_path, "IAA Attachment B", settings))
+
         # Generate Brand/Sole Source (if applicable)
         if include_sole_source and intake_data.get("is_sole_source"):
             bss_path = filler.fill_brand_sole_source()
@@ -189,6 +207,24 @@ def create_document_record(file_path: Path, name: str, settings: Settings) -> di
     }
 
 
+def _quote_summary(
+    intake_id: str, sessions_dir: Path, quotes_dir: Path
+) -> tuple[Optional[str], Optional[float]]:
+    """Look up vendor_name + total_amount from a package's linked quote."""
+    intake_file = sessions_dir / f"intake-{intake_id}.json"
+    if not intake_file.exists():
+        return None, None
+    intake = json.loads(intake_file.read_text())
+    quote_id = intake.get("quote_id")
+    if not quote_id:
+        return None, None
+    quote_file = quotes_dir / f"{quote_id}.json"
+    if not quote_file.exists():
+        return None, None
+    extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+    return extracted.get("vendor_name"), extracted.get("total_amount")
+
+
 @router.get("/packages", response_model=PackageListResponse)
 async def list_packages(
     page: int = 1,
@@ -202,20 +238,6 @@ async def list_packages(
     quotes_dir = base / "quote-analysis"
     packages_dir.mkdir(parents=True, exist_ok=True)
 
-    def _summary(intake_id: str) -> tuple[Optional[str], Optional[float]]:
-        intake_file = sessions_dir / f"intake-{intake_id}.json"
-        if not intake_file.exists():
-            return None, None
-        intake = json.loads(intake_file.read_text())
-        quote_id = intake.get("quote_id")
-        if not quote_id:
-            return None, None
-        quote_file = quotes_dir / f"{quote_id}.json"
-        if not quote_file.exists():
-            return None, None
-        extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
-        return extracted.get("vendor_name"), extracted.get("total_amount")
-
     packages: list[PackageResponse] = []
     for pkg_dir in packages_dir.iterdir():
         if not pkg_dir.is_dir():
@@ -225,7 +247,7 @@ async def list_packages(
             continue
         try:
             pkg_data = json.loads(package_file.read_text())
-            vendor, total = _summary(pkg_data["intake_id"])
+            vendor, total = _quote_summary(pkg_data["intake_id"], sessions_dir, quotes_dir)
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
             packages.append(PackageResponse(**pkg_data))
@@ -259,7 +281,75 @@ async def get_package(
     with open(package_file, "r") as f:
         pkg_data = json.load(f)
 
+    base = Path(settings.OUTPUT_DIR)
+    vendor, total = _quote_summary(
+        pkg_data["intake_id"], base / "sessions", base / "quote-analysis"
+    )
+    pkg_data["vendor_name"] = vendor
+    pkg_data["total_amount"] = total
+
     return PackageResponse(**pkg_data)
+
+
+@router.delete("/packages/{package_id}", response_model=SuccessResponse)
+async def delete_package(
+    package_id: str,
+    settings: Settings = Depends(get_settings)
+) -> SuccessResponse:
+    """Delete a completed package, its source intake, and the linked quote.
+
+    Cascading cleanup is intentional — once a package is removed the intake
+    and the quote it consumed have no other consumers, and leaving them
+    behind shows up as ghost rows on the dashboard.
+    """
+    base = Path(settings.OUTPUT_DIR)
+    package_dir = base / "packages" / package_id
+
+    if not package_dir.exists() or not package_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
+
+    # Read the package's metadata first to find the linked intake (and via it, the quote).
+    intake_id: Optional[str] = None
+    quote_id: Optional[str] = None
+    package_file = package_dir / "package.json"
+    if package_file.exists():
+        try:
+            pkg_data = json.loads(package_file.read_text())
+            intake_id = pkg_data.get("intake_id")
+        except (json.JSONDecodeError, KeyError):
+            logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
+
+    if intake_id:
+        intake_file = base / "sessions" / f"intake-{intake_id}.json"
+        if intake_file.exists():
+            try:
+                intake_data = json.loads(intake_file.read_text())
+                quote_id = intake_data.get("quote_id")
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+    # Remove package directory.
+    shutil.rmtree(package_dir)
+
+    # Remove intake JSON.
+    if intake_id:
+        intake_file = base / "sessions" / f"intake-{intake_id}.json"
+        intake_file.unlink(missing_ok=True)
+
+    # Remove linked quote metadata + the uploaded PDF.
+    if quote_id:
+        quote_meta = base / "quote-analysis" / f"{quote_id}.json"
+        if quote_meta.exists():
+            try:
+                quote_data = json.loads(quote_meta.read_text())
+                upload_path = quote_data.get("upload_path")
+                if upload_path:
+                    Path(upload_path).unlink(missing_ok=True)
+            except (json.JSONDecodeError, KeyError):
+                pass
+            quote_meta.unlink(missing_ok=True)
+
+    return SuccessResponse(message=f"Package {package_id} and its source intake/quote deleted")
 
 
 @router.get("/packages/{package_id}/download")

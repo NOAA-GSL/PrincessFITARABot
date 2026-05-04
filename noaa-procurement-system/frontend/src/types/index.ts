@@ -40,6 +40,8 @@ export interface IntakeData {
   // Compliance
   is_it_purchase?: boolean | null;
   section_508_applicable?: boolean | null;
+  // "1" = component/internal replacement part; "2" = no controls under 508 standards.
+  section_508_not_applicable_reason?: string | null;
   ict_item_name?: string | null;
   system_name?: string | null;
   faaps_number?: string | null;

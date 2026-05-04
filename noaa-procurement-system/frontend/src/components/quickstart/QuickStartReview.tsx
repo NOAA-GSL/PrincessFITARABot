@@ -1,16 +1,22 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
-import { Checkbox } from '@/components/ui/Checkbox';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
+import { toIsoDate } from '@/lib/dates';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
-export type ReviewGap = 'estimated_value' | 'base_year_start' | 'base_year_end' | 'vendor_name';
+export type ReviewGap =
+  | 'estimated_value'
+  | 'base_year_start'
+  | 'base_year_end'
+  | 'vendor_name'
+  | 'section_508_applicable';
 
 export interface ReviewGenerateArgs {
   intake: IntakeData;
@@ -30,6 +36,7 @@ export interface QuickStartReviewProps {
 }
 
 const GAP_HELPER = "Required — extraction didn't find this";
+const COMPLIANCE_HELPER = 'Required — please confirm whether Section 508 applies to this procurement';
 
 export function QuickStartReview({
   intakeId, quoteId: _quoteId, intake, quote, gaps, isGenerating, onGenerate,
@@ -42,16 +49,32 @@ export function QuickStartReview({
   // Live values for the intake-side gap fields. Subscribing via watch() makes
   // the component re-render when the user fills a field, which re-evaluates
   // gapsRemaining and toggles the Generate button.
-  const intakeGapsRemaining = gaps.some((g) =>
-    g !== 'vendor_name'
-      ? !intakeForm.watch(g as keyof IntakeData)
-      : false,
-  );
+  const live508 = intakeForm.watch('section_508_applicable');
+  const live508Reason = intakeForm.watch('section_508_not_applicable_reason');
+  // When the user picks "No", they must also pick a reason — same blocking
+  // pattern as the primary 508 question.
+  const reasonRequired = live508 === false && !live508Reason;
+
+  const liveSoleSource = intakeForm.watch('is_sole_source');
+  const liveSoleRationaleType = intakeForm.watch('sole_source_rationale_type');
+  // Sole-source is a required user choice (like 508). Block Generate until
+  // they pick Yes or No, and if Yes, also pick a rationale type.
+  const soleSourceRequired = liveSoleSource === null || liveSoleSource === undefined;
+  const soleRationaleRequired = liveSoleSource === true && !liveSoleRationaleType;
+  const intakeGapsRemaining = gaps.some((g) => {
+    if (g === 'vendor_name') return false;
+    if (g === 'section_508_applicable') {
+      // false is a valid choice; only null/undefined counts as unfilled.
+      return live508 === null || live508 === undefined;
+    }
+    return !intakeForm.watch(g as keyof IntakeData);
+  });
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
-  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining;
+  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired;
 
   function flagged(field: ReviewGap) {
-    return gaps.includes(field) ? GAP_HELPER : undefined;
+    if (!gaps.includes(field)) return undefined;
+    return field === 'section_508_applicable' ? COMPLIANCE_HELPER : GAP_HELPER;
   }
 
   function submit() {
@@ -67,6 +90,9 @@ export function QuickStartReview({
 
   return (
     <div className="space-y-6 pb-32">
+      <Link to="/" className="inline-flex items-center text-sm text-noaa-blue hover:underline">
+        <ArrowLeft className="h-4 w-4 mr-1" /> Back to dashboard
+      </Link>
       <h1 className="text-2xl font-bold text-gray-900">Review and generate</h1>
       <p className="text-sm text-gray-600">
         We pre-filled this from your quote and team defaults. Edit anything that's wrong, then Generate.
@@ -121,9 +147,67 @@ export function QuickStartReview({
           </Section>
 
           <Section title="Compliance">
-            <FormField label="Section 508 applicable" htmlFor="rev-508">
-              <Checkbox id="rev-508" {...intakeForm.register('section_508_applicable')} />
+            <FormField label="Section 508 applicable" htmlFor="rev-508-yes" error={flagged('section_508_applicable')}>
+              <div className="flex gap-4 items-center pt-1">
+                <label className="flex items-center gap-1 text-sm">
+                  <input
+                    id="rev-508-yes"
+                    type="radio"
+                    name="rev-508"
+                    checked={live508 === true}
+                    onChange={() => {
+                      intakeForm.setValue('section_508_applicable', true, { shouldDirty: true });
+                      // Clear any previously-set reason so it doesn't get
+                      // PUT alongside section_508_applicable=true.
+                      intakeForm.setValue('section_508_not_applicable_reason', null, { shouldDirty: true });
+                    }}
+                  />
+                  <span>Yes</span>
+                </label>
+                <label className="flex items-center gap-1 text-sm">
+                  <input
+                    id="rev-508-no"
+                    type="radio"
+                    name="rev-508"
+                    checked={live508 === false}
+                    onChange={() => intakeForm.setValue('section_508_applicable', false, { shouldDirty: true })}
+                  />
+                  <span>No</span>
+                </label>
+              </div>
             </FormField>
+            {live508 === false && (
+              <FormField
+                label="Why doesn't Section 508 apply?"
+                htmlFor="rev-508-reason-1"
+                error={reasonRequired ? 'Required — please pick a reason' : undefined}
+              >
+                <div className="flex flex-col gap-1 pt-1">
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      id="rev-508-reason-1"
+                      type="radio"
+                      name="rev-508-reason"
+                      className="mt-0.5"
+                      checked={live508Reason === '1'}
+                      onChange={() => intakeForm.setValue('section_508_not_applicable_reason', '1', { shouldDirty: true })}
+                    />
+                    <span>Component / internal replacement part with no user controls</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      id="rev-508-reason-2"
+                      type="radio"
+                      name="rev-508-reason"
+                      className="mt-0.5"
+                      checked={live508Reason === '2'}
+                      onChange={() => intakeForm.setValue('section_508_not_applicable_reason', '2', { shouldDirty: true })}
+                    />
+                    <span>No controls that fall under Section 508 technical standards (e.g. USB-only)</span>
+                  </label>
+                </div>
+              </FormField>
+            )}
             <FormField label="ICT item name" htmlFor="rev-ict">
               <Input id="rev-ict" {...intakeForm.register('ict_item_name')} />
             </FormField>
@@ -139,6 +223,89 @@ export function QuickStartReview({
             <FormField label="FAAPS number" htmlFor="rev-faaps">
               <Input id="rev-faaps" {...intakeForm.register('faaps_number')} />
             </FormField>
+          </Section>
+
+          <Section title="Sole-source / brand-name">
+            <FormField
+              label="Sole-source or brand-name procurement?"
+              htmlFor="rev-ss-no"
+              error={soleSourceRequired ? 'Required — please confirm whether this is a sole-source procurement' : undefined}
+            >
+              <div className="flex gap-4 items-center pt-1">
+                <label className="flex items-center gap-1 text-sm">
+                  <input
+                    id="rev-ss-no"
+                    type="radio"
+                    name="rev-ss"
+                    checked={liveSoleSource === false}
+                    onChange={() => {
+                      intakeForm.setValue('is_sole_source', false, { shouldDirty: true });
+                      intakeForm.setValue('sole_source_rationale_type', null, { shouldDirty: true });
+                      intakeForm.setValue('sole_source_rationale', null, { shouldDirty: true });
+                    }}
+                  />
+                  <span>No</span>
+                </label>
+                <label className="flex items-center gap-1 text-sm">
+                  <input
+                    id="rev-ss-yes"
+                    type="radio"
+                    name="rev-ss"
+                    checked={liveSoleSource === true}
+                    onChange={() => intakeForm.setValue('is_sole_source', true, { shouldDirty: true })}
+                  />
+                  <span>Yes</span>
+                </label>
+              </div>
+            </FormField>
+            {liveSoleSource === true && (
+              <>
+                <FormField
+                  label="Rationale"
+                  htmlFor="rev-ss-rt-1"
+                  error={soleRationaleRequired ? 'Required — please pick a rationale' : undefined}
+                >
+                  <div className="flex flex-col gap-1 pt-1">
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        id="rev-ss-rt-1"
+                        type="radio"
+                        name="rev-ss-rt"
+                        className="mt-0.5"
+                        checked={liveSoleRationaleType === '1'}
+                        onChange={() => intakeForm.setValue('sole_source_rationale_type', '1', { shouldDirty: true })}
+                      />
+                      <span>Brand Name — essential to requirement; similar products do not meet needs</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        id="rev-ss-rt-2"
+                        type="radio"
+                        name="rev-ss-rt"
+                        className="mt-0.5"
+                        checked={liveSoleRationaleType === '2'}
+                        onChange={() => intakeForm.setValue('sole_source_rationale_type', '2', { shouldDirty: true })}
+                      />
+                      <span>Compatibility with existing systems or equipment</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        id="rev-ss-rt-3"
+                        type="radio"
+                        name="rev-ss-rt"
+                        className="mt-0.5"
+                        checked={liveSoleRationaleType === '3'}
+                        onChange={() => intakeForm.setValue('sole_source_rationale_type', '3', { shouldDirty: true })}
+                      />
+                      <span>Exclusive Licensing Agreement / Restrictive Rights / Authorized Reseller</span>
+                    </label>
+                  </div>
+                </FormField>
+                <FormField label="Justification (optional — auto-generated if blank)" htmlFor="rev-ss-rationale">
+                  <Input id="rev-ss-rationale" {...intakeForm.register('sole_source_rationale')} />
+                </FormField>
+              </>
+            )}
           </Section>
 
           <Section title="Contacts">
@@ -169,7 +336,7 @@ export function QuickStartReview({
             <p className="mb-3 text-xs text-red-600">{GAP_HELPER}</p>
           )}
           <QuoteEditForm
-            initial={quote}
+            initial={normalizeQuoteDates(quote)}
             onSave={(data) => { setQuoteState(data); setQuoteDirty(true); }}
             onCancel={() => { /* keep latest committed state */ }}
           />
@@ -199,4 +366,16 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">{children}</div>
     </div>
   );
+}
+
+// LLMs return MM/DD/YYYY but <input type="date"> needs YYYY-MM-DD. Convert
+// before handing to QuoteEditForm so the user actually sees the dates.
+function normalizeQuoteDates(q: ExtractedQuoteData): ExtractedQuoteData {
+  return {
+    ...q,
+    quote_date: toIsoDate(q.quote_date) ?? q.quote_date,
+    valid_until: toIsoDate(q.valid_until) ?? q.valid_until,
+    period_start: toIsoDate(q.period_start) ?? q.period_start,
+    period_end: toIsoDate(q.period_end) ?? q.period_end,
+  };
 }

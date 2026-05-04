@@ -12,9 +12,11 @@ RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 COPY . .
 
-ARG VITE_API_URL=http://localhost:8000
-ENV VITE_API_URL=${VITE_API_URL}
-
+# Leave VITE_API_URL unset at build time so the bundled axios baseURL falls
+# back to "/api" (a relative path). The browser then hits the same origin as
+# the page (nginx in this container), which proxies /api/* to backend:8000.
+# Override at build with --build-arg VITE_API_URL=https://prod.example.com/api
+# only when the frontend needs to talk to a backend on a different host.
 RUN npm run build
 
 # ---- Runtime stage ----

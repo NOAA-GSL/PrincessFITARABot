@@ -1,4 +1,5 @@
-import { useNavigate, useParams, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
 import { StepIndicator } from '@/components/wizard/StepIndicator';
 import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
@@ -85,6 +86,9 @@ export default function NewProcurement() {
 
   return (
     <div className="space-y-6">
+      <Link to="/" className="inline-flex items-center text-sm text-noaa-blue hover:underline">
+        <ArrowLeft className="h-4 w-4 mr-1" /> Back to dashboard
+      </Link>
       <StepIndicator currentStep={step} />
 
       {step === 1 && (

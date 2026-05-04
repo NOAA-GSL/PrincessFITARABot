@@ -19,6 +19,10 @@ export const packagesApi = {
     return response.data.packages;
   },
 
+  delete: async (id: string): Promise<void> => {
+    await apiClient.delete(`/packages/${id}`);
+  },
+
   download: async (packageId: string): Promise<Blob> => {
     const response = await apiClient.get(`/packages/${packageId}/download`, {
       responseType: 'blob',

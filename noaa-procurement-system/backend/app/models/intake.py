@@ -61,6 +61,10 @@ class IntakeUpdate(BaseModel):
 
     # Compliance
     section_508_applicable: Optional[bool] = None
+    # When section_508_applicable is False, the user must indicate why:
+    # "1" = component/internal replacement part with no user controls
+    # "2" = no controls that fall under Section 508 technical standards
+    section_508_not_applicable_reason: Optional[str] = None
     ict_item_name: Optional[str] = None
     system_name: Optional[str] = None
     faaps_number: Optional[str] = None

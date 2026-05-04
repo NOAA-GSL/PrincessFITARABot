@@ -1,14 +1,19 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Inbox } from 'lucide-react';
+import { Inbox, Trash2 } from 'lucide-react';
 import { useIntakes } from '@/hooks/useIntakes';
 import { usePackages } from '@/hooks/usePackages';
+import { useDeleteIntake } from '@/hooks/useIntake';
+import { useDeletePackage } from '@/hooks/usePackages';
 import { SplitButton } from '@/components/ui/SplitButton';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PackageStatusBadge, IntakeStatusBadge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { currentStepToUrl } from '@/lib/resume';
+import { toast } from '@/lib/toast';
 import type { IntakeResponse, PackageResponse } from '@/types';
 
 function ErrorCard({ message }: { message: string }) {
@@ -35,6 +40,10 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const intakesQuery = useIntakes();
   const packagesQuery = usePackages();
+  const deleteIntake = useDeleteIntake();
+  const deletePackage = useDeletePackage();
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
+  const [deletingPkgIds, setDeletingPkgIds] = useState<Set<string>>(new Set());
 
   const intakes: IntakeResponse[] = intakesQuery.data ?? [];
   const packages: PackageResponse[] = packagesQuery.data ?? [];
@@ -104,6 +113,7 @@ export default function Dashboard() {
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Estimated</th>
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Status</th>
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Updated</th>
+                  <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -119,6 +129,36 @@ export default function Dashboard() {
                     <td className="px-3 py-2 text-sm text-gray-600">{i.data.estimated_value ? `$${i.data.estimated_value}` : '—'}</td>
                     <td className="px-3 py-2 text-sm"><IntakeStatusBadge status={i.status} /></td>
                     <td className="px-3 py-2 text-sm text-gray-500">{formatDate(i.updated_at)}</td>
+                    <td className="px-3 py-2 text-sm">
+                      <button
+                        aria-label="Delete procurement"
+                        disabled={deletingIds.has(i.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!window.confirm('Delete this in-progress procurement? This cannot be undone.')) return;
+                          setDeletingIds((prev) => new Set(prev).add(i.id));
+                          deleteIntake.mutate(i.id, {
+                            onSuccess: () => {
+                              toast.success('Procurement deleted');
+                            },
+                            onSettled: () => {
+                              setDeletingIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(i.id);
+                                return next;
+                              });
+                            },
+                          });
+                        }}
+                        className="text-gray-400 hover:text-red-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {deletingIds.has(i.id) ? (
+                          <Spinner className="h-4 w-4" />
+                        ) : (
+                          <Trash2 className="h-4 w-4" />
+                        )}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -146,6 +186,7 @@ export default function Dashboard() {
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Total</th>
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Status</th>
                   <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Generated</th>
+                  <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -161,6 +202,36 @@ export default function Dashboard() {
                     <td className="px-3 py-2 text-sm text-gray-600">{formatCurrency(pkg.total_amount)}</td>
                     <td className="px-3 py-2 text-sm"><PackageStatusBadge status={pkg.status} /></td>
                     <td className="px-3 py-2 text-sm text-gray-500">{formatDate(pkg.created_at)}</td>
+                    <td className="px-3 py-2 text-sm">
+                      <button
+                        aria-label="Delete package"
+                        disabled={deletingPkgIds.has(pkg.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!window.confirm('Delete this completed package? The generated files will be removed. This cannot be undone.')) return;
+                          setDeletingPkgIds((prev) => new Set(prev).add(pkg.id));
+                          deletePackage.mutate(pkg.id, {
+                            onSuccess: () => {
+                              toast.success('Package deleted');
+                            },
+                            onSettled: () => {
+                              setDeletingPkgIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(pkg.id);
+                                return next;
+                              });
+                            },
+                          });
+                        }}
+                        className="text-gray-400 hover:text-red-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {deletingPkgIds.has(pkg.id) ? (
+                          <Spinner className="h-4 w-4" />
+                        ) : (
+                          <Trash2 className="h-4 w-4" />
+                        )}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

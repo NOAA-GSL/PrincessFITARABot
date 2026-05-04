@@ -90,6 +90,10 @@ describe('QuickStart page — happy path', () => {
     await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
 
     expect(await screen.findByRole('heading', { name: /review and generate/i })).toBeVisible();
+    // 508 is a required user choice — Generate stays disabled until set.
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
+    // Picking "No" requires a follow-up reason; pick Yes to enable directly.
+    await userEvent.click(document.getElementById("rev-508-yes") as HTMLInputElement);
     expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
   });
 });
@@ -203,6 +207,8 @@ describe('QuickStart page — generate', () => {
     await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
 
     await screen.findByRole('heading', { name: /review and generate/i });
+    // 508 is a required choice; pick one before generate.
+    await userEvent.click(document.getElementById("rev-508-yes") as HTMLInputElement);
     await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
 
     await waitFor(() => expect(postedGenerate).toBe(true));

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -72,6 +73,143 @@ describe('Dashboard', () => {
       expect(screen.getByText('Cloud storage')).toBeInTheDocument()
     );
     expect(screen.getByText('PR-001')).toBeInTheDocument();
+  });
+
+  it('delete button confirms and removes the row', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    let intakeCallCount = 0;
+    server.use(
+      http.get(`${API}/intake`, () => {
+        intakeCallCount += 1;
+        if (intakeCallCount === 1) {
+          return HttpResponse.json({
+            intakes: [
+              {
+                id: 'PR-DEL',
+                requisition_number: 'PR-DEL',
+                procurement_name: 'To be deleted',
+                status: 'draft',
+                data: {
+                  requisition_number: 'PR-DEL',
+                  procurement_name: 'To be deleted',
+                  contract_type: 'FFP',
+                  requirement_type: 'IT',
+                },
+                created_at: '2026-04-01T00:00:00',
+                updated_at: '2026-04-01T00:00:00',
+              },
+            ],
+            total: 1,
+            page: 1,
+            per_page: 20,
+          });
+        }
+        // After delete, return empty list
+        return HttpResponse.json({ intakes: [], total: 0, page: 1, per_page: 20 });
+      }),
+      http.get(`${API}/packages`, () =>
+        HttpResponse.json({ packages: [], total: 0, page: 1, per_page: 20 })
+      ),
+      http.delete(`${API}/intake/PR-DEL`, () => new HttpResponse(null, { status: 204 }))
+    );
+
+    renderWithProviders(<Dashboard />);
+
+    // Row appears
+    await waitFor(() =>
+      expect(screen.getByText('To be deleted')).toBeInTheDocument()
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: /delete procurement/i });
+    await user.click(deleteBtn);
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      'Delete this in-progress procurement? This cannot be undone.'
+    );
+
+    // Row disappears after refetch
+    await waitFor(() =>
+      expect(screen.queryByText('To be deleted')).not.toBeInTheDocument()
+    );
+
+    vi.restoreAllMocks();
+  });
+
+  it('delete button on completed package confirms and removes the row', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    let packagesCallCount = 0;
+    server.use(
+      http.get(`${API}/intake`, () =>
+        HttpResponse.json({
+          intakes: [
+            {
+              id: 'PR-002',
+              requisition_number: 'PR-002',
+              procurement_name: 'Done already',
+              status: 'generated',
+              data: {
+                requisition_number: 'PR-002',
+                procurement_name: 'Done already',
+                contract_type: 'FFP',
+                requirement_type: 'IT',
+              },
+              created_at: '2026-04-01T00:00:00',
+              updated_at: '2026-04-01T00:00:00',
+            },
+          ],
+          total: 1, page: 1, per_page: 20,
+        })
+      ),
+      http.get(`${API}/packages`, () => {
+        packagesCallCount += 1;
+        if (packagesCallCount === 1) {
+          return HttpResponse.json({
+            packages: [{
+              id: 'pkg-PR-002',
+              intake_id: 'PR-002',
+              requisition_number: 'PR-002',
+              procurement_name: 'Done already',
+              status: 'completed',
+              documents: [],
+              validation_issues: [],
+              validation_warnings: [],
+              created_at: '2026-04-02T00:00:00',
+              vendor_name: 'Acme',
+              total_amount: 4321,
+            }],
+            total: 1, page: 1, per_page: 20,
+          });
+        }
+        // After delete, return empty list — row moves out of Completed section
+        return HttpResponse.json({ packages: [], total: 0, page: 1, per_page: 20 });
+      }),
+      http.delete(`${API}/packages/pkg-PR-002`, () => new HttpResponse(null, { status: 200 }))
+    );
+
+    renderWithProviders(<Dashboard />);
+
+    // Row appears in completed section — vendor "Acme" is only shown there
+    await waitFor(() =>
+      expect(screen.getByText('Acme')).toBeInTheDocument()
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: /delete package/i });
+    await user.click(deleteBtn);
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      'Delete this completed package? The generated files will be removed. This cannot be undone.'
+    );
+
+    // Vendor column disappears once the completed row is gone
+    await waitFor(() =>
+      expect(screen.queryByText('Acme')).not.toBeInTheDocument()
+    );
+
+    vi.restoreAllMocks();
   });
 
   it('routes a completed intake into the Completed section', async () => {
