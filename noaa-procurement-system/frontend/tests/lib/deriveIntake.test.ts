@@ -66,12 +66,16 @@ describe('deriveIntake — quote-derived fields', () => {
 describe('deriveIntake — defaults', () => {
   it('applies CLI-parity defaults', () => {
     const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
-    expect(out.contract_type).toBe('FFP');
-    expect(out.requirement_type).toBe('IT');
     expect(out.section_508_applicable).toBe(true);
     expect(out.is_renewal).toBe(false);
     expect(out.is_sole_source).toBe(false);
     expect(out.option_years).toBe(0);
+  });
+
+  it('does not include contract_type/requirement_type (those are POSTed at create time)', () => {
+    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    expect(out.contract_type).toBeUndefined();
+    expect(out.requirement_type).toBeUndefined();
   });
 
   it('does NOT include backend-managed fields (no clobber via PUT)', () => {
@@ -117,11 +121,19 @@ describe('deriveIntake — ITIA auto-fill', () => {
     expect(out.itia_number).toBe('');
   });
 
-  it('handles non-IT extraction (no ITIA prefill)', () => {
-    // Even if requirement_type would be Services, deriveIntake always sets it to IT (per defaults).
-    // So this case is covered by "ITIA prefills when requirement_type is IT". Ensure the fn at least
-    // sets itia_number (does not omit it).
+  it('itia_number is always defined (string, possibly empty)', () => {
     const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
-    expect(out.itia_number).toBeDefined();
+    expect(typeof out.itia_number).toBe('string');
+  });
+});
+
+describe('deriveIntake — null extraction', () => {
+  it('handles null extraction (no quote-derived fields)', () => {
+    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: null });
+    expect(out.procurement_name).toBe('X');
+    expect(out.current_step).toBe(4);
+    expect(out.base_year_start).toBeUndefined();
+    expect(out.estimated_value).toBeUndefined();
+    expect(out.itia_number).toBe('');
   });
 });
