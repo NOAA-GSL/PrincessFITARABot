@@ -1,5 +1,5 @@
 import type { UseFormRegister, FieldErrors } from 'react-hook-form';
-import { Card } from '@/components/ui/Card';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { FormField } from '@/components/ui/FormField';
 import { Input } from '@/components/ui/Input';
 import type { Defaults } from '@/types';
@@ -20,22 +20,29 @@ interface Props {
 
 export function ContactsSection({ register, errors }: Props) {
   return (
-    <Card className="p-6">
-      <h2 className="text-lg font-semibold text-gray-900">NOAALink Contacts</h2>
-      <p className="mt-1 text-sm text-gray-500">
-        Pre-fills NOAALink Worksheet fields Text4–Text12 on every package.
-      </p>
-      <div className="mt-4 space-y-6">
+    <Card>
+      <CardHeader>
+        <CardTitle>NOAALink Contacts</CardTitle>
+        <p className="mt-1 text-sm text-gray-500">
+          Pre-fills NOAALink Worksheet fields Text4–Text12 on every package.
+        </p>
+      </CardHeader>
+      <CardBody className="space-y-6">
         {KEYS.map((key) => (
           <div key={key}>
             <h3 className="text-sm font-medium text-gray-900">{LABELS[key]}</h3>
             <div className="mt-2 grid gap-4 sm:grid-cols-3">
               <FormField label="Name" htmlFor={`${key}-name`} required error={errors.contacts?.[key]?.name?.message}>
-                <Input id={`${key}-name`} {...register(`contacts.${key}.name`, { required: 'Required' })} />
+                <Input
+                  id={`${key}-name`}
+                  hasError={!!errors.contacts?.[key]?.name}
+                  {...register(`contacts.${key}.name`, { required: 'Required' })}
+                />
               </FormField>
               <FormField label="Phone" htmlFor={`${key}-phone`} required helpText="XXX-XXX-XXXX" error={errors.contacts?.[key]?.phone?.message}>
                 <Input
                   id={`${key}-phone`}
+                  hasError={!!errors.contacts?.[key]?.phone}
                   {...register(`contacts.${key}.phone`, {
                     required: 'Required',
                     pattern: { value: PHONE_RE, message: 'Use XXX-XXX-XXXX' },
@@ -46,6 +53,7 @@ export function ContactsSection({ register, errors }: Props) {
                 <Input
                   id={`${key}-email`}
                   type="email"
+                  hasError={!!errors.contacts?.[key]?.email}
                   {...register(`contacts.${key}.email`, {
                     required: 'Required',
                     pattern: { value: EMAIL_RE, message: 'Invalid email' },
@@ -55,7 +63,7 @@ export function ContactsSection({ register, errors }: Props) {
             </div>
           </div>
         ))}
-      </div>
+      </CardBody>
     </Card>
   );
 }
