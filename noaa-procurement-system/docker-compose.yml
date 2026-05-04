@@ -28,7 +28,8 @@ services:
       - ./backend/templates:/app/templates:ro
       # Mount defaults.json + the example fallback so app/defaults.py can find them.
       # _repo_root() walks up from /app/app/defaults.py looking for these files.
-      - ../defaults.json:/app/defaults.json:ro
+      # defaults.json is rw so the Settings page can persist edits via PUT /api/defaults.
+      - ../defaults.json:/app/defaults.json
       - ../defaults.example.json:/app/defaults.example.json:ro
       - uploads_data:/app/uploads
       - output_data:/app/output
