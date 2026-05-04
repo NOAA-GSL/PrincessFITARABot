@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { QuickStartForm, QuickStartFormValues } from '@/components/quickstart/QuickStartForm';
+import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
+import type { QuickStartFormValues } from '@/components/quickstart/QuickStartForm';
 import { QuickStartProgress } from '@/components/quickstart/QuickStartProgress';
-import { QuickStartReview, ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/QuickStartReview';
-import {
-  quickStartOrchestrator,
-  ProgressStep, OrchestratorResult,
-} from '@/lib/quickStartOrchestrator';
+import { QuickStartReview } from '@/components/quickstart/QuickStartReview';
+import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/QuickStartReview';
+import { quickStartOrchestrator } from '@/lib/quickStartOrchestrator';
+import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
@@ -46,7 +46,7 @@ export default function QuickStart() {
         return;
       }
 
-      const derived = deriveIntake({ ...values, extracted: r.extracted! });
+      const derived = deriveIntake({ ...values, extracted: r.extracted });
       await intakeApi.update(r.intakeId, derived);
 
       setResult(r);
@@ -120,6 +120,9 @@ export default function QuickStart() {
   }
 
   const extracted = quoteQuery.data.extracted_data;
+  if (!extracted) {
+    return <div className="text-sm text-red-700">Couldn't load review data. Refresh to retry.</div>;
+  }
   const gaps = computeGaps(extracted);
 
   return (
@@ -127,7 +130,7 @@ export default function QuickStart() {
       intakeId={result.intakeId}
       quoteId={result.quoteId}
       intake={intakeQuery.data.data}
-      quote={extracted!}
+      quote={extracted}
       gaps={gaps}
       isGenerating={isGenerating}
       onGenerate={handleGenerate}
