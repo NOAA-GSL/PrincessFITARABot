@@ -109,6 +109,7 @@ export function QuickStartForm({ onStart, isSubmitting }: QuickStartFormProps) {
             id="qs-file"
             data-testid="quickstart-file-input"
             type="file"
+            accept="application/pdf"
             className="sr-only"
             onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
           />

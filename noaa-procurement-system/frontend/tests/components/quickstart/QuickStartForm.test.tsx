@@ -30,7 +30,7 @@ describe('QuickStartForm', () => {
     render(<QuickStartForm onStart={vi.fn()} isSubmitting={false} />);
     const fileInput = screen.getByTestId('quickstart-file-input');
     const txt = new File(['hi'], 'note.txt', { type: 'text/plain' });
-    await userEvent.upload(fileInput, txt);
+    await userEvent.upload(fileInput, txt, { applyAccept: false });
     expect(await screen.findByText(/must be a PDF/i)).toBeInTheDocument();
   });
 
