@@ -1,6 +1,44 @@
 import { http, HttpResponse } from 'msw';
 
-const API = 'http://localhost/api';
+// In the jsdom test environment axios sends requests with the relative
+// baseURL (`/api/...`) so MSW intercepts them pre-resolution. Use a wildcard
+// host so handlers match regardless of scheme/host prefix. Per-test overrides
+// follow the same convention (see tests/pages/Dashboard.test.tsx).
+const API = '*/api';
+
+const SAMPLE_DEFAULTS = {
+  office: { name: 'NOAA Test', line_office: 'OAR/GSL', fisma_id: 'NOAA0001' },
+  contacts: {
+    task_manager: { name: 'TM', phone: '303-555-1212', email: 'tm@noaa.gov' },
+    requisitioner: { name: 'RQ', phone: '303-555-1213', email: 'rq@noaa.gov' },
+    other_poc: { name: 'OP', phone: '303-555-1214', email: 'op@noaa.gov' },
+  },
+  iaa_attachment_b: {
+    poc_name: 'PN',
+    poc_email: 'pn@noaa.gov',
+    ppa_title: 'PPA',
+    fy25_carryover: 'No',
+    bil_ira_funds: 'No',
+    solicitation_procedures: 'SIMPLIFIED ACQUISITION',
+    protech_nmits: 'No',
+    statutory_requirement: 'stat',
+    maintain_improve_operations: 'mio',
+  },
+};
+
+const settingsHandlers = [
+  http.get(`${API}/defaults`, () => HttpResponse.json(SAMPLE_DEFAULTS)),
+  http.put(`${API}/defaults`, async ({ request }) => HttpResponse.json(await request.json())),
+  http.get(`${API}/health`, () =>
+    HttpResponse.json({
+      status: 'healthy',
+      version: '1.0.0',
+      environment: 'test',
+      checks: { api: true },
+      llm_provider: 'gemini',
+    })
+  ),
+];
 
 export const handlers = [
   http.get(`${API}/intake`, () =>
@@ -9,4 +47,5 @@ export const handlers = [
   http.get(`${API}/packages`, () =>
     HttpResponse.json({ packages: [], total: 0, page: 1, per_page: 20 })
   ),
+  ...settingsHandlers,
 ];
