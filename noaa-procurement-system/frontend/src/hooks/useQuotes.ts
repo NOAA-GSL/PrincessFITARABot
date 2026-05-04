@@ -3,12 +3,21 @@ import { quotesApi } from '@/api/quotes';
 import type { ExtractedQuoteData } from '@/types';
 
 export const quotesByIntakeKey = (intakeId: string) => ['quotes', intakeId] as const;
+export const quoteKey = (quoteId: string) => ['quote', quoteId] as const;
 
 export function useQuotesByIntake(intakeId: string | undefined) {
   return useQuery({
     queryKey: quotesByIntakeKey(intakeId ?? ''),
     queryFn: () => quotesApi.listByIntake(intakeId!),
     enabled: !!intakeId,
+  });
+}
+
+export function useQuote(quoteId: string | undefined) {
+  return useQuery({
+    queryKey: quoteKey(quoteId ?? ''),
+    queryFn: () => quotesApi.getById(quoteId!),
+    enabled: !!quoteId,
   });
 }
 
@@ -33,6 +42,9 @@ export function useUpdateQuote(intakeId: string) {
   return useMutation({
     mutationFn: (params: { quoteId: string; data: ExtractedQuoteData }) =>
       quotesApi.update(params.quoteId, params.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: quotesByIntakeKey(intakeId) }),
+    onSuccess: (updated, vars) => {
+      qc.invalidateQueries({ queryKey: quotesByIntakeKey(intakeId) });
+      qc.setQueryData(quoteKey(vars.quoteId), updated);
+    },
   });
 }
