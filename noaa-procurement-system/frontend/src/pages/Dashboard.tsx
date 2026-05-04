@@ -1,8 +1,8 @@
-import { Link, useNavigate } from 'react-router-dom';
-import { FilePlus, Inbox } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Inbox } from 'lucide-react';
 import { useIntakes } from '@/hooks/useIntakes';
 import { usePackages } from '@/hooks/usePackages';
-import { Button } from '@/components/ui/Button';
+import { SplitButton } from '@/components/ui/SplitButton';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -66,12 +66,10 @@ export default function Dashboard() {
         title="No procurements yet"
         description="Start a new procurement to generate your first package."
         action={
-          <Link to="/new">
-            <Button>
-              <FilePlus className="h-4 w-4 mr-2" />
-              New procurement
-            </Button>
-          </Link>
+          <SplitButton
+            primary={{ label: '+ Quick start', onClick: () => navigate('/quick-start') }}
+            items={[{ label: 'Full wizard', onClick: () => navigate('/new') }]}
+          />
         }
       />
     );
@@ -81,12 +79,10 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-        <Link to="/new">
-          <Button>
-            <FilePlus className="h-4 w-4 mr-2" />
-            New procurement
-          </Button>
-        </Link>
+        <SplitButton
+          primary={{ label: '+ Quick start', onClick: () => navigate('/quick-start') }}
+          items={[{ label: 'Full wizard', onClick: () => navigate('/new') }]}
+        />
       </div>
 
       <Card>
