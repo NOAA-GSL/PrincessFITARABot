@@ -1,9 +1,10 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, FilePlus, Package, Settings, HelpCircle } from 'lucide-react';
+import { LayoutDashboard, FilePlus, Package, Settings, HelpCircle, Zap } from 'lucide-react';
 import { clsx } from 'clsx';
 
 const navigation = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
+  { name: 'Quick start', href: '/quick-start', icon: Zap },
   { name: 'New Procurement', href: '/new', icon: FilePlus },
   { name: 'Packages', href: '/packages', icon: Package },
   { name: 'Settings', href: '/settings', icon: Settings },

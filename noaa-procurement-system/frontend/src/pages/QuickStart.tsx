@@ -1,0 +1,150 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
+import type { QuickStartFormValues } from '@/components/quickstart/QuickStartForm';
+import { QuickStartProgress } from '@/components/quickstart/QuickStartProgress';
+import { QuickStartReview } from '@/components/quickstart/QuickStartReview';
+import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/QuickStartReview';
+import { quickStartOrchestrator } from '@/lib/quickStartOrchestrator';
+import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestrator';
+import { deriveIntake } from '@/lib/deriveIntake';
+import { useIntake } from '@/hooks/useIntake';
+import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
+import { intakeApi } from '@/api/intake';
+import { packagesApi } from '@/api/packages';
+import { Spinner } from '@/components/ui/Spinner';
+import { toast } from '@/lib/toast';
+import type { ExtractedQuoteData } from '@/types';
+
+type View = 'form' | 'progress' | 'review';
+
+export default function QuickStart() {
+  const navigate = useNavigate();
+  const [view, setView] = useState<View>('form');
+  const [progress, setProgress] = useState<ProgressStep>('create');
+  const [result, setResult] = useState<OrchestratorResult | null>(null);
+  const [isStarting, setIsStarting] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+
+  const intakeQuery = useIntake(result?.intakeId);
+  const quoteQuery = useQuote(result?.quoteId);
+  const updateQuote = useUpdateQuote(result?.intakeId ?? '');
+
+  async function handleStart(values: QuickStartFormValues) {
+    setIsStarting(true);
+    setView('progress');
+    let r: OrchestratorResult | null = null;
+    try {
+      r = await quickStartOrchestrator({
+        ...values,
+        onProgress: setProgress,
+      });
+
+      if (r.severity === 'failed') {
+        toast.error("Couldn't analyze the quote. You can retry or upload a different file.");
+        navigate(`/new/${r.intakeId}/quotes`);
+        return;
+      }
+
+      const derived = deriveIntake({ ...values, extracted: r.extracted });
+      await intakeApi.update(r.intakeId, derived);
+
+      setResult(r);
+      setView('review');
+    } catch (err) {
+      console.error('Quick-start failed:', err);
+      if (r?.intakeId) {
+        // Intake was created; recover via the wizard's quote step rather than dropping the user on a fresh form.
+        toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
+        navigate(`/new/${r.intakeId}/quotes`);
+      } else {
+        // POST /intake failed before anything was created.
+        toast.error('Failed to create the intake. Please try again.');
+        setView('form');
+      }
+    } finally {
+      setIsStarting(false);
+    }
+  }
+
+  async function handleGenerate(args: ReviewGenerateArgs) {
+    if (!result) return;
+    setIsGenerating(true);
+    try {
+      if (args.quoteDirty) {
+        await updateQuote.mutateAsync({ quoteId: result.quoteId, data: args.quote });
+      }
+      // Always update intake before generate (carries any inline edits + sets quote_id).
+      await intakeApi.update(result.intakeId, { ...args.intake, quote_id: result.quoteId });
+
+      const pkg = await packagesApi.generate({
+        intake_id: result.intakeId,
+        include_sole_source: false,
+        convert_to_pdf: true,
+      });
+      toast.success('Generation started');
+      navigate(`/packages/${pkg.id}`);
+    } catch (err) {
+      console.error('Quick-start generate failed:', err);
+      toast.error('Generation failed. Try again, or use the full wizard.');
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  if (view === 'form') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Quick start</h1>
+          <p className="text-sm text-gray-600 mt-1">
+            Drop a quote PDF and we'll fill in the rest from your team defaults.
+          </p>
+        </div>
+        <QuickStartForm onStart={handleStart} isSubmitting={isStarting} />
+      </div>
+    );
+  }
+
+  if (view === 'progress') {
+    return <QuickStartProgress current={progress} />;
+  }
+
+  // view === 'review'
+  if (!result) return <div className="flex justify-center py-12"><Spinner /></div>;
+  if (intakeQuery.isLoading || quoteQuery.isLoading) {
+    return <div className="flex justify-center py-12"><Spinner /></div>;
+  }
+  if (!intakeQuery.data || !quoteQuery.data) {
+    return <div className="text-sm text-red-700">Couldn't load review data. Refresh to retry.</div>;
+  }
+
+  const extracted = quoteQuery.data.extracted_data;
+  if (!extracted) {
+    return <div className="text-sm text-red-700">Couldn't load review data. Refresh to retry.</div>;
+  }
+  const gaps = computeGaps(extracted);
+
+  return (
+    <QuickStartReview
+      intakeId={result.intakeId}
+      quoteId={result.quoteId}
+      intake={intakeQuery.data.data}
+      quote={extracted}
+      gaps={gaps}
+      isGenerating={isGenerating}
+      onGenerate={handleGenerate}
+    />
+  );
+}
+
+function computeGaps(extracted: ExtractedQuoteData | null | undefined): ReviewGap[] {
+  if (!extracted) return ['estimated_value', 'base_year_start', 'base_year_end', 'vendor_name'];
+  const gaps: ReviewGap[] = [];
+  if (!extracted.total_amount) gaps.push('estimated_value');
+  if (!extracted.period_start && !extracted.period_end) {
+    gaps.push('base_year_start', 'base_year_end');
+  }
+  if (!extracted.vendor_name) gaps.push('vendor_name');
+  return gaps;
+}

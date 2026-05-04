@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { server } from '../mocks/server';
+import QuickStart from '@/pages/QuickStart';
+
+const API = '*/api';
+
+const intakeResp = {
+  id: 'PR-QS-1',
+  requisition_number: 'PR-QS-1',
+  procurement_name: 'Widgets',
+  status: 'draft',
+  data: {
+    requisition_number: 'PR-QS-1',
+    procurement_name: 'Widgets',
+    contract_type: 'FFP',
+    requirement_type: 'IT',
+    fisma_id: 'NOAA3500',
+    contact_name: 'Jenny Fox',
+    contact_phone: '720-582-3707',
+    contact_email: 'jenny.fox@noaa.gov',
+    office: 'NOAA Global Systems Laboratory',
+    is_sole_source: false,
+  },
+  created_at: '2026-05-03T00:00:00',
+  updated_at: '2026-05-03T00:00:00',
+};
+
+const uploadResp = {
+  id: 'q-qs-1',
+  filename: 'sample.pdf',
+  file_size: 1024,
+  mime_type: 'application/pdf',
+  upload_path: '/tmp/x',
+  status: 'uploaded',
+};
+
+const fullExtraction = {
+  vendor_name: 'Acme',
+  total_amount: 45000,
+  currency: 'USD',
+  line_items: [],
+  period_start: '2026-06-01',
+  period_end: '2027-05-31',
+  confidence_score: 0.9,
+};
+
+function withProviders(initialPath = '/quick-start') {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <Routes>
+          <Route path="/quick-start" element={<QuickStart />} />
+          <Route path="/new/:intakeId/quotes" element={<div>WIZARD QUOTES</div>} />
+          <Route path="/packages/:id" element={<div>PACKAGE DETAILS</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function pdfFile() {
+  return new File([new Uint8Array(1024)], 'sample.pdf', { type: 'application/pdf' });
+}
+
+describe('QuickStart page — happy path', () => {
+  it('orchestrates create → upload → analyze → review (severity ok)', async () => {
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.put(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    expect(await screen.findByRole('heading', { name: /review and generate/i })).toBeVisible();
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
+  });
+});
+
+describe('QuickStart page — failed analysis', () => {
+  it("redirects to /new/:intakeId/quotes when analyze returns status 'failed'", async () => {
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'failed', error_message: 'pdf unreadable',
+      })),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    expect(await screen.findByText(/wizard quotes/i)).toBeVisible();
+  });
+});
+
+describe('QuickStart page — sparse extraction', () => {
+  it('lands on review with gap markers and Generate disabled', async () => {
+    const sparseExtraction = { ...fullExtraction, total_amount: null };
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: sparseExtraction,
+      })),
+      http.put(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json({
+        ...intakeResp,
+        data: { ...intakeResp.data, estimated_value: '' },  // sparse: no value
+      })),
+      http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: sparseExtraction,
+      })),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    expect(await screen.findByRole('heading', { name: /review and generate/i })).toBeVisible();
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
+    expect(screen.getByText(/extraction didn't find this/i)).toBeVisible();
+  });
+});
+
+describe('QuickStart page — generate', () => {
+  it('PUTs intake (with derived fields) → POSTs /packages/generate → navigates', async () => {
+    let putIntakeBody: any = null;
+    let postedGenerate = false;
+
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json({
+        ...intakeResp,
+        data: {
+          ...intakeResp.data,
+          estimated_value: '45000',
+          base_year_start: '2026-06-01',
+          base_year_end: '2027-05-31',
+          delivery_schedule: '2026-06-01',
+          itia_number: 'ITIA-0-26-0001',
+          ict_item_name: 'Widgets',
+          system_name: 'Widgets',
+          section_508_applicable: true,
+          is_renewal: false,
+          option_years: 0,
+          current_step: 4,
+        },
+      })),
+      http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.put(`${API}/intake/PR-QS-1`, async ({ request }) => {
+        putIntakeBody = await request.json();
+        return HttpResponse.json(intakeResp);
+      }),
+      http.post(`${API}/packages/generate`, () => {
+        postedGenerate = true;
+        return HttpResponse.json({
+          id: 'pkg-1',
+          intake_id: 'PR-QS-1',
+          requisition_number: 'PR-QS-1',
+          procurement_name: 'Widgets',
+          status: 'completed',
+          documents: [],
+          validation_issues: [],
+          validation_warnings: [],
+          created_at: '2026-05-03T00:00:00',
+        });
+      }),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    await screen.findByRole('heading', { name: /review and generate/i });
+    await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
+
+    await waitFor(() => expect(postedGenerate).toBe(true));
+    expect(putIntakeBody).toMatchObject({
+      itia_number: 'ITIA-0-26-0001',
+      estimated_value: '45000',
+      current_step: 4,
+      quote_id: 'q-qs-1',
+    });
+    expect(await screen.findByText(/package details/i)).toBeVisible();
+  });
+});
