@@ -9,7 +9,10 @@ export function useDefaults() {
   return useQuery({
     queryKey: defaultsKey,
     queryFn: defaultsApi.get,
-    staleTime: 60_000,
+    // Defaults only change via useUpdateDefaults (which calls setQueryData),
+    // so we never need to refetch — and refetching mid-edit would clobber
+    // unsaved changes via Settings.tsx's reset(data) effect.
+    staleTime: Infinity,
   });
 }
 
@@ -21,9 +24,6 @@ export function useUpdateDefaults() {
       qc.setQueryData(defaultsKey, data);
       toast.success('Settings saved.');
     },
-    onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message || 'Failed to save settings';
-      toast.error(msg);
-    },
+    // Errors are surfaced by the global MutationCache.onError in lib/queryClient.ts.
   });
 }
