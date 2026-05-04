@@ -50,8 +50,11 @@ async def generate_package(
         quote_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
         if quote_file.exists():
             extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+            # `k not in intake_data` is False for fields the intake schema
+            # initializes to None (e.g. product_description, vendor_name), so
+            # check the value too — merge when intake has nothing usable.
             for k, v in extracted.items():
-                if k not in intake_data and v is not None:
+                if v is not None and intake_data.get(k) is None:
                     intake_data[k] = v
 
     # Create package ID

@@ -1,11 +1,11 @@
 import { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { FilePlus, Package as PackageIcon } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Package as PackageIcon } from 'lucide-react';
 import { usePackages, useDeletePackage } from '@/hooks/usePackages';
 import { packagesApi } from '@/api/packages';
-import { Button } from '@/components/ui/Button';
 import { Card, CardBody } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { SplitButton } from '@/components/ui/SplitButton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { StatusFilterChips } from '@/components/packages/StatusFilterChips';
 import { PackagesTable } from '@/components/packages/PackagesTable';
@@ -25,6 +25,7 @@ function TableSkeleton() {
 }
 
 export default function Packages() {
+  const navigate = useNavigate();
   const { data, isLoading, error } = usePackages();
   const [filter, setFilter] = useState<Set<PackageStatus>>(new Set());
   const deletePackage = useDeletePackage();
@@ -68,9 +69,10 @@ export default function Packages() {
         title="No packages generated yet"
         description="Start a procurement to generate your first package."
         action={
-          <Link to="/new">
-            <Button><FilePlus className="h-4 w-4 mr-2" />New procurement</Button>
-          </Link>
+          <SplitButton
+            primary={{ label: '+ Quick start', onClick: () => navigate('/quick-start') }}
+            items={[{ label: 'Full wizard', onClick: () => navigate('/new') }]}
+          />
         }
       />
     );
@@ -80,9 +82,10 @@ export default function Packages() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-900">Packages</h1>
-        <Link to="/new">
-          <Button><FilePlus className="h-4 w-4 mr-2" />New procurement</Button>
-        </Link>
+        <SplitButton
+          primary={{ label: '+ Quick start', onClick: () => navigate('/quick-start') }}
+          items={[{ label: 'Full wizard', onClick: () => navigate('/new') }]}
+        />
       </div>
 
       <StatusFilterChips selected={filter} onChange={setFilter} />

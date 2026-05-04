@@ -7,6 +7,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    # Override the Dockerfile CMD to enable hot-reload in dev. The bind mount
+    # below makes ./backend/app live-editable; --reload picks up the changes
+    # without a container restart.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/app"]
     ports:
       - "8000:8000"
     environment:

@@ -1137,6 +1137,28 @@ class NOAAFormFiller:
 
         return f"NOAA/{line_office}/ {mission_desc}"
 
+    def _generate_fitara_requirements_description(self) -> str:
+        """Descriptive "what is being procured" line for FITARA.
+
+        Reference samples are concise but concrete (e.g. "Renew Oracle OLVM
+        License Support"). Lead with verb + procurement name, append vendor
+        and quote-extracted product detail when available so the result is
+        substantive without dragging in the mission-justification paragraph
+        that lives in `purpose` for the SON.
+        """
+        name = self.data.get("procurement_name") or ""
+        if not name:
+            return ""
+        verb = "Renew" if self.data.get("is_renewal") else "Procure"
+        head = f"{verb} {name}"
+        vendor = self.data.get("vendor_name") or ""
+        if vendor:
+            head = f"{head} from {vendor}"
+        product_desc = self.data.get("product_description") or ""
+        if product_desc:
+            return f"{head}. {product_desc}"
+        return head
+
     def fill_fitara(self) -> Optional[Path]:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
@@ -1189,7 +1211,7 @@ class NOAAFormFiller:
 
                 # Descriptions — always generate IT-side text when applicable
                 # so the template's Rancher-example defaults don't leak through.
-                "Requirements Description": self.data.get("purpose", self.data.get("procurement_name", "")),
+                "Requirements Description": self._generate_fitara_requirements_description(),
                 "NonIT Description": self.data.get("non_it_description", ""),
                 "IT Description": self._generate_it_description() if is_it else "",
                 "Mission Purpose of IT": self._generate_mission_purpose() if is_it else "",
