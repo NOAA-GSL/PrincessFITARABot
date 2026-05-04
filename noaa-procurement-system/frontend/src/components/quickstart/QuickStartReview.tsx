@@ -34,28 +34,7 @@ const GAP_HELPER = "Required — extraction didn't find this";
 export function QuickStartReview({
   intakeId, quoteId: _quoteId, intake, quote, gaps, isGenerating, onGenerate,
 }: QuickStartReviewProps) {
-  // Only pre-fill the key derived fields; leave secondary fields empty so the
-  // review screen has a single "Widgets"-like value per unique string.
-  const intakeForm = useForm<IntakeData>({
-    defaultValues: {
-      requisition_number: intake.requisition_number,
-      procurement_name: intake.procurement_name,
-      contract_type: intake.contract_type,
-      requirement_type: intake.requirement_type,
-      ird_number: intake.ird_number ?? '',
-      estimated_value: '',
-      base_year_start: intake.base_year_start ?? '',
-      base_year_end: intake.base_year_end ?? '',
-      delivery_schedule: intake.delivery_schedule ?? '',
-      option_years: intake.option_years ?? 0,
-      section_508_applicable: intake.section_508_applicable ?? false,
-      contact_name: intake.contact_name ?? '',
-      contact_phone: intake.contact_phone ?? '',
-      contact_email: intake.contact_email ?? '',
-      office: intake.office ?? '',
-      field_delegate: intake.field_delegate ?? '',
-    },
-  });
+  const intakeForm = useForm<IntakeData>({ defaultValues: intake });
   const [quoteState, setQuoteState] = useState<ExtractedQuoteData>(quote);
   const [quoteDirty, setQuoteDirty] = useState(false);
   const [intakeDirtyFlag, setIntakeDirtyFlag] = useState(false);

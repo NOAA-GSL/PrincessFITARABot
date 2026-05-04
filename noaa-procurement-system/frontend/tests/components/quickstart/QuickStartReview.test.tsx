@@ -60,8 +60,10 @@ function renderReview(props: Partial<React.ComponentProps<typeof QuickStartRevie
 describe('QuickStartReview', () => {
   it('renders both cards with derived values', () => {
     renderReview();
-    expect(screen.getByDisplayValue('Widgets')).toBeInTheDocument();
-    expect(screen.getByDisplayValue('45000')).toBeInTheDocument();
+    // Multiple inputs hold 'Widgets' (procurement_name, ict_item_name, system_name) — assert all are present.
+    expect(screen.getAllByDisplayValue('Widgets').length).toBeGreaterThanOrEqual(3);
+    // Both intake.estimated_value and quote.total_amount are 45000 — at least one input shows it.
+    expect(screen.getAllByDisplayValue('45000').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByDisplayValue('Acme')).toBeInTheDocument();
   });
 
@@ -106,7 +108,7 @@ describe('QuickStartReview', () => {
   it('marks intakeDirty when an intake field is edited', async () => {
     const onGenerate = vi.fn();
     renderReview({ onGenerate });
-    const titleInput = screen.getByDisplayValue('Widgets');
+    const titleInput = screen.getByLabelText(/procurement title/i);
     await userEvent.clear(titleInput);
     await userEvent.type(titleInput, 'New Title');
     await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
