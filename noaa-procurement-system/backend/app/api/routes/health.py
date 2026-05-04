@@ -15,7 +15,8 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
         environment=settings.APP_ENV,
         checks={
             "api": True,
-        }
+        },
+        llm_provider=settings.LLM_PROVIDER,
     )
 
 
@@ -34,5 +35,6 @@ async def readiness_check(settings: Settings = Depends(get_settings)) -> HealthR
         status="healthy" if all_ready else "degraded",
         version="1.0.0",
         environment=settings.APP_ENV,
-        checks=checks
+        checks=checks,
+        llm_provider=settings.LLM_PROVIDER,
     )
