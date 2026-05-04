@@ -25,16 +25,20 @@ export function SplitButton({ primary, items, disabled, className }: SplitButton
     if (items && items.length > 0) items[0].focus();
   }, [open]);
 
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
   function handleMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-    if (items.length === 0) return;
+    const menuItems = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    if (menuItems.length === 0) return;
     const current = document.activeElement as HTMLButtonElement | null;
-    const idx = items.indexOf(current!);
+    const idx = current ? menuItems.indexOf(current) : -1;
     const next = e.key === 'ArrowDown'
-      ? items[(idx + 1) % items.length]
-      : items[(idx - 1 + items.length) % items.length];
+      ? menuItems[(idx + 1) % menuItems.length]
+      : menuItems[(idx - 1 + menuItems.length) % menuItems.length];
     next?.focus();
   }
 
