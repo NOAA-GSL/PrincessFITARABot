@@ -12,9 +12,7 @@ export const quotesApi = {
     formData.append('file', file);
     if (intakeId) formData.append('intake_id', intakeId);
 
-    const response = await apiClient.post<QuoteUploadResponse>('/quotes/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
+    const response = await apiClient.post<QuoteUploadResponse>('/quotes/upload', formData);
     return response.data;
   },
 
