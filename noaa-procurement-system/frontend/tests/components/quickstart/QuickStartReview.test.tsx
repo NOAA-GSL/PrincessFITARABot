@@ -73,7 +73,7 @@ describe('QuickStartReview', () => {
   });
 
   it('disables Generate when gaps are present', () => {
-    renderReview({ gaps: ['estimated_value'] });
+    renderReview({ intake: { ...intakeFull, estimated_value: '' }, gaps: ['estimated_value'] });
     expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
   });
 
@@ -103,6 +103,17 @@ describe('QuickStartReview', () => {
     expect(arg.quote.vendor_name).toBe('Acme');
     expect(arg.intakeDirty).toBe(false);
     expect(arg.quoteDirty).toBe(false);
+  });
+
+  it('enables Generate after the user fills a gap-marker intake field', async () => {
+    renderReview({
+      intake: { ...intakeFull, estimated_value: '' },  // gap field empty
+      gaps: ['estimated_value'],
+    });
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
+    // Fill the field
+    await userEvent.type(screen.getByLabelText(/estimated value/i), '1234');
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
   });
 
   it('marks intakeDirty when an intake field is edited', async () => {

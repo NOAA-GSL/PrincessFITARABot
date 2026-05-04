@@ -39,8 +39,16 @@ export function QuickStartReview({
   const [quoteDirty, setQuoteDirty] = useState(false);
   const [intakeDirtyFlag, setIntakeDirtyFlag] = useState(false);
 
-  // Button is disabled whenever any gap field is present — user must confirm
-  const gapsRemaining = gaps.length > 0;
+  // Live values for the intake-side gap fields. Subscribing via watch() makes
+  // the component re-render when the user fills a field, which re-evaluates
+  // gapsRemaining and toggles the Generate button.
+  const intakeGapsRemaining = gaps.some((g) =>
+    g !== 'vendor_name'
+      ? !intakeForm.watch(g as keyof IntakeData)
+      : false,
+  );
+  const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
+  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining;
 
   function flagged(field: ReviewGap) {
     return gaps.includes(field) ? GAP_HELPER : undefined;
