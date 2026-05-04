@@ -92,3 +92,113 @@ def test_defaults_root_round_trips_example() -> None:
     d = Defaults(**cleaned)
     assert d.office.name.startswith("NOAA")
     assert "task_manager" in d.contacts
+
+
+# ---------------- Route tests ----------------
+
+import shutil
+
+
+@pytest.fixture
+def temp_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the defaults loader at a writeable copy of defaults.example.json."""
+    from app import defaults as defaults_module
+
+    repo_root = Path(__file__).resolve().parents[4]
+    src = repo_root / "defaults.example.json"
+    dst_dir = tmp_path / "repo"
+    dst_dir.mkdir()
+    # Copy example -> defaults.json (writeable target) AND keep example alongside it
+    shutil.copy(src, dst_dir / "defaults.example.json")
+    shutil.copy(src, dst_dir / "defaults.json")
+
+    monkeypatch.setattr(defaults_module, "_repo_root", lambda: dst_dir)
+    defaults_module.invalidate_cache()
+    yield dst_dir / "defaults.json"
+    defaults_module.invalidate_cache()
+
+
+def _valid_payload() -> dict:
+    return {
+        "office": {"name": "NOAA Test Lab", "line_office": "OAR/GSL", "fisma_id": "NOAA0001"},
+        "contacts": {
+            "task_manager": {"name": "TM", "phone": "303-555-1212", "email": "tm@noaa.gov"},
+            "requisitioner": {"name": "RQ", "phone": "303-555-1213", "email": "rq@noaa.gov"},
+            "other_poc": {"name": "OP", "phone": "303-555-1214", "email": "op@noaa.gov"},
+        },
+        "iaa_attachment_b": {
+            "poc_name": "Jane Doe",
+            "poc_email": "jane@noaa.gov",
+            "ppa_title": "Test PPA",
+            "fy25_carryover": "No",
+            "bil_ira_funds": "No",
+            "solicitation_procedures": "SIMPLIFIED ACQUISITION",
+            "protech_nmits": "No",
+            "statutory_requirement": "Stat citation",
+            "maintain_improve_operations": "Justification paragraph",
+        },
+    }
+
+
+def test_get_defaults_returns_modeled_subset_without_comments(
+    client: TestClient, temp_defaults: Path
+) -> None:
+    response = client.get("/api/defaults")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {"office", "contacts", "iaa_attachment_b"}
+    assert "_comment" not in body
+    assert "_comment" not in body["contacts"]
+    assert "_comment" not in body["iaa_attachment_b"]
+    assert set(body["contacts"].keys()) == {"task_manager", "requisitioner", "other_poc"}
+
+
+def test_put_defaults_writes_validated_payload(
+    client: TestClient, temp_defaults: Path
+) -> None:
+    payload = _valid_payload()
+    response = client.put("/api/defaults", json=payload)
+    assert response.status_code == 200
+
+    on_disk = json.loads(temp_defaults.read_text())
+    assert on_disk["office"]["name"] == "NOAA Test Lab"
+    assert on_disk["contacts"]["task_manager"]["email"] == "tm@noaa.gov"
+
+
+def test_put_defaults_preserves_unknown_top_level_keys(
+    client: TestClient, temp_defaults: Path
+) -> None:
+    """`deployment` and `_comment` keys must survive a PUT round-trip."""
+    pre = json.loads(temp_defaults.read_text())
+    pre["deployment"] = {"ingress_host": "procurement.example.noaa.gov"}
+    pre["_comment"] = "hello"
+    temp_defaults.write_text(json.dumps(pre))
+
+    response = client.put("/api/defaults", json=_valid_payload())
+    assert response.status_code == 200
+
+    post = json.loads(temp_defaults.read_text())
+    assert post["deployment"] == {"ingress_host": "procurement.example.noaa.gov"}
+    assert post["_comment"] == "hello"
+
+
+def test_put_defaults_rejects_invalid_payload_without_writing(
+    client: TestClient, temp_defaults: Path
+) -> None:
+    pre_bytes = temp_defaults.read_bytes()
+    bad = _valid_payload()
+    bad["contacts"]["task_manager"]["phone"] = "5551212"  # invalid format
+    response = client.put("/api/defaults", json=bad)
+    assert response.status_code == 422
+    assert temp_defaults.read_bytes() == pre_bytes
+
+
+def test_put_defaults_invalidates_cache(client: TestClient, temp_defaults: Path) -> None:
+    """A subsequent GET reflects the just-PUT values (cache must be cleared)."""
+    client.get("/api/defaults")  # warm the cache
+    payload = _valid_payload()
+    payload["office"]["name"] = "NOAA Refreshed Lab"
+    client.put("/api/defaults", json=payload)
+
+    response = client.get("/api/defaults")
+    assert response.json()["office"]["name"] == "NOAA Refreshed Lab"
