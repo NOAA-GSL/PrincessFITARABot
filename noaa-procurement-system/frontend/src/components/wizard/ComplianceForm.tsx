@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/Checkbox';
 import { FormField } from '@/components/ui/FormField';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { WizardNav } from './WizardNav';
+import { useDefaults } from '@/hooks/useDefaults';
 import type { IntakeData } from '@/types';
 
 export interface ComplianceFormValues {
@@ -30,7 +31,8 @@ interface ComplianceFormProps {
 }
 
 export function ComplianceForm({ onSubmit, onBack, initial, isSubmitting }: ComplianceFormProps) {
-  const { register, watch, handleSubmit } = useForm<ComplianceFormValues>({
+  const { register, watch, handleSubmit, formState } = useForm<ComplianceFormValues>({
+    mode: 'onTouched',
     defaultValues: {
       is_it_purchase: initial?.is_it_purchase ?? false,
       section_508_applicable: initial?.section_508_applicable ?? false,
@@ -46,8 +48,19 @@ export function ComplianceForm({ onSubmit, onBack, initial, isSubmitting }: Comp
     },
   });
 
+  const defaultsQuery = useDefaults();
+  const itiaThreshold = defaultsQuery.data?.itia?.threshold_usd ?? 150_000;
+
   const showIctItem = watch('section_508_applicable');
   const showSoleSource = watch('is_sole_source');
+  const isItPurchase = watch('is_it_purchase');
+
+  // Estimated value lives on a different wizard step — read it from the parent's
+  // snapshot. If the user changed it after entering this step they need to navigate
+  // back, which causes `initial` to refresh.
+  const estimatedValueNum = parseEstimatedValue(initial?.estimated_value);
+  const itiaRequired = isItPurchase && estimatedValueNum != null && estimatedValueNum > itiaThreshold;
+  const itiaError = formState.errors.itia_number?.message;
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
@@ -70,7 +83,30 @@ export function ComplianceForm({ onSubmit, onBack, initial, isSubmitting }: Comp
           <div className="grid grid-cols-2 gap-4">
             <FormField label="System name" htmlFor="system_name"><Input id="system_name" {...register('system_name')} /></FormField>
             <FormField label="FAAPS number" htmlFor="faaps_number"><Input id="faaps_number" {...register('faaps_number')} /></FormField>
-            <FormField label="ITIA number" htmlFor="itia_number"><Input id="itia_number" {...register('itia_number')} /></FormField>
+            <FormField
+              label="ITIA number"
+              htmlFor="itia_number"
+              required={itiaRequired}
+              error={itiaError}
+              helpText={
+                itiaRequired
+                  ? `Required: IT procurement above $${itiaThreshold.toLocaleString()} needs a unique ITIA number.`
+                  : undefined
+              }
+            >
+              <Input
+                id="itia_number"
+                hasError={!!itiaError}
+                {...register('itia_number', {
+                  validate: (v) => {
+                    if (itiaRequired && !v?.trim()) {
+                      return `IT procurement above $${itiaThreshold.toLocaleString()} requires a unique ITIA number.`;
+                    }
+                    return true;
+                  },
+                })}
+              />
+            </FormField>
             <FormField label="FISMA ID" htmlFor="fisma_id"><Input id="fisma_id" {...register('fisma_id')} /></FormField>
           </div>
           <label htmlFor="is_renewal" className="flex items-center gap-2">
@@ -103,4 +139,12 @@ export function ComplianceForm({ onSubmit, onBack, initial, isSubmitting }: Comp
       <WizardNav onBack={onBack} onNext={handleSubmit(onSubmit)} isSubmitting={isSubmitting} />
     </form>
   );
+}
+
+function parseEstimatedValue(raw: unknown): number | null {
+  if (raw == null || raw === '') return null;
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (!cleaned) return null;
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : null;
 }

@@ -234,9 +234,14 @@ Copy `.env.example` (at the repo root) to `.env` and configure:
 
 | Procurement Type | Value | ITIA Number |
 |-----------------|-------|-------------|
-| IT | < $250K | `ITIA-0-26-0001` (auto-filled) |
-| IT | >= $250K | Manual entry required (`ITIA-3-FY-NNNN`) |
+| IT | ≤ $150K | `ITIA-0-26-0001` (auto-filled) |
+| IT | > $150K | Manual entry required (`ITIA-3-FY-NNNN`) |
 | Non-IT | Any | Optional |
+
+The default ITIA number and the threshold are stored in `defaults.json` under
+the `itia` block (`default_number`, `threshold_usd`). Edit them via the
+Settings page in the web app or by hand in `defaults.json`; both the CLI
+wizard and the web app read the same values.
 
 ### FITARA IT Classification
 

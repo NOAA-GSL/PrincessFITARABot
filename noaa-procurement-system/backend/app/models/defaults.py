@@ -46,6 +46,12 @@ class IaaAttachmentBDefaults(BaseModel):
     maintain_improve_operations: str = Field(..., min_length=1)
 
 
+class ItiaDefaults(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    default_number: str = Field(..., min_length=1)
+    threshold_usd: int = Field(..., ge=0)
+
+
 class Defaults(BaseModel):
     """Editable subset of defaults.json. Unknown top-level keys (e.g. `deployment`)
     are preserved by the writer in the route layer — they are not part of this model."""
@@ -53,6 +59,7 @@ class Defaults(BaseModel):
     office: OfficeDefaults
     contacts: dict[str, ContactDefaults]
     iaa_attachment_b: IaaAttachmentBDefaults
+    itia: ItiaDefaults
 
     @field_validator("contacts")
     @classmethod

@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { OfficeSection } from '@/components/settings/OfficeSection';
 import { ContactsSection } from '@/components/settings/ContactsSection';
 import { IaaSection } from '@/components/settings/IaaSection';
+import { ItiaSection } from '@/components/settings/ItiaSection';
 import { AboutCard } from '@/components/settings/AboutCard';
 import { useDefaults, useUpdateDefaults } from '@/hooks/useDefaults';
 import type { Defaults } from '@/types';
@@ -62,6 +63,7 @@ export default function Settings() {
         <OfficeSection register={register} errors={errors} />
         <ContactsSection register={register} errors={errors} />
         <IaaSection register={register} errors={errors} />
+        <ItiaSection register={register} errors={errors} />
         <AboutCard />
       </div>
 

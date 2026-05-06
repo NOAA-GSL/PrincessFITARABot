@@ -50,6 +50,27 @@ def test_iaa_defaults_yes_no_fields_validated() -> None:
         IaaAttachmentBDefaults(**{**base, "fy25_carryover": "maybe"})
 
 
+def test_itia_defaults_accepts_valid() -> None:
+    from app.models.defaults import ItiaDefaults
+
+    i = ItiaDefaults(default_number="ITIA-0-26-0001", threshold_usd=150000)
+    assert i.threshold_usd == 150000
+
+
+def test_itia_defaults_rejects_empty_default_number() -> None:
+    from app.models.defaults import ItiaDefaults
+
+    with pytest.raises(ValidationError):
+        ItiaDefaults(default_number="", threshold_usd=150000)
+
+
+def test_itia_defaults_rejects_negative_threshold() -> None:
+    from app.models.defaults import ItiaDefaults
+
+    with pytest.raises(ValidationError):
+        ItiaDefaults(default_number="ITIA-0-26-0001", threshold_usd=-1)
+
+
 def test_iaa_defaults_solicitation_procedures_enum() -> None:
     from app.models.defaults import IaaAttachmentBDefaults
 
@@ -92,6 +113,8 @@ def test_defaults_root_round_trips_example() -> None:
     d = Defaults(**cleaned)
     assert d.office.name.startswith("NOAA")
     assert "task_manager" in d.contacts
+    assert d.itia.default_number == "ITIA-0-26-0001"
+    assert d.itia.threshold_usd == 150000
 
 
 # ---------------- Route tests ----------------
@@ -137,6 +160,10 @@ def _valid_payload() -> dict:
             "statutory_requirement": "Stat citation",
             "maintain_improve_operations": "Justification paragraph",
         },
+        "itia": {
+            "default_number": "ITIA-0-26-0001",
+            "threshold_usd": 150000,
+        },
     }
 
 
@@ -146,11 +173,14 @@ def test_get_defaults_returns_modeled_subset_without_comments(
     response = client.get("/api/defaults")
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"office", "contacts", "iaa_attachment_b"}
+    assert set(body.keys()) == {"office", "contacts", "iaa_attachment_b", "itia"}
     assert "_comment" not in body
     assert "_comment" not in body["contacts"]
     assert "_comment" not in body["iaa_attachment_b"]
+    assert "_comment" not in body["itia"]
     assert set(body["contacts"].keys()) == {"task_manager", "requisitioner", "other_poc"}
+    assert body["itia"]["default_number"] == "ITIA-0-26-0001"
+    assert body["itia"]["threshold_usd"] == 150000
 
 
 def test_put_defaults_writes_validated_payload(
@@ -191,6 +221,23 @@ def test_put_defaults_rejects_invalid_payload_without_writing(
     response = client.put("/api/defaults", json=bad)
     assert response.status_code == 422
     assert temp_defaults.read_bytes() == pre_bytes
+
+
+def test_get_defaults_backfills_itia_when_missing(
+    client: TestClient, temp_defaults: Path
+) -> None:
+    """Older defaults.json files predate the `itia` block; GET should still return one."""
+    from app import defaults as defaults_module
+
+    on_disk = json.loads(temp_defaults.read_text())
+    on_disk.pop("itia", None)
+    temp_defaults.write_text(json.dumps(on_disk))
+    defaults_module.invalidate_cache()
+
+    response = client.get("/api/defaults")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["itia"] == {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000}
 
 
 def test_put_defaults_invalidates_cache(client: TestClient, temp_defaults: Path) -> None:

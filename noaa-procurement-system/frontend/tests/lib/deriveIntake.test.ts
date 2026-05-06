@@ -13,31 +13,48 @@ const fullExtraction: ExtractedQuoteData = {
   confidence_score: 0.9,
 };
 
+// Defaults match defaults.json's `itia` block.
+const ITIA_DEFAULTS = {
+  defaultItiaNumber: 'ITIA-0-26-0001',
+  itiaThresholdUsd: 150_000,
+};
+
+function callDerive(overrides: Partial<Parameters<typeof deriveIntake>[0]> = {}) {
+  return deriveIntake({
+    pr: 'PR-1',
+    ird: '',
+    title: 'X',
+    extracted: fullExtraction,
+    ...ITIA_DEFAULTS,
+    ...overrides,
+  });
+}
+
 describe('deriveIntake — direct mappings', () => {
   it('maps title to procurement_name, ict_item_name, system_name', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'Widget Subscription', extracted: fullExtraction });
+    const out = callDerive({ title: 'Widget Subscription' });
     expect(out.procurement_name).toBe('Widget Subscription');
     expect(out.ict_item_name).toBe('Widget Subscription');
     expect(out.system_name).toBe('Widget Subscription');
   });
 
   it('passes through ird_number (may be empty)', () => {
-    const withIrd = deriveIntake({ pr: 'PR-1', ird: 'IRD-3-26-0034', title: 'X', extracted: fullExtraction });
+    const withIrd = callDerive({ ird: 'IRD-3-26-0034' });
     expect(withIrd.ird_number).toBe('IRD-3-26-0034');
 
-    const noIrd = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const noIrd = callDerive({ ird: '' });
     expect(noIrd.ird_number).toBe('');
   });
 
   it('always sets current_step to 4', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.current_step).toBe(4);
   });
 });
 
 describe('deriveIntake — quote-derived fields', () => {
   it('populates period and value when extraction is full', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.base_year_start).toBe('2026-06-01');
     expect(out.base_year_end).toBe('2027-05-31');
     expect(out.delivery_schedule).toBe('2026-06-01');
@@ -45,8 +62,7 @@ describe('deriveIntake — quote-derived fields', () => {
   });
 
   it('omits period fields when extraction lacks dates', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
+    const out = callDerive({
       extracted: { ...fullExtraction, period_start: null, period_end: null },
     });
     expect(out.base_year_start).toBeUndefined();
@@ -55,8 +71,7 @@ describe('deriveIntake — quote-derived fields', () => {
   });
 
   it('omits estimated_value when total_amount is missing', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
+    const out = callDerive({
       extracted: { ...fullExtraction, total_amount: null },
     });
     expect(out.estimated_value).toBeUndefined();
@@ -65,25 +80,25 @@ describe('deriveIntake — quote-derived fields', () => {
 
 describe('deriveIntake — defaults', () => {
   it('applies CLI-parity defaults', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.is_renewal).toBe(false);
     expect(out.is_sole_source).toBeUndefined();
     expect(out.option_years).toBe(0);
   });
 
   it('does NOT default section_508_applicable (compliance call belongs to user)', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.section_508_applicable).toBeUndefined();
   });
 
   it('does not include contract_type/requirement_type (those are POSTed at create time)', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.contract_type).toBeUndefined();
     expect(out.requirement_type).toBeUndefined();
   });
 
   it('does NOT include backend-managed fields (no clobber via PUT)', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
+    const out = callDerive();
     expect(out.fisma_id).toBeUndefined();
     expect(out.contact_name).toBeUndefined();
     expect(out.contact_phone).toBeUndefined();
@@ -93,61 +108,67 @@ describe('deriveIntake — defaults', () => {
 });
 
 describe('deriveIntake — ITIA auto-fill', () => {
-  it('IT under $250K → ITIA-0-26-0001', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
-      extracted: { ...fullExtraction, total_amount: 45000 },
-    });
+  it('IT below threshold → default ITIA number', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, total_amount: 45000 } });
     expect(out.itia_number).toBe('ITIA-0-26-0001');
   });
 
-  it('IT exactly $250K → empty (≥ threshold)', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
-      extracted: { ...fullExtraction, total_amount: 250000 },
-    });
+  it('IT exactly at threshold → default ITIA number (boundary is inclusive)', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, total_amount: 150_000 } });
+    expect(out.itia_number).toBe('ITIA-0-26-0001');
+  });
+
+  it('IT just above threshold → empty', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, total_amount: 150_000.01 } });
     expect(out.itia_number).toBe('');
   });
 
-  it('IT above $250K → empty', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
-      extracted: { ...fullExtraction, total_amount: 999999 },
-    });
+  it('IT well above threshold → empty', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, total_amount: 999_999 } });
     expect(out.itia_number).toBe('');
   });
 
   it('IT with no estimated_value → empty', () => {
-    const out = deriveIntake({
-      pr: 'PR-1', ird: '', title: 'X',
-      extracted: { ...fullExtraction, total_amount: null },
-    });
+    const out = callDerive({ extracted: { ...fullExtraction, total_amount: null } });
     expect(out.itia_number).toBe('');
-  });
-
-  it('itia_number is always defined (string, possibly empty)', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: fullExtraction });
-    expect(typeof out.itia_number).toBe('string');
   });
 
   it('itia_number is always a string across all total_amount values (NaN-path invariant)', () => {
     // estimated_value is built via String(total_amount), so NaN is unreachable from the
     // public API. This test hardens the invariant by exercising multiple parse paths.
-    const amounts = [0, 1, 45000, 249999.99, 250000, 999999, null];
+    const amounts = [0, 1, 45_000, 149_999.99, 150_000, 150_001, 999_999, null];
     for (const total_amount of amounts) {
-      const out = deriveIntake({
-        pr: 'PR-1', ird: '', title: 'X',
-        extracted: { ...fullExtraction, total_amount },
-      });
+      const out = callDerive({ extracted: { ...fullExtraction, total_amount } });
       expect(out.itia_number).toBeDefined();
       expect(typeof out.itia_number).toBe('string');
     }
+  });
+
+  it('honors a custom threshold passed in (defaults are caller-provided)', () => {
+    const out = deriveIntake({
+      pr: 'PR-1', ird: '', title: 'X',
+      extracted: { ...fullExtraction, total_amount: 100_000 },
+      defaultItiaNumber: 'ITIA-CUSTOM-001',
+      itiaThresholdUsd: 50_000,
+    });
+    // 100K > 50K → empty
+    expect(out.itia_number).toBe('');
+  });
+
+  it('honors a custom default number when at-or-below the custom threshold', () => {
+    const out = deriveIntake({
+      pr: 'PR-1', ird: '', title: 'X',
+      extracted: { ...fullExtraction, total_amount: 40_000 },
+      defaultItiaNumber: 'ITIA-CUSTOM-001',
+      itiaThresholdUsd: 50_000,
+    });
+    expect(out.itia_number).toBe('ITIA-CUSTOM-001');
   });
 });
 
 describe('deriveIntake — null extraction', () => {
   it('handles null extraction (no quote-derived fields)', () => {
-    const out = deriveIntake({ pr: 'PR-1', ird: '', title: 'X', extracted: null });
+    const out = callDerive({ extracted: null });
     expect(out.procurement_name).toBe('X');
     expect(out.current_step).toBe(4);
     expect(out.base_year_start).toBeUndefined();

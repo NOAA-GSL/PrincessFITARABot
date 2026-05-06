@@ -11,6 +11,7 @@ import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestra
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
+import { useDefaults } from '@/hooks/useDefaults';
 import { intakeApi } from '@/api/intake';
 import { packagesApi } from '@/api/packages';
 import { Spinner } from '@/components/ui/Spinner';
@@ -30,6 +31,7 @@ export default function QuickStart() {
   const intakeQuery = useIntake(result?.intakeId);
   const quoteQuery = useQuote(result?.quoteId);
   const updateQuote = useUpdateQuote(result?.intakeId ?? '');
+  const defaultsQuery = useDefaults();
 
   async function handleStart(values: QuickStartFormValues) {
     setIsStarting(true);
@@ -47,7 +49,18 @@ export default function QuickStart() {
         return;
       }
 
-      const derived = deriveIntake({ ...values, extracted: r.extracted });
+      // Fall back to built-in values if /api/defaults hasn't loaded yet —
+      // unlikely in practice (the query starts on mount with staleTime:Infinity)
+      // but keeps quick-start from blocking on a slow defaults fetch.
+      const itia = defaultsQuery.data?.itia;
+      const derived = deriveIntake({
+        pr: values.pr,
+        ird: values.ird,
+        title: values.title,
+        extracted: r.extracted,
+        defaultItiaNumber: itia?.default_number ?? 'ITIA-0-26-0001',
+        itiaThresholdUsd: itia?.threshold_usd ?? 150_000,
+      });
       await intakeApi.update(r.intakeId, derived);
 
       setResult(r);
