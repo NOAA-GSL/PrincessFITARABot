@@ -40,8 +40,13 @@ async def get_defaults() -> dict[str, Any]:
     raw = defaults_module.load_defaults()
     cleaned = _strip_comments(raw)
     # Return only the modeled subset — drop unknown top-level keys (deployment, etc.)
-    modeled_keys = {"office", "contacts", "iaa_attachment_b"}
-    return {k: v for k, v in cleaned.items() if k in modeled_keys}
+    modeled_keys = {"office", "contacts", "iaa_attachment_b", "itia"}
+    out = {k: v for k, v in cleaned.items() if k in modeled_keys}
+    # Backfill `itia` for older defaults.json files that predate this section,
+    # so the Settings UI always has a value to render.
+    if "itia" not in out:
+        out["itia"] = defaults_module.get_itia()
+    return out
 
 
 @router.put("/defaults", response_model=Defaults)
@@ -61,6 +66,7 @@ async def update_defaults(payload: Defaults) -> Defaults:
     merged["office"] = payload.office.model_dump()
     merged["contacts"] = {k: v.model_dump() for k, v in payload.contacts.items()}
     merged["iaa_attachment_b"] = payload.iaa_attachment_b.model_dump()
+    merged["itia"] = payload.itia.model_dump()
 
     target.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     defaults_module.invalidate_cache()

@@ -69,9 +69,13 @@ The wizard will guide you through:
 - ITIA Number: Auto-filled based on value (see below)
 
 **ITIA Number Auto-Fill Logic:**
-- IT procurement < $250,000: `ITIA-0-26-0001` (auto-filled)
-- IT procurement ≥ $250,000: Prompts for ITIA number (format: `ITIA-3-FY-[sequential]`)
+- IT procurement ≤ $150,000: `ITIA-0-26-0001` (auto-filled)
+- IT procurement > $150,000: Prompts for ITIA number (format: `ITIA-3-FY-[sequential]`)
 - Non-IT procurement: Left blank
+
+The default ITIA number and the threshold live in `defaults.json` under the
+`itia` block. Edit them via the web app's Settings page or directly in
+`defaults.json`; the CLI wizard and the web app read the same values.
 
 **Standardized Values (NOAALink Worksheet Only):**
 - Task Manager: Jenny Fox (720-582-3707, jenny.fox@noaa.gov)

@@ -39,6 +39,12 @@
     "maintain_improve_operations": "<Your lab's standard 'maintain or improve operations' justification paragraph>"
   },
 
+  "itia": {
+    "_comment": "ITIA defaults for IT procurements. The wizard auto-fills default_number when an IT purchase's estimated value is at or below threshold_usd; above the threshold the user must supply a unique ITIA number.",
+    "default_number": "ITIA-0-26-0001",
+    "threshold_usd": 150000
+  },
+
   "deployment": {
     "_comment": "Optional. Used by k8s/ingress.yaml if you deploy to Kubernetes.",
     "ingress_host": "procurement.example.noaa.gov"

@@ -47,3 +47,15 @@ def office() -> dict[str, str]:
 def iaa_attachment_b() -> dict[str, str]:
     """Return IAA Attachment B boilerplate."""
     return load_defaults().get("iaa_attachment_b", {})
+
+
+_ITIA_FALLBACK = {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000}
+
+
+def get_itia() -> dict[str, Any]:
+    """Return ITIA defaults (default_number + threshold_usd).
+
+    Falls back to a built-in default if `defaults.json` predates the `itia` key,
+    so existing per-team config files keep working without manual edits.
+    """
+    return {**_ITIA_FALLBACK, **load_defaults().get("itia", {})}

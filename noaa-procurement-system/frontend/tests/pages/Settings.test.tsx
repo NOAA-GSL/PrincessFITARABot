@@ -80,4 +80,12 @@ describe('Settings page', () => {
     expect(await screen.findByText(/LLM provider/i)).toBeInTheDocument();
     expect(await screen.findByText('gemini')).toBeInTheDocument();
   });
+
+  it('renders the ITIA section with values from /api/defaults', async () => {
+    renderPage();
+    const defaultNum = await screen.findByLabelText(/Default ITIA number/i, { selector: '#itia-default' });
+    await waitFor(() => expect(defaultNum).toHaveValue('ITIA-0-26-0001'));
+    const threshold = screen.getByLabelText(/Threshold \(USD\)/i, { selector: '#itia-threshold' });
+    expect(threshold).toHaveValue(150000);
+  });
 });

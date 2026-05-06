@@ -24,6 +24,10 @@ const SAMPLE_DEFAULTS = {
     statutory_requirement: 'stat',
     maintain_improve_operations: 'mio',
   },
+  itia: {
+    default_number: 'ITIA-0-26-0001',
+    threshold_usd: 150000,
+  },
 };
 
 const settingsHandlers = [

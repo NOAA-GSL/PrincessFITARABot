@@ -1,7 +1,8 @@
 // Derivation rules for the quick-start flow.
 // Mirrors the CLI wizard's auto-fill logic in
-// gov-purchase-packager/scripts/noaa-intake-wizard.py (see :665-672 for the
-// ITIA threshold). Keep both in sync if the threshold or default value changes.
+// gov-purchase-packager/scripts/noaa-intake-wizard.py (see the ITIA threshold
+// branch). Threshold + default ITIA come from defaults.json (`itia` section)
+// via /api/defaults so both clients read the same source of truth.
 
 import type { ExtractedQuoteData, IntakeData } from '@/types';
 import { toIsoDate } from '@/lib/dates';
@@ -11,13 +12,14 @@ export interface DeriveIntakeInput {
   ird: string;
   title: string;
   extracted: ExtractedQuoteData | null;
+  /** Default ITIA number used when an IT procurement is at or below the threshold. */
+  defaultItiaNumber: string;
+  /** USD amount at or below which the default ITIA number applies; above it, the user must supply one. */
+  itiaThresholdUsd: number;
 }
 
-const ITIA_DEFAULT_IT_UNDER_250K = 'ITIA-0-26-0001';
-const ITIA_THRESHOLD_USD = 250_000;
-
 export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
-  const { ird, title, extracted } = input;
+  const { ird, title, extracted, defaultItiaNumber, itiaThresholdUsd } = input;
 
   const out: Partial<IntakeData> = {
     procurement_name: title,
@@ -45,11 +47,13 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
   }
 
   // ITIA auto-fill — this function is IT-procurement quick-start only.
+  // Boundary matches the CLI: estimated_value <= threshold gets the default; > threshold
+  // leaves it empty so the user must supply a unique number.
   if (out.estimated_value) {
     const cleaned = out.estimated_value.replace(/,/g, '');
     const amount = parseFloat(cleaned);
-    if (!isNaN(amount) && amount < ITIA_THRESHOLD_USD) {
-      out.itia_number = ITIA_DEFAULT_IT_UNDER_250K;
+    if (!isNaN(amount) && amount <= itiaThresholdUsd) {
+      out.itia_number = defaultItiaNumber;
     } else {
       out.itia_number = '';
     }

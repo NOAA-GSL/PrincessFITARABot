@@ -235,6 +235,11 @@ export interface IaaAttachmentBDefaults {
   maintain_improve_operations: string;
 }
 
+export interface ItiaDefaults {
+  default_number: string;
+  threshold_usd: number;
+}
+
 export interface Defaults {
   office: OfficeDefaults;
   contacts: {
@@ -243,6 +248,7 @@ export interface Defaults {
     other_poc: ContactDefaults;
   };
   iaa_attachment_b: IaaAttachmentBDefaults;
+  itia: ItiaDefaults;
 }
 
 // ----- Health -----

@@ -661,20 +661,25 @@ def main():
     data['requirement_type'] = get_input("Requirement Type (Services/IT/Supplies)", default="IT")
     data['faaps_number'] = get_input("FAAPS Number (if available)", required=False)
 
-    # ITIA number auto-fill logic based on requirement type and value
+    # ITIA number auto-fill logic based on requirement type and value.
+    # Threshold + default ITIA come from defaults.json so they can be retuned
+    # without touching code (the web app's Settings page edits the same file).
     if data['requirement_type'] == 'IT':
+        itia_cfg = _defaults.get_itia()
+        default_itia = itia_cfg['default_number']
+        threshold = int(itia_cfg['threshold_usd'])
+        threshold_label = f"${threshold:,}"
         try:
             estimated_value = float(data.get('estimated_value', '0').replace(',', ''))
-            if estimated_value < 250000:
-                # IT < $250K uses default ITIA number
-                default_itia = "ITIA-0-26-0001"
-                print(f"{Colors.GREEN}  ✅ IT procurement < $250K - using default ITIA: {default_itia}{Colors.END}")
+            if estimated_value <= threshold:
+                # IT at or below threshold uses the team's default ITIA number
+                print(f"{Colors.GREEN}  ✅ IT procurement ≤ {threshold_label} - using default ITIA: {default_itia}{Colors.END}")
                 data['itia_number'] = get_input("ITIA Number", default=default_itia)
             else:
-                # IT >= $250K requires specific ITIA number
-                print(f"{Colors.YELLOW}  ⚠️  IT procurement >= $250K requires specific ITIA number{Colors.END}")
+                # IT above threshold requires specific ITIA number
+                print(f"{Colors.YELLOW}  ⚠️  IT procurement > {threshold_label} requires specific ITIA number{Colors.END}")
                 print(f"     Format: ITIA-3-FY-[sequential number] (e.g., ITIA-3-26-0015)")
-                data['itia_number'] = get_input("ITIA Number (required for IT >= $250K)")
+                data['itia_number'] = get_input(f"ITIA Number (required for IT > {threshold_label})")
         except ValueError:
             data['itia_number'] = get_input("ITIA Number (if available)", required=False)
     else:
