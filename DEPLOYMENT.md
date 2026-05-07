@@ -104,6 +104,34 @@ mention it in the commit message — colleagues will need to add the field to
 their own `defaults.json` after pulling. `check-env.sh` is a good place to
 add a validator if a new field becomes mandatory.
 
+### Picking up updates in running containers
+
+The backend bind-mounts `noaa-procurement-system/backend/app` and runs
+`uvicorn --reload`, so backend code changes go live without a rebuild —
+just `git pull`. The frontend is the opposite: `docker-compose.yml`
+builds the frontend image (Vite → static files served by nginx), so a
+running frontend container keeps serving the bundle that was baked in
+at build time. After a pull that touches `frontend/`, rebuild it:
+
+```bash
+cd noaa-procurement-system
+docker compose build frontend
+docker compose up -d frontend
+```
+
+Then a hard refresh in the browser (Ctrl/Cmd+Shift+R) clears any
+cached `index.html` so the new bundle is loaded. Symptom of skipping
+the rebuild: new UI doesn't appear even though the backend API
+returns the new fields.
+
+If a release adds a new top-level key to `defaults.json` (e.g. the
+`itia` block added in the $150K threshold change), the loaders fall
+back to a built-in default so older `defaults.json` files keep working
+— but colleagues should still add the new key to their own
+`defaults.json` (copy the block from `defaults.example.json`) so the
+value is editable from the Settings page rather than living only in
+code.
+
 ---
 
 ## What each colleague does (recap)

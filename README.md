@@ -174,6 +174,28 @@ Once running:
 - **Backend API:** <http://localhost:8000>
 - **API Docs:** <http://localhost:8000/docs>
 
+### Picking up updates after `git pull`
+
+The backend bind-mounts `app/` and runs with `--reload`, so backend
+changes go live automatically. The frontend is built into its image,
+so after pulling a change that touches `frontend/` you need to rebuild
+it:
+
+```bash
+cd noaa-procurement-system
+docker compose build frontend
+docker compose up -d frontend
+```
+
+Then hard-refresh the browser (Ctrl/Cmd+Shift+R) to clear cached
+`index.html`. If new UI doesn't appear after a pull, this is almost
+always why.
+
+If the pull adds a new top-level key to `defaults.json` (mentioned in
+the commit message), copy the new block from `defaults.example.json`
+into your own `defaults.json` so its value is editable from the
+Settings page.
+
 ### Key Safety
 
 - `.env`, `credentials/`, `*.key`, `*.pem`, `*.secret`, and the populated
