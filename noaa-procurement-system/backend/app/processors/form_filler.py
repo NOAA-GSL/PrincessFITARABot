@@ -1001,7 +1001,7 @@ class NOAAFormFiller:
         """Fill NOAALink worksheet PDF."""
         logger.info(f"Filling NOAALink for {self.req_num}")
 
-        template = self.templates_dir / "NOAALink_Worksheet_Form_GSL Template.pdf"
+        template = self.templates_dir / "NOAALink_Worksheet_Form_Template.pdf"
         if not template.exists():
             template = self.templates_dir / "NOAALink_Worksheet.pdf"
         if not template.exists():
@@ -1011,16 +1011,18 @@ class NOAAFormFiller:
         output = self.output_dir / f"NOAALink_Worksheet-{self.req_num}.pdf"
 
         try:
-            from fillpdf import fillpdfs
+            from pypdf import PdfReader, PdfWriter
+            from pypdf.generic import create_string_object, NameObject
 
             estimated_value = self.data.get("estimated_value", "")
 
+            office = defaults.office()
             c = defaults.contacts()
             tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
 
             form_data = {
-                "Text2": "NOAA",
-                "Text3": self.data.get("office", ""),
+                "Text2": office.get("line_office", ""),
+                "Text3": office.get("name", ""),
                 "Text4": tm["name"],
                 "Text5": tm["phone"],
                 "Text6": tm["email"],
@@ -1043,8 +1045,10 @@ class NOAAFormFiller:
                     or self.data.get("procurement_name", "")
                 ),
                 "Text19": self.data.get("faaps_number", ""),
+                # ITIA + FISMA fall back to defaults so the per-team values
+                # always overwrite the template's <placeholder> defaults.
                 "Text20": self.data.get("itia_number", ""),
-                "Text22": self.data.get("fisma_id", ""),
+                "Text22": self.data.get("fisma_id", "") or office.get("fisma_id", ""),
                 "Date25_af_date": self.data.get("time_constraint", self.data.get("base_year_start", "")),
                 "Text26": estimated_value,
                 "Text27": estimated_value,
@@ -1055,10 +1059,38 @@ class NOAAFormFiller:
                 "Check Box15": "Yes" if self._is_it_for_fitara() else "",
             }
 
-            # Remove empty values
-            form_data = {k: v for k, v in form_data.items() if v}
+            # Fields that have <placeholder> defaults in the template — we
+            # must always emit a string (even empty) so the placeholder
+            # text is overwritten. Other fields can be filtered for empties.
+            always_overwrite = {
+                "Text2", "Text3", "Text4", "Text5", "Text6",
+                "Text7", "Text8", "Text9", "Text10", "Text11", "Text12",
+                "Text20", "Text22",
+            }
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in always_overwrite) or v
+            }
 
-            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            # Use pypdf to write fields directly into the AcroForm field
+            # objects. fillpdfs (pdfrw) desynchronises multi-page AcroForm
+            # field entries from their page annotations, causing pypdf
+            # get_fields() to miss values on pages 2+. Writing directly
+            # through the AcroForm field list avoids this.
+            reader = PdfReader(str(template))
+            writer = PdfWriter()
+            writer.append(reader)
+            acroform = writer._root_object.get("/AcroForm")
+            if acroform:
+                for fref in acroform.get("/Fields", []):
+                    fobj = fref.get_object()
+                    fname = fobj.get("/T", "")
+                    if fname in form_data:
+                        fobj[NameObject("/V")] = create_string_object(form_data[fname])
+            with open(str(output), "wb") as fh:
+                writer.write(fh)
+
             logger.info(f"Created NOAALink: {output}")
             return output
 

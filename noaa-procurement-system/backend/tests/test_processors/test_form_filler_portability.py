@@ -149,3 +149,30 @@ def test_fill_igce_sets_summary_contact_cells(filler_factory) -> None:
     summary = wb["Summary"]
     assert summary["C9"].value == "Alice Tester"
     assert summary["C10"].value == "305-555-0101"
+
+
+def test_fill_noaalink_uses_per_team_defaults(filler_factory) -> None:
+    from pypdf import PdfReader
+
+    intake = {
+        "requisition_number": "PR-AOML-006",
+        "procurement_name": "NOAALink Test",
+        "estimated_value": "10000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_noaalink()
+    assert out is not None and out.exists()
+
+    fields = PdfReader(out).get_fields() or {}
+
+    def _val(name: str) -> str:
+        info = fields.get(name) or {}
+        return (info.get("/V") or "") if hasattr(info, "get") else ""
+
+    assert _val("Text2") == "OAR/AOML"
+    assert _val("Text3") == "NOAA Atlantic Oceanographic and Meteorological Laboratory"
+    assert _val("Text4") == "Alice Tester"
+    assert _val("Text5") == "305-555-0101"
+    assert _val("Text22") == "NOAA9999"  # FISMA from defaults
+    # ITIA empty (intake doesn't set it) — but placeholder must NOT survive
+    assert _val("Text20") != "<ITIA Number>"
