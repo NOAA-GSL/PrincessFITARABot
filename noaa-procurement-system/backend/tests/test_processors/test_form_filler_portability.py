@@ -96,3 +96,38 @@ def test_fill_statement_of_need_drops_empty_title(filler_factory, monkeypatch) -
     expected = "POINTS OF CONTACT: Alice Tester, NOAA Atlantic Oceanographic and Meteorological Laboratory"
     assert expected in text
     assert ", , " not in text  # No empty-title double comma
+
+
+def test_fill_iaa_attachment_b_replaces_new_placeholders(filler_factory) -> None:
+    intake = {
+        "requisition_number": "PR-AOML-004",
+        "procurement_name": "IAA Test",
+        "estimated_value": "5000",
+        "base_year_start": "06/01/2026",
+        "base_year_end": "05/31/2027",
+        "vendor_name": "Test Vendor",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_iaa_attachment_b()
+    assert out is not None and out.exists()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+    text = _docx_text(docx_path)
+
+    # New per-team values present
+    assert "Dave POC" in text
+    assert "dave@noaa.gov" in text
+    assert "OAR/AOML" in text
+    assert "NOAA Atlantic Oceanographic and Meteorological Laboratory" in text
+    # Uppercase variant must also be filled
+    assert "NOAA ATLANTIC OCEANOGRAPHIC AND METEOROLOGICAL LABORATORY" in text
+
+    # Old placeholders gone
+    assert "<IAA_POC Name>" not in text
+    assert "<IAA_POC Email>" not in text
+    assert "<Line Office>" not in text
+    assert "<Organization Name>" not in text
+    assert "<ORGANIZATION NAME>" not in text
+
+    # GSL leakage prevented
+    assert "OAR/ GSL" not in text
+    assert "Melissa Petty" not in text

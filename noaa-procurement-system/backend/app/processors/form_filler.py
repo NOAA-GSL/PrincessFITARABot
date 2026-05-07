@@ -516,6 +516,10 @@ class NOAAFormFiller:
                 except ValueError:
                     continue
 
+            # Per-team values for portability (PR 2 fixes.md)
+            office = defaults.office()
+            iaa = defaults.iaa_attachment_b()
+
             # Standard replacements map
             replacements = {
                 "GSL - <Procurement Name/Title>": f"GSL - {procurement_name}",
@@ -533,6 +537,12 @@ class NOAAFormFiller:
                 "<Remains Unchanged> ": "",
                 "<Remains unchanged>": "",
                 "<Remains Unchanged>": "",
+                # Per-team portability placeholders
+                "<IAA_POC Name>": iaa.get("poc_name", ""),
+                "<IAA_POC Email>": iaa.get("poc_email", ""),
+                "<Line Office>": office.get("line_office", ""),
+                "<Organization Name>": office.get("name", ""),
+                "<ORGANIZATION NAME>": office.get("name", "").upper(),
             }
 
             # --- Generate AI content for the three narrative placeholders ---
