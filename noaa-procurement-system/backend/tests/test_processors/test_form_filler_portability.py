@@ -131,3 +131,21 @@ def test_fill_iaa_attachment_b_replaces_new_placeholders(filler_factory) -> None
     # GSL leakage prevented
     assert "OAR/ GSL" not in text
     assert "Melissa Petty" not in text
+
+
+def test_fill_igce_sets_summary_contact_cells(filler_factory) -> None:
+    from openpyxl import load_workbook
+
+    intake = {
+        "requisition_number": "PR-AOML-005",
+        "procurement_name": "IGCE Test",
+        "estimated_value": "1000",
+        "requirement_type": "Supplies",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_igce()
+    assert out is not None and out.exists()
+    wb = load_workbook(out, data_only=False)
+    summary = wb["Summary"]
+    assert summary["C9"].value == "Alice Tester"
+    assert summary["C10"].value == "305-555-0101"

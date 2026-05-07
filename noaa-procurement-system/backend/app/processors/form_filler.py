@@ -64,8 +64,11 @@ class NOAAFormFiller:
             self._set_cell(summary, "C6", self.data.get("procurement_name", ""))
             self._set_cell(summary, "C7", self.data.get("contract_type", ""))
             self._set_cell(summary, "C8", self.data.get("requisition_number", ""))
-            self._set_cell(summary, "C9", self.data.get("contact_name", ""))
-            self._set_cell(summary, "C10", self.data.get("contact_phone", ""))
+
+            # Per-team portability (PR 2 fixes.md): contact name + phone in Summary.
+            tm = defaults.contacts()["task_manager"]
+            self._set_cell(summary, "C9", tm.get("name", ""))
+            self._set_cell(summary, "C10", tm.get("phone", ""))
 
             # Period of performance
             pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
