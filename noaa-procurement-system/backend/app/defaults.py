@@ -23,6 +23,25 @@ def _repo_root() -> Path:
     return here.parents[3]
 
 
+_SKIP_WORDS = {"of", "and", "the", "for", "noaa"}
+
+
+def derive_abbreviation(name: str) -> str:
+    """Take the initial capital letter of each significant word in ``name``.
+
+    Skips connectives (``of``, ``and``, ``the``, ``for``) and the ``NOAA`` prefix
+    (case-insensitive). Returns an empty string when no significant words remain.
+
+    Examples::
+
+        "NOAA Global Systems Laboratory"                       -> "GSL"
+        "Atlantic Oceanographic and Meteorological Laboratory" -> "AOML"
+        "Office of Science and Technology"                     -> "OST"
+    """
+    parts = [p for p in name.split() if p.lower() not in _SKIP_WORDS]
+    return "".join(p[0].upper() for p in parts if p)
+
+
 @lru_cache(maxsize=1)
 def load_defaults() -> dict[str, Any]:
     """Load defaults.json (preferred) or defaults.example.json (fallback)."""
