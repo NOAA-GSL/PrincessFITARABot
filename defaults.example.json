@@ -2,25 +2,30 @@
   "_comment": "PrincessFITARABot per-team defaults. Copy to defaults.json (gitignored) and fill in your team's values. defaults.json is read by the CLI wizard, the form fillers, and the web backend.",
 
   "office": {
+    "_comment": "Identifies your lab on every generated package. `abbreviation` is the short acronym used in OAR FITARA Checklist and other forms (e.g. \"GSL\" for Global Systems Laboratory).",
     "name": "NOAA <YOUR-LAB-NAME>",
+    "abbreviation": "<XXX>",
     "line_office": "OAR/ <YOUR-LAB-CODE>",
     "fisma_id": "NOAA<XXXX>"
   },
 
   "contacts": {
-    "_comment": "Defaults shown by the intake wizard and pre-filled into the NOAALink Worksheet (form fields Text4-Text12). Each colleague should put their own team's POCs here.",
+    "_comment": "Defaults shown by the intake wizard and pre-filled into the NOAALink Worksheet (form fields Text4-Text12). Each colleague should put their own team's POCs here. `title` is used by blank/expanded forms (e.g. BRAND OR SOLE SOURCE).",
     "task_manager": {
       "name": "First Last",
+      "title": "Task Manager",
       "phone": "XXX-XXX-XXXX",
       "email": "first.last@noaa.gov"
     },
     "requisitioner": {
       "name": "First Last",
+      "title": "Requisitioner",
       "phone": "XXX-XXX-XXXX",
       "email": "first.last@noaa.gov"
     },
     "other_poc": {
       "name": "First Last",
+      "title": "Other POC",
       "phone": "XXX-XXX-XXXX",
       "email": "first.last@noaa.gov"
     }
