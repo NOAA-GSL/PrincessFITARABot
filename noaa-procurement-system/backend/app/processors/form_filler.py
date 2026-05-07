@@ -804,6 +804,10 @@ class NOAAFormFiller:
             if not rationale_justification:
                 rationale_justification = self._generate_rationale_justification()
 
+            # Per-team defaults for portability (PR 2 fixes.md)
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+
             replacements = {
                 "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
                 "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
@@ -816,6 +820,10 @@ class NOAAFormFiller:
                 "Insert PR number here": self.data.get("requisition_number", ""),
                 "<Description of the product or service>": self.data.get("product_description", self.data.get("procurement_name", "")),
                 "<This needs to be the product or service name>": self.data.get("product_name", self.data.get("procurement_name", "")),
+                # Per-team portability placeholders
+                "<Line Office>": office.get("line_office", ""),
+                "<Task Manager Name>": tm.get("name", ""),
+                "<Task Manager Title>": tm.get("title", ""),
             }
 
             for para in doc.paragraphs:
