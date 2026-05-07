@@ -410,6 +410,15 @@ class NOAAFormFiller:
             purpose_text = self.data.get("purpose") or self._templated_purpose()
             background_text = self.data.get("background") or self._templated_background()
 
+            # Per-team POINTS OF CONTACT composite (PR 2 fixes.md). Drop the
+            # title segment when blank so we don't render "Alice, , NOAA Lab".
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+            tm_segments = [tm.get("name", ""), tm.get("title", "")]
+            tm_segments = [s for s in tm_segments if s]
+            tm_segments.append(office.get("name", ""))
+            poc_composite = ", ".join(s for s in tm_segments if s)
+
             # The template uses verbose "[Insert ... here]" placeholders, not
             # short tokens — match them exactly or python-docx silently leaves
             # them in place.
@@ -422,6 +431,7 @@ class NOAAFormFiller:
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().strftime("%B %d, %Y"),
                 "Insert date here": datetime.now().strftime("%B %d, %Y"),
+                "[Insert Task Manager Name, Task Manager Title, Organization Name here]": poc_composite,
             }
 
             for para in doc.paragraphs:

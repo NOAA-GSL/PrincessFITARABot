@@ -57,3 +57,42 @@ def test_fill_brand_sole_source_replaces_new_placeholders(filler_factory) -> Non
     # GSL leakage prevented
     assert "OAR/ GSL" not in text
     assert "Jenny Fox" not in text
+
+
+def test_fill_statement_of_need_replaces_points_of_contact(filler_factory) -> None:
+    intake = {
+        "requisition_number": "PR-AOML-002",
+        "procurement_name": "Test SoN",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_statement_of_need()
+    assert out is not None and out.exists()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+    text = _docx_text(docx_path)
+
+    expected = "POINTS OF CONTACT: Alice Tester, Lead PM, NOAA Atlantic Oceanographic and Meteorological Laboratory"
+    assert expected in text
+    assert "[Insert Task Manager Name, Task Manager Title, Organization Name here]" not in text
+
+
+def test_fill_statement_of_need_drops_empty_title(filler_factory, monkeypatch) -> None:
+    """When task_manager.title is empty, no double comma in POINTS OF CONTACT."""
+    from app import defaults as defaults_module
+
+    # Patch contacts() to return an empty title for task_manager.
+    real = defaults_module.contacts
+    def _empty_title():
+        c = {**real()}
+        c["task_manager"] = {**c["task_manager"], "title": ""}
+        return c
+    monkeypatch.setattr(defaults_module, "contacts", _empty_title)
+
+    intake = {"requisition_number": "PR-AOML-003", "procurement_name": "Test"}
+    filler = filler_factory(intake)
+    out = filler.fill_statement_of_need()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+    text = _docx_text(docx_path)
+
+    expected = "POINTS OF CONTACT: Alice Tester, NOAA Atlantic Oceanographic and Meteorological Laboratory"
+    assert expected in text
+    assert ", , " not in text  # No empty-title double comma
