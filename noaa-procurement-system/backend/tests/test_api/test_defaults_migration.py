@@ -121,7 +121,9 @@ def test_load_defaults_preserves_existing_values(tmp_path: Path, monkeypatch: py
 
 
 def test_load_defaults_survives_unwriteable_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """If we can't write the migrated dict back, in-memory result still has the new fields."""
+    """If we can't write the migrated dict back, in-memory result still has the new fields,
+    AND the on-disk file is unchanged. Uses a forced PermissionError so the test is
+    portable across UIDs (chmod-based read-only doesn't work as root)."""
     from app import defaults as defaults_module
 
     repo = tmp_path / "repo"
@@ -142,17 +144,28 @@ def test_load_defaults_survives_unwriteable_file(tmp_path: Path, monkeypatch: py
         "itia": {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000},
     }
     target = repo / "defaults.json"
-    target.write_text(json.dumps(blob))
-    (repo / "defaults.example.json").write_text(json.dumps(blob))
-
-    # Make the file read-only — write attempt during migration must not raise.
-    target.chmod(0o400)
+    pre_disk_bytes = json.dumps(blob)
+    target.write_text(pre_disk_bytes)
 
     monkeypatch.setattr(defaults_module, "_repo_root", lambda: repo)
     defaults_module.invalidate_cache()
 
-    loaded = defaults_module.load_defaults()
-    assert loaded["office"]["abbreviation"] == "TL"  # derived from "NOAA Test Lab" ("NOAA" is skipped)
+    # Force the persist-back step in load_defaults() to fail. Patch the bound
+    # method on the actual file Path so we exercise the OSError branch.
+    real_write = Path.write_text
 
-    # Restore perms so pytest tmp cleanup works cross-platform.
-    target.chmod(0o600)
+    def _fail_write(self: Path, *args, **kwargs):
+        if self == target:
+            raise PermissionError("simulated read-only fs")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", _fail_write)
+
+    loaded = defaults_module.load_defaults()
+    # In-memory migrated dict is correct ("noaa" is in _SKIP_WORDS, so "NOAA Test Lab" -> "TL").
+    assert loaded["office"]["abbreviation"] == "TL"
+    for role in ("task_manager", "requisitioner", "other_poc"):
+        assert loaded["contacts"][role]["title"] == ""
+
+    # And — crucially — the on-disk file was NOT updated, because the write raised.
+    assert target.read_text() == pre_disk_bytes
