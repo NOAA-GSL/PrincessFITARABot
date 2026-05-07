@@ -15,6 +15,7 @@ SolicitationProcedures = Literal["SIMPLIFIED ACQUISITION", "FAR PART 12", "FAR P
 class OfficeDefaults(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str = Field(..., min_length=1)
+    abbreviation: str = Field(default="")
     line_office: str = Field(..., min_length=1)
     fisma_id: str = Field(..., min_length=1)
 
@@ -22,6 +23,7 @@ class OfficeDefaults(BaseModel):
 class ContactDefaults(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str = Field(..., min_length=1)
+    title: str = Field(default="")
     phone: str
     email: EmailStr
 
