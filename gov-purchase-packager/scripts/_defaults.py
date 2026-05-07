@@ -70,8 +70,9 @@ def load_defaults() -> dict[str, Any]:
     if changed and real.exists():
         try:
             real.write_text(json.dumps(migrated, indent=2) + "\n", encoding="utf-8")
-        except OSError:
-            pass  # in-memory data still correct
+        except OSError as exc:
+            import sys
+            print(f"warning: could not persist defaults.json migration: {exc}", file=sys.stderr)
     return migrated
 
 
