@@ -59,7 +59,7 @@ def main():
 
     pdfs = [
         "NOAA-Section 508-standards-checklist - prefilled template.pdf",
-        "NOAALink_Worksheet_Form_GSL Template.pdf"
+        "NOAALink_Worksheet_Form_Template.pdf"
     ]
 
     for pdf_name in pdfs:

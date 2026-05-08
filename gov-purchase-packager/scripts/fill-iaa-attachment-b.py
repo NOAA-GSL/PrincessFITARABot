@@ -323,6 +323,7 @@ Return ONLY the impact description, no other commentary."""
             'Vendor'
         )
 
+        _office_name = _defaults.office().get('name', '')
         replacements = {
             # Header fields
             'GSL - <Procurement Name/Title>': f"GSL - {self.data.get('procurement_name', '')}",
@@ -335,6 +336,13 @@ Return ONLY the impact description, no other commentary."""
             '<Start Date>': start_date,
             '<End Date>': end_date,
             '<End date>': end_date,
+
+            # Per-team / org identity fields
+            '<IAA_POC Name>': self.BOILERPLATE.get('poc_name', ''),
+            '<IAA_POC Email>': self.BOILERPLATE.get('poc_email', ''),
+            '<Line Office>': self.BOILERPLATE.get('line_office', ''),
+            '<Organization Name>': _office_name,
+            '<ORGANIZATION NAME>': _office_name.upper(),
 
             # AI-generated content
             '<Needs to be generated>': '',  # Will be replaced contextually
