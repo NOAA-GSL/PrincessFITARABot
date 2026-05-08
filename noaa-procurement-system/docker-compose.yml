@@ -13,15 +13,24 @@ services:
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/app"]
     ports:
       - "8000:8000"
+    # The .env file lives at the repo root, not next to docker-compose.yml,
+    # so docker compose's auto-discovery doesn't find it. Point at it
+    # explicitly so credentials (VERTEX_PROJECT_ID, ANTHROPIC_API_KEY, etc.)
+    # reach the container without needing `--env-file ../.env` on every up.
+    # `environment:` below still wins on key conflicts.
+    env_file:
+      - ../.env
+    # Dev-only overrides. Anything that should come from per-developer
+    # configuration (LLM_PROVIDER, *_API_KEY, VERTEX_*, GOOGLE_APPLICATION_CREDENTIALS)
+    # lives in ../.env and reaches the container via env_file above.
+    # Don't re-list those keys here — `environment:` is evaluated against
+    # docker compose's own substitution context (NOT env_file), so a line
+    # like `VERTEX_PROJECT_ID=${VERTEX_PROJECT_ID}` would resolve to empty
+    # at parse time and silently overwrite the env_file value.
     environment:
       - APP_ENV=development
       - DEBUG=true
       - LOG_LEVEL=DEBUG
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-      - VERTEX_PROJECT_ID=${VERTEX_PROJECT_ID}
-      - VERTEX_LOCATION=${VERTEX_LOCATION:-us-central1}
-      - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS}
       - CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
     volumes:
       - ./backend/app:/app/app:ro
