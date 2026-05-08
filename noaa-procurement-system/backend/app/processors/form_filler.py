@@ -1011,8 +1011,7 @@ class NOAAFormFiller:
         output = self.output_dir / f"NOAALink_Worksheet-{self.req_num}.pdf"
 
         try:
-            from pypdf import PdfReader, PdfWriter
-            from pypdf.generic import create_string_object, NameObject
+            from fillpdf import fillpdfs
 
             estimated_value = self.data.get("estimated_value", "")
 
@@ -1073,24 +1072,7 @@ class NOAAFormFiller:
                 if (k in always_overwrite) or v
             }
 
-            # Use pypdf to write fields directly into the AcroForm field
-            # objects. fillpdfs (pdfrw) desynchronises multi-page AcroForm
-            # field entries from their page annotations, causing pypdf
-            # get_fields() to miss values on pages 2+. Writing directly
-            # through the AcroForm field list avoids this.
-            reader = PdfReader(str(template))
-            writer = PdfWriter()
-            writer.append(reader)
-            acroform = writer._root_object.get("/AcroForm")
-            if acroform:
-                for fref in acroform.get("/Fields", []):
-                    fobj = fref.get_object()
-                    fname = fobj.get("/T", "")
-                    if fname in form_data:
-                        fobj[NameObject("/V")] = create_string_object(form_data[fname])
-            with open(str(output), "wb") as fh:
-                writer.write(fh)
-
+            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created NOAALink: {output}")
             return output
 

@@ -163,16 +163,26 @@ def test_fill_noaalink_uses_per_team_defaults(filler_factory) -> None:
     out = filler.fill_noaalink()
     assert out is not None and out.exists()
 
-    fields = PdfReader(out).get_fields() or {}
+    # Read field values by walking page annotations directly. fillpdfs writes
+    # to widget annotations on each page, but the AcroForm /Fields tree
+    # (which pypdf.get_fields() walks) doesn't always carry page-2+ values —
+    # they only live on the page annotation. Walking annotations is the
+    # canonical way to verify what's actually in the rendered PDF.
+    field_values: dict[str, str] = {}
+    for page in PdfReader(out).pages:
+        for annot_ref in (page.get("/Annots") or []):
+            annot = annot_ref.get_object()
+            if annot.get("/Subtype") == "/Widget":
+                name = annot.get("/T")
+                value = annot.get("/V")
+                if name is not None and value is not None:
+                    # First occurrence wins (top-level form annotations match before kids).
+                    field_values.setdefault(str(name), str(value))
 
-    def _val(name: str) -> str:
-        info = fields.get(name) or {}
-        return (info.get("/V") or "") if hasattr(info, "get") else ""
-
-    assert _val("Text2") == "OAR/AOML"
-    assert _val("Text3") == "NOAA Atlantic Oceanographic and Meteorological Laboratory"
-    assert _val("Text4") == "Alice Tester"
-    assert _val("Text5") == "305-555-0101"
-    assert _val("Text22") == "NOAA9999"  # FISMA from defaults
-    # ITIA empty (intake doesn't set it) — but placeholder must NOT survive
-    assert _val("Text20") != "<ITIA Number>"
+    assert field_values.get("Text2") == "OAR/AOML"
+    assert field_values.get("Text3") == "NOAA Atlantic Oceanographic and Meteorological Laboratory"
+    assert field_values.get("Text4") == "Alice Tester"
+    assert field_values.get("Text5") == "305-555-0101"
+    assert field_values.get("Text22") == "NOAA9999"
+    # ITIA empty (intake doesn't set it) — placeholder must NOT survive
+    assert field_values.get("Text20", "") != "<ITIA Number>"
