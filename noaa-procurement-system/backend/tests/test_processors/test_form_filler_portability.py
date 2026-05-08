@@ -222,3 +222,32 @@ def test_fill_section_508_uses_per_team_defaults(filler_factory) -> None:
     # NOTE: the field name has TWO spaces between "Review" and "Name"
     assert field_values.get("Approving Official Review  Name") == "Alice Tester"
     assert "Jennifer Fox" not in (field_values.get("Approving Official Review  Name") or "")
+
+
+def test_fill_fitara_uses_per_team_defaults(filler_factory) -> None:
+    from pypdf import PdfReader
+
+    intake = {
+        "requisition_number": "PR-AOML-008",
+        "procurement_name": "FITARA Test",
+        "is_it_purchase": True,
+        "estimated_value": "10000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_fitara()
+    assert out is not None and out.exists()
+
+    # Walk page annotations to read field values.
+    field_values: dict[str, str] = {}
+    for page in PdfReader(out).pages:
+        for annot_ref in (page.get("/Annots") or []):
+            annot = annot_ref.get_object()
+            if annot.get("/Subtype") == "/Widget":
+                name = annot.get("/T")
+                value = annot.get("/V")
+                if name is not None and value is not None:
+                    field_values.setdefault(str(name), str(value))
+
+    assert field_values.get("POC Name") == "Alice Tester"
+    assert field_values.get("LabBranchDN") == "OAR/AOML/AOML"
+    assert field_values.get("FISMA System ID") == "NOAA9999"

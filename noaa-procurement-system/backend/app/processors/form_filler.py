@@ -1229,7 +1229,7 @@ class NOAAFormFiller:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
 
-        template = self.templates_dir / "OAR_FITARA_Checklist_GSL Template.pdf"
+        template = self.templates_dir / "OAR_FITARA_Checklist_Template.pdf"
         if not template.exists():
             template = self.templates_dir / "FITARA_Checklist.pdf"
         if not template.exists():
@@ -1262,11 +1262,14 @@ class NOAAFormFiller:
                 life_cycle_it = self.data.get("life_cycle_it_total") or "0"
                 life_cycle_non_it = self.data.get("life_cycle_non_it_total") or estimated_value
 
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+
             form_data = {
                 # Requestor section
                 "Requirement Title": self.data.get("requisition_number", ""),
-                "POC Name": self.data.get("contact_name", ""),
-                "LabBranchDN": self.data.get("office", ""),
+                "POC Name": self.data.get("contact_name") or tm.get("name", ""),
+                "LabBranchDN": f"{office.get('line_office', '')}/{office.get('abbreviation', '')}".strip("/"),
                 "Contract Period of Performance": pop,
                 "Existing ITIA": self.data.get("existing_itia_number", ""),
                 "Expiration Date of ITIA": self.data.get("itia_expiration_date", ""),
@@ -1297,7 +1300,7 @@ class NOAAFormFiller:
                 "IT Validation": "Yes" if is_it else "No",
                 "IT Amount": life_cycle_it if is_it else "",
                 "New FISMA": "No" if not self.data.get("requires_new_fisma", False) else "Yes",
-                "FISMA System ID": self.data.get("fisma_id", ""),
+                "FISMA System ID": self.data.get("fisma_id", "") or office.get("fisma_id", ""),
                 "IT Cost Breakdown": self.data.get("it_cost_breakdown", "100% IT" if is_it else ""),
                 "Shared Service": self.data.get("shared_service", "Not offered."),
                 "Comment": self.data.get("fitara_comment", ""),
@@ -1322,6 +1325,9 @@ class NOAAFormFiller:
                 "IT Description",
                 "NonIT Description",
                 "Mission Purpose of IT",
+                "POC Name",
+                "LabBranchDN",
+                "FISMA System ID",
             }
             form_data = {
                 k: (v if v is not None else "") if k in always_overwrite else v
