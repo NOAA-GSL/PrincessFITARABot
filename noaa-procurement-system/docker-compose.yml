@@ -22,10 +22,6 @@ services:
       - VERTEX_PROJECT_ID=${VERTEX_PROJECT_ID}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-us-central1}
       - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS}
-      - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
-      - REDIS_URL=redis://redis:6379/0
       - CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
     volumes:
       - ./backend/app:/app/app:ro
@@ -41,9 +37,6 @@ services:
       # (a path like "./credentials/foo.json" relative to /app) resolves inside
       # the container. The .env file on the host points at a real file in this dir.
       - ../credentials:/app/credentials:ro
-    depends_on:
-      - redis
-      - minio
     networks:
       - noaa-network
 
@@ -61,32 +54,6 @@ services:
     networks:
       - noaa-network
 
-  # Redis for caching and session management
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    networks:
-      - noaa-network
-    command: redis-server --appendonly yes
-
-  # MinIO for file storage
-  minio:
-    image: minio/minio:latest
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      - MINIO_ROOT_USER=minioadmin
-      - MINIO_ROOT_PASSWORD=minioadmin
-    volumes:
-      - minio_data:/data
-    networks:
-      - noaa-network
-    command: server /data --console-address ":9001"
-
   # Optional: Ollama for local LLM
   ollama:
     image: ollama/ollama:latest
@@ -100,8 +67,6 @@ services:
       - local-llm
 
 volumes:
-  redis_data:
-  minio_data:
   uploads_data:
   output_data:
   ollama_data:
