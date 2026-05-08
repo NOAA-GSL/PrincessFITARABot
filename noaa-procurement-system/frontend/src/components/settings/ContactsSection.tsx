@@ -31,12 +31,19 @@ export function ContactsSection({ register, errors }: Props) {
         {KEYS.map((key) => (
           <div key={key}>
             <h3 className="text-sm font-medium text-gray-900">{LABELS[key]}</h3>
-            <div className="mt-2 grid gap-4 sm:grid-cols-3">
+            <div className="mt-2 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <FormField label="Name" htmlFor={`${key}-name`} required error={errors.contacts?.[key]?.name?.message}>
                 <Input
                   id={`${key}-name`}
                   hasError={!!errors.contacts?.[key]?.name}
                   {...register(`contacts.${key}.name`, { required: 'Required' })}
+                />
+              </FormField>
+              <FormField label="Title" htmlFor={`${key}-title`} error={errors.contacts?.[key]?.title?.message}>
+                <Input
+                  id={`${key}-title`}
+                  hasError={!!errors.contacts?.[key]?.title}
+                  {...register(`contacts.${key}.title`)}
                 />
               </FormField>
               <FormField label="Phone" htmlFor={`${key}-phone`} required helpText="XXX-XXX-XXXX" error={errors.contacts?.[key]?.phone?.message}>

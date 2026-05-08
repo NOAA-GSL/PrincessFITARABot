@@ -208,12 +208,14 @@ export interface PackageListResponse {
 
 export interface OfficeDefaults {
   name: string;
+  abbreviation: string;
   line_office: string;
   fisma_id: string;
 }
 
 export interface ContactDefaults {
   name: string;
+  title: string;
   phone: string;
   email: string;
 }

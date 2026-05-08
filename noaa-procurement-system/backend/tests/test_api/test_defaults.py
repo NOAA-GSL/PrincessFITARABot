@@ -249,3 +249,31 @@ def test_put_defaults_invalidates_cache(client: TestClient, temp_defaults: Path)
 
     response = client.get("/api/defaults")
     assert response.json()["office"]["name"] == "NOAA Refreshed Lab"
+
+
+def test_contact_defaults_accepts_title() -> None:
+    from app.models.defaults import ContactDefaults
+
+    c = ContactDefaults(name="Jane Doe", title="Project Lead", phone="303-555-1212", email="jane.doe@noaa.gov")
+    assert c.title == "Project Lead"
+
+
+def test_contact_defaults_title_defaults_to_empty() -> None:
+    from app.models.defaults import ContactDefaults
+
+    c = ContactDefaults(name="Jane Doe", phone="303-555-1212", email="jane.doe@noaa.gov")
+    assert c.title == ""
+
+
+def test_office_defaults_accepts_abbreviation() -> None:
+    from app.models.defaults import OfficeDefaults
+
+    o = OfficeDefaults(name="NOAA Global Systems Laboratory", abbreviation="GSL", line_office="OAR/ GSL", fisma_id="NOAA3500")
+    assert o.abbreviation == "GSL"
+
+
+def test_office_defaults_abbreviation_defaults_to_empty() -> None:
+    from app.models.defaults import OfficeDefaults
+
+    o = OfficeDefaults(name="NOAA Global Systems Laboratory", line_office="OAR/ GSL", fisma_id="NOAA3500")
+    assert o.abbreviation == ""

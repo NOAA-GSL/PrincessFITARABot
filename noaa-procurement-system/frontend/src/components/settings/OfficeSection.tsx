@@ -23,6 +23,14 @@ export function OfficeSection({ register, errors }: Props) {
           <FormField label="Name" htmlFor="office-name" required error={errors.office?.name?.message}>
             <Input id="office-name" hasError={!!errors.office?.name} {...register('office.name', { required: 'Required' })} />
           </FormField>
+          <FormField
+            label="Abbreviation"
+            htmlFor="office-abbr"
+            helpText="Short acronym used in templates (e.g. GSL, AOML, PMEL)."
+            error={errors.office?.abbreviation?.message}
+          >
+            <Input id="office-abbr" hasError={!!errors.office?.abbreviation} {...register('office.abbreviation')} />
+          </FormField>
           <FormField label="Line office" htmlFor="office-lo" required error={errors.office?.line_office?.message}>
             <Input id="office-lo" hasError={!!errors.office?.line_office} {...register('office.line_office', { required: 'Required' })} />
           </FormField>
