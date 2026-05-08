@@ -64,8 +64,11 @@ class NOAAFormFiller:
             self._set_cell(summary, "C6", self.data.get("procurement_name", ""))
             self._set_cell(summary, "C7", self.data.get("contract_type", ""))
             self._set_cell(summary, "C8", self.data.get("requisition_number", ""))
-            self._set_cell(summary, "C9", self.data.get("contact_name", ""))
-            self._set_cell(summary, "C10", self.data.get("contact_phone", ""))
+
+            # Per-team portability (PR 2 fixes.md): contact name + phone in Summary.
+            tm = defaults.contacts()["task_manager"]
+            self._set_cell(summary, "C9", tm.get("name", ""))
+            self._set_cell(summary, "C10", tm.get("phone", ""))
 
             # Period of performance
             pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
@@ -410,6 +413,15 @@ class NOAAFormFiller:
             purpose_text = self.data.get("purpose") or self._templated_purpose()
             background_text = self.data.get("background") or self._templated_background()
 
+            # Per-team POINTS OF CONTACT composite (PR 2 fixes.md). Drop the
+            # title segment when blank so we don't render "Alice, , NOAA Lab".
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+            tm_segments = [tm.get("name", ""), tm.get("title", "")]
+            tm_segments = [s for s in tm_segments if s]
+            tm_segments.append(office.get("name", ""))
+            poc_composite = ", ".join(s for s in tm_segments if s)
+
             # The template uses verbose "[Insert ... here]" placeholders, not
             # short tokens — match them exactly or python-docx silently leaves
             # them in place.
@@ -422,6 +434,7 @@ class NOAAFormFiller:
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().strftime("%B %d, %Y"),
                 "Insert date here": datetime.now().strftime("%B %d, %Y"),
+                "[Insert Task Manager Name, Task Manager Title, Organization Name here]": poc_composite,
             }
 
             for para in doc.paragraphs:
@@ -506,6 +519,10 @@ class NOAAFormFiller:
                 except ValueError:
                     continue
 
+            # Per-team values for portability (PR 2 fixes.md)
+            office = defaults.office()
+            iaa = defaults.iaa_attachment_b()
+
             # Standard replacements map
             replacements = {
                 "GSL - <Procurement Name/Title>": f"GSL - {procurement_name}",
@@ -523,6 +540,12 @@ class NOAAFormFiller:
                 "<Remains Unchanged> ": "",
                 "<Remains unchanged>": "",
                 "<Remains Unchanged>": "",
+                # Per-team portability placeholders
+                "<IAA_POC Name>": iaa.get("poc_name", ""),
+                "<IAA_POC Email>": iaa.get("poc_email", ""),
+                "<Line Office>": office.get("line_office", ""),
+                "<Organization Name>": office.get("name", ""),
+                "<ORGANIZATION NAME>": office.get("name", "").upper(),
             }
 
             # --- Generate AI content for the three narrative placeholders ---
@@ -628,7 +651,7 @@ class NOAAFormFiller:
         product_name = self.data.get("product_name") or procurement_name
         product_description = self.data.get("product_description") or ""
         office = self.data.get("office", "NOAA Global Systems Laboratory")
-        office_abbrev = self._extract_office_abbreviation(office)
+        office_abbrev = defaults.office().get("abbreviation") or "the organization"
         period_start = self.data.get("base_year_start") or ""
         period_end = self.data.get("base_year_end") or ""
         period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
@@ -804,6 +827,10 @@ class NOAAFormFiller:
             if not rationale_justification:
                 rationale_justification = self._generate_rationale_justification()
 
+            # Per-team defaults for portability (PR 2 fixes.md)
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+
             replacements = {
                 "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
                 "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
@@ -816,6 +843,10 @@ class NOAAFormFiller:
                 "Insert PR number here": self.data.get("requisition_number", ""),
                 "<Description of the product or service>": self.data.get("product_description", self.data.get("procurement_name", "")),
                 "<This needs to be the product or service name>": self.data.get("product_name", self.data.get("procurement_name", "")),
+                # Per-team portability placeholders
+                "<Line Office>": office.get("line_office", ""),
+                "<Task Manager Name>": tm.get("name", ""),
+                "<Task Manager Title>": tm.get("title", ""),
             }
 
             for para in doc.paragraphs:
@@ -928,14 +959,28 @@ class NOAAFormFiller:
             # Field names match the actual PDF form (CLI-verified):
             # NOTE: "SystemProduct Name" has no "or", and the ICT field is
             # "Name of ICT Item" — the slightly-off names look right but
-            # fillpdfs silently skips fields it can't match.
+            # fillpdfs silently skips fields it can't match. The "Approving
+            # Official Review  Name" field also has TWO spaces.
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+            ict_item = self.data.get("ict_item_name", self.data.get("procurement_name", ""))
+            fisma_id = self.data.get("fisma_id", "") or office.get("fisma_id", "")
+
             form_data = {
-                "SystemProduct Name": self.data.get("system_name", self.data.get("procurement_name", "")),
-                "Office": self.data.get("office", ""),
-                "Contact Person": self.data.get("contact_name", ""),
-                "Telephone": self.data.get("contact_phone", ""),
+                "SystemProduct Name": f"{fisma_id} - {ict_item}".strip(" -") or ict_item,
+                "Office": f"{office.get('line_office', '')}/{office.get('name', '')}".strip("/"),
+                "Contact Person": self.data.get("contact_name") or tm.get("name", ""),
+                "Telephone": self.data.get("contact_phone") or tm.get("phone", ""),
                 "Requisition No": self.data.get("requisition_number", ""),
-                "Name of ICT Item": self.data.get("ict_item_name", self.data.get("procurement_name", "")),
+                "Name of ICT Item": ict_item,
+                "Approving Official Review  Name": tm.get("name", ""),
+            }
+
+            # Fields with <placeholder> defaults in the template — always
+            # emit a string so placeholder text is overwritten.
+            always_overwrite = {
+                "SystemProduct Name", "Office", "Contact Person",
+                "Telephone", "Approving Official Review  Name",
             }
 
             # Section 508 applicability checkboxes — the PDF uses "On" for checked.
@@ -958,6 +1003,13 @@ class NOAAFormFiller:
                     form_data["111 Nontext Content"] = "On"
                     form_data["121 Audioonly and Videoonly"] = "On"
 
+            # Filter empties EXCEPT for the placeholder-defaulted fields.
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in always_overwrite) or v
+            }
+
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created Section 508: {output}")
             return output
@@ -970,7 +1022,7 @@ class NOAAFormFiller:
         """Fill NOAALink worksheet PDF."""
         logger.info(f"Filling NOAALink for {self.req_num}")
 
-        template = self.templates_dir / "NOAALink_Worksheet_Form_GSL Template.pdf"
+        template = self.templates_dir / "NOAALink_Worksheet_Form_Template.pdf"
         if not template.exists():
             template = self.templates_dir / "NOAALink_Worksheet.pdf"
         if not template.exists():
@@ -984,12 +1036,13 @@ class NOAAFormFiller:
 
             estimated_value = self.data.get("estimated_value", "")
 
+            office = defaults.office()
             c = defaults.contacts()
             tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
 
             form_data = {
-                "Text2": "NOAA",
-                "Text3": self.data.get("office", ""),
+                "Text2": office.get("line_office", ""),
+                "Text3": office.get("name", ""),
                 "Text4": tm["name"],
                 "Text5": tm["phone"],
                 "Text6": tm["email"],
@@ -1012,8 +1065,10 @@ class NOAAFormFiller:
                     or self.data.get("procurement_name", "")
                 ),
                 "Text19": self.data.get("faaps_number", ""),
+                # ITIA + FISMA fall back to defaults so the per-team values
+                # always overwrite the template's <placeholder> defaults.
                 "Text20": self.data.get("itia_number", ""),
-                "Text22": self.data.get("fisma_id", ""),
+                "Text22": self.data.get("fisma_id", "") or office.get("fisma_id", ""),
                 "Date25_af_date": self.data.get("time_constraint", self.data.get("base_year_start", "")),
                 "Text26": estimated_value,
                 "Text27": estimated_value,
@@ -1024,8 +1079,19 @@ class NOAAFormFiller:
                 "Check Box15": "Yes" if self._is_it_for_fitara() else "",
             }
 
-            # Remove empty values
-            form_data = {k: v for k, v in form_data.items() if v}
+            # Fields that have <placeholder> defaults in the template — we
+            # must always emit a string (even empty) so the placeholder
+            # text is overwritten. Other fields can be filtered for empties.
+            always_overwrite = {
+                "Text2", "Text3", "Text4", "Text5", "Text6",
+                "Text7", "Text8", "Text9", "Text10", "Text11", "Text12",
+                "Text20", "Text22",
+            }
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in always_overwrite) or v
+            }
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created NOAALink: {output}")
@@ -1034,24 +1100,6 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to fill NOAALink: {e}")
             return None
-
-    def _extract_office_abbreviation(self, office: str) -> str:
-        """Extract abbreviation from office name (e.g., 'GSL' from 'NOAA Global Systems Laboratory').
-
-        Mirrors gov-purchase-packager/scripts/fill-noaa-forms.py:622 — keep in sync.
-        """
-        if not office:
-            return "the organization"
-        if "/" in office:
-            return office.split("/")[-1].strip()
-        words = office.replace("NOAA", "").strip().split()
-        if len(words) >= 2:
-            acronym = "".join(w[0] for w in words if w[0].isupper() and len(w) > 2)
-            if len(acronym) >= 2:
-                return acronym
-        if len(office) <= 20:
-            return office
-        return "the organization"
 
     def _generate_it_description(self) -> str:
         """Generate mission-focused IT Description so the FITARA template's Rancher
@@ -1065,7 +1113,7 @@ class NOAAFormFiller:
 
         procurement_name = self.data.get("procurement_name", "")
         product_name = self.data.get("product_name") or procurement_name or "The procured item"
-        office_abbrev = self._extract_office_abbreviation(self.data.get("office", ""))
+        office_abbrev = defaults.office().get("abbreviation") or "the organization"
         proc_lower = procurement_name.lower()
 
         if "support" in proc_lower or "renewal" in proc_lower or "maintenance" in proc_lower:
@@ -1163,7 +1211,7 @@ class NOAAFormFiller:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
 
-        template = self.templates_dir / "OAR_FITARA_Checklist_GSL Template.pdf"
+        template = self.templates_dir / "OAR_FITARA_Checklist_Template.pdf"
         if not template.exists():
             template = self.templates_dir / "FITARA_Checklist.pdf"
         if not template.exists():
@@ -1196,11 +1244,14 @@ class NOAAFormFiller:
                 life_cycle_it = self.data.get("life_cycle_it_total") or "0"
                 life_cycle_non_it = self.data.get("life_cycle_non_it_total") or estimated_value
 
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+
             form_data = {
                 # Requestor section
                 "Requirement Title": self.data.get("requisition_number", ""),
-                "POC Name": self.data.get("contact_name", ""),
-                "LabBranchDN": self.data.get("office", ""),
+                "POC Name": self.data.get("contact_name") or tm.get("name", ""),
+                "LabBranchDN": f"{office.get('line_office', '')}/{office.get('abbreviation', '')}".strip("/"),
                 "Contract Period of Performance": pop,
                 "Existing ITIA": self.data.get("existing_itia_number", ""),
                 "Expiration Date of ITIA": self.data.get("itia_expiration_date", ""),
@@ -1231,7 +1282,7 @@ class NOAAFormFiller:
                 "IT Validation": "Yes" if is_it else "No",
                 "IT Amount": life_cycle_it if is_it else "",
                 "New FISMA": "No" if not self.data.get("requires_new_fisma", False) else "Yes",
-                "FISMA System ID": self.data.get("fisma_id", ""),
+                "FISMA System ID": self.data.get("fisma_id", "") or office.get("fisma_id", ""),
                 "IT Cost Breakdown": self.data.get("it_cost_breakdown", "100% IT" if is_it else ""),
                 "Shared Service": self.data.get("shared_service", "Not offered."),
                 "Comment": self.data.get("fitara_comment", ""),
@@ -1256,6 +1307,9 @@ class NOAAFormFiller:
                 "IT Description",
                 "NonIT Description",
                 "Mission Purpose of IT",
+                "POC Name",
+                "LabBranchDN",
+                "FISMA System ID",
             }
             form_data = {
                 k: (v if v is not None else "") if k in always_overwrite else v

@@ -130,8 +130,10 @@ class NOAAFormFiller:
         self._set_cell_value(summary, 'C6', self.data.get('procurement_name', ''))
         self._set_cell_value(summary, 'C7', self.data.get('contract_type', ''))
         self._set_cell_value(summary, 'C8', self.data.get('requisition_number', ''))
-        self._set_cell_value(summary, 'C9', self.data.get('contact_name', ''))
-        self._set_cell_value(summary, 'C10', self.data.get('contact_phone', ''))
+        # Per-team portability: C9/C10 from task_manager defaults
+        _igce_tm = _defaults.contacts()['task_manager']
+        self._set_cell_value(summary, 'C9', _igce_tm.get('name', ''))
+        self._set_cell_value(summary, 'C10', _igce_tm.get('phone', ''))
         if self.data.get('field_delegate'):
             self._set_cell_value(summary, 'C11', self.data.get('field_delegate'))
 
@@ -343,6 +345,15 @@ class NOAAFormFiller:
             quote_section = "**Quote Item Details:**\n" + "\n".join(quote_details) + "\n\n"
             tech_specs = quote_section + tech_specs
 
+        # Per-team POC composite for "[Insert Task Manager Name, Task Manager Title, Organization Name here]"
+        # Drop blank segments so we don't render "Alice, , NOAA Lab".
+        _office = _defaults.office()
+        _tm = _defaults.contacts()['task_manager']
+        _tm_segments = [_tm.get('name', ''), _tm.get('title', '')]
+        _tm_segments = [s for s in _tm_segments if s]
+        _tm_segments.append(_office.get('name', ''))
+        poc_composite = ', '.join(s for s in _tm_segments if s)
+
         # Replace placeholders
         # NOTE: Cost information must NOT appear in Statement of Need per procurement policy
         replacements = {
@@ -352,6 +363,7 @@ class NOAAFormFiller:
             '[Insert technical specifications here]': tech_specs,
             '[Insert delivery date here]': self.data.get('delivery_schedule', ''),
             '[Insert cost here]': '',
+            '[Insert Task Manager Name, Task Manager Title, Organization Name here]': poc_composite,
         }
 
         for para in doc.paragraphs:
@@ -398,6 +410,10 @@ class NOAAFormFiller:
             'Expected delivery date:': f"Expected delivery date: {self.data.get('delivery_schedule', '')}",
             '<Description of the product or service>': self.data.get('product_description', self.data.get('procurement_name', '')),
             '<This needs to be the product or service name>': self.data.get('product_name', self.data.get('procurement_name', '')),
+            # Per-team portability placeholders
+            '<Line Office>': _defaults.office().get('line_office', ''),
+            '<Task Manager Name>': _defaults.contacts()['task_manager'].get('name', ''),
+            '<Task Manager Title>': _defaults.contacts()['task_manager'].get('title', ''),
         }
 
         for idx, para in enumerate(doc.paragraphs):
@@ -500,14 +516,27 @@ class NOAAFormFiller:
         try:
             from fillpdf import fillpdfs
 
+            # Per-team portability: derive contact/office from defaults when not in intake
+            _s508_office = _defaults.office()
+            _s508_tm = _defaults.contacts()['task_manager']
+            _ict_item = self.data.get('ict_item_name', self.data.get('procurement_name', ''))
+            _fisma_id = self.data.get('fisma_id', '') or _s508_office.get('fisma_id', '')
+
             # Map intake data to PDF form fields
             form_data = {
-                "SystemProduct Name": self.data.get('system_name', self.data.get('procurement_name', '')),
-                "Office": self.data.get('office', ''),
-                "Contact Person": self.data.get('contact_name', ''),
-                "Telephone": self.data.get('contact_phone', ''),
+                "SystemProduct Name": (f"{_fisma_id} - {_ict_item}".strip(" -") or _ict_item),
+                "Office": f"{_s508_office.get('line_office', '')}/{_s508_office.get('name', '')}".strip("/"),
+                "Contact Person": self.data.get('contact_name') or _s508_tm.get('name', ''),
+                "Telephone": self.data.get('contact_phone') or _s508_tm.get('phone', ''),
                 "Requisition No": self.data.get('requisition_number', ''),
-                "Name of ICT Item": self.data.get('ict_item_name', ''),
+                "Name of ICT Item": _ict_item,
+                "Approving Official Review  Name": _s508_tm.get('name', ''),
+            }
+
+            # Fields with <placeholder> defaults in the template — always overwrite.
+            _s508_always_overwrite = {
+                "SystemProduct Name", "Office", "Contact Person",
+                "Telephone", "Approving Official Review  Name",
             }
 
             # Handle Section 508 applicability
@@ -543,6 +572,13 @@ class NOAAFormFiller:
 
                 print(f"  ℹ️  Pre-checked common standards for: {', '.join(ict_categories)}")
                 print(f"  ⚠️  Review and adjust technical standard checkboxes as needed")
+
+            # Filter empties EXCEPT for placeholder-defaulted fields
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in _s508_always_overwrite) or v
+            }
 
             # Fill the PDF
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
@@ -582,10 +618,9 @@ Please use the template PDF and fill in the above information.
         # Extract key data
         procurement_name = self.data.get('procurement_name', '')
         product_name = self.data.get('product_name', '')
-        office = self.data.get('office', '')
 
-        # Extract office abbreviation (e.g., "GSL" from "NOAA Global Systems Laboratory")
-        office_abbrev = self._extract_office_abbreviation(office)
+        # Use per-team abbreviation from defaults (mirrors backend Task 10)
+        office_abbrev = _defaults.office().get('abbreviation') or "the organization"
 
         # Determine the type of IT and generate appropriate description
         proc_lower = procurement_name.lower()
@@ -619,31 +654,6 @@ Please use the template PDF and fill in the above information.
 
         return desc
 
-    def _extract_office_abbreviation(self, office):
-        """Extract abbreviation from office name (e.g., 'GSL' from 'NOAA Global Systems Laboratory')."""
-        if not office:
-            return "the organization"
-
-        # Check for common patterns
-        # "NOAA Global Systems Laboratory" -> "GSL"
-        # "OAR/GSL" -> "GSL"
-        if '/' in office:
-            # Take the last part after slash
-            return office.split('/')[-1].strip()
-
-        # Try to build acronym from capitalized words (excluding NOAA)
-        words = office.replace('NOAA', '').strip().split()
-        if len(words) >= 2:
-            # Build acronym from first letter of each significant word
-            acronym = ''.join(w[0] for w in words if w[0].isupper() and len(w) > 2)
-            if len(acronym) >= 2:
-                return acronym
-
-        # Fallback to full office name if short enough, otherwise generic
-        if len(office) <= 20:
-            return office
-        return "the organization"
-
     def _generate_mission_purpose(self):
         """Generate Mission Purpose of IT field for FITARA form.
 
@@ -657,8 +667,8 @@ Please use the template PDF and fill in the above information.
         office = self.data.get('office', '')
         procurement_name = self.data.get('procurement_name', '')
 
-        # Extract office abbreviation
-        office_abbrev = self._extract_office_abbreviation(office)
+        # Use per-team abbreviation from defaults (mirrors backend Task 10)
+        office_abbrev = _defaults.office().get('abbreviation') or "the organization"
 
         # Build the mission purpose string
         # Format: NOAA/OAR/ [Purpose]
@@ -723,7 +733,7 @@ Please use the template PDF and fill in the above information.
         """Fill OAR FITARA Checklist PDF"""
         print("\n📋 Filling FITARA Checklist...")
 
-        template = self.input_dir / 'OAR_FITARA_Checklist_GSL Template.pdf'
+        template = self.input_dir / 'OAR_FITARA_Checklist_Template.pdf'
         output = self.output_dir / f'FITARA_Checklist-{self.req_num}.pdf'
 
         if not template.exists():
@@ -761,14 +771,15 @@ Please use the template PDF and fill in the above information.
                 life_cycle_it = self.data.get('life_cycle_it_total', '0')
                 life_cycle_non_it = self.data.get('life_cycle_non_it_total', estimated_value)
 
-            # Get office for Lab/Branch/DN field
-            office = self.data.get('office', '')
+            # Per-team portability: POC Name, LabBranchDN, FISMA System ID from defaults
+            _fitara_office = _defaults.office()
+            _fitara_tm = _defaults.contacts()['task_manager']
 
             form_data = {
                 # Requestor section
                 "Requirement Title": self.data.get('requisition_number', ''),
-                "POC Name": self.data.get('contact_name', ''),
-                "LabBranchDN": office,
+                "POC Name": self.data.get('contact_name') or _fitara_tm.get('name', ''),
+                "LabBranchDN": f"{_fitara_office.get('line_office', '')}/{_fitara_office.get('abbreviation', '')}".strip("/"),
                 "Contract Period of Performance": pop,
                 "Existing ITIA": self.data.get('existing_itia_number', ''),
                 "Expiration Date of ITIA": self.data.get('itia_expiration_date', ''),
@@ -777,7 +788,7 @@ Please use the template PDF and fill in the above information.
                 "FAAPS #": self.data.get('faaps_number', ''),
                 "eCPIC Business Case": self.data.get('ecpic_business_case', ''),
 
-                    # Descriptions
+                # Descriptions
                 "Requirements Description": self.data.get('purpose', self.data.get('procurement_name', '')),
                 "NonIT Description": self.data.get('non_it_description', ''),
                 "IT Description": self._generate_it_description() if is_it else '',
@@ -795,7 +806,7 @@ Please use the template PDF and fill in the above information.
                 "IT Validation": "Yes" if is_it else "No",
                 "IT Amount": life_cycle_it if is_it else "",
                 "New FISMA": "No" if not self.data.get('requires_new_fisma', False) else "Yes",
-                "FISMA System ID": self.data.get('fisma_id', ''),
+                "FISMA System ID": self.data.get('fisma_id', '') or _fitara_office.get('fisma_id', ''),
                 "IT Cost Breakdown": self.data.get('it_cost_breakdown', '100% IT' if is_it else ''),
                 "Shared Service": self.data.get('shared_service', 'Not offered.'),
                 "Comment": self.data.get('fitara_comment', ''),
@@ -810,8 +821,22 @@ Please use the template PDF and fill in the above information.
                 "IT Investment Authority Number": self.data.get('itia_number', ''),
             }
 
-            # Remove empty values to preserve template defaults
-            form_data = {k: v for k, v in form_data.items() if v}
+            # Fields with <placeholder> defaults in the template — always overwrite
+            # so example text (e.g. Rancher Government Carbide) never leaks through.
+            _fitara_always_overwrite = {
+                "Requirements Description",
+                "IT Description",
+                "NonIT Description",
+                "Mission Purpose of IT",
+                "POC Name",
+                "LabBranchDN",
+                "FISMA System ID",
+            }
+            form_data = {
+                k: (v if v is not None else "") if k in _fitara_always_overwrite else v
+                for k, v in form_data.items()
+                if v or k in _fitara_always_overwrite
+            }
 
             fillpdfs.write_fillable_pdf(str(template_to_use), str(output), form_data)
 
@@ -907,6 +932,8 @@ Please use the template PDF and fill in the above information.
             vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
 
             # Basic replacements
+            _iaa_office = _defaults.office()
+            _iaa = _defaults.iaa_attachment_b()
             replacements = {
                 'GSL - <Procurement Name/Title>': f"GSL - {self.data.get('procurement_name', '')}",
                 '<Vendor from Quote>': vendor,
@@ -917,6 +944,12 @@ Please use the template PDF and fill in the above information.
                 '<Start Date>': start_date,
                 '<End Date>': self.data.get('base_year_end', ''),
                 '<End date>': self.data.get('base_year_end', ''),
+                # Per-team portability placeholders
+                '<IAA_POC Name>': _iaa.get('poc_name', ''),
+                '<IAA_POC Email>': _iaa.get('poc_email', ''),
+                '<Line Office>': _iaa_office.get('line_office', ''),
+                '<Organization Name>': _iaa_office.get('name', ''),
+                '<ORGANIZATION NAME>': _iaa_office.get('name', '').upper(),
             }
 
             # Pattern to match AI-generated content placeholders (new format with example text)
@@ -965,7 +998,7 @@ Please use the template PDF and fill in the above information.
         """Fill NOAALink worksheet PDF"""
         print("\n📋 Filling NOAALink worksheet...")
 
-        template = self.input_dir / 'NOAALink_Worksheet_Form_GSL Template.pdf'
+        template = self.input_dir / 'NOAALink_Worksheet_Form_Template.pdf'
         output = self.output_dir / f'NOAALink_Worksheet-{self.req_num}.pdf'
 
         try:
@@ -983,19 +1016,17 @@ Please use the template PDF and fill in the above information.
             #   Check Box15-18: Type of requirement
             #   Radio buttons: New/Renewal
 
-            office = self.data.get('office', '')
-            line_office = 'OAR' if 'OAR' in office else office.split()[0] if office else ''
-
             # Get the estimated value for cost fields
             estimated_value = self.data.get('estimated_value', '')
 
+            _nl_office = _defaults.office()
             c = _defaults.contacts()
             tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
 
             form_data = {
-                # Customer Information
-                "Text2": line_office,
-                "Text3": office,
+                # Customer Information — from defaults for per-team portability
+                "Text2": _nl_office.get('line_office', ''),
+                "Text3": _nl_office.get('name', ''),
 
                 # Task Manager (from defaults.json)
                 "Text4": tm["name"],
@@ -1020,7 +1051,8 @@ Please use the template PDF and fill in the above information.
                 "Text19": self.data.get('faaps_number', ''),       # FAAPS Number
                 "Text20": self.data.get('itia_number', ''),        # ITIA Number
                 # Text21: IRD Number - leave blank
-                "Text22": self.data.get('fisma_id', ''),           # FISMA ID
+                # FISMA ID falls back to office default so template placeholder is overwritten
+                "Text22": self.data.get('fisma_id', '') or _nl_office.get('fisma_id', ''),
                 # Text23: Exhibit 300 Investment Name - MUST BE BLANK (do NOT set!)
 
                 # Time Constraint date
@@ -1062,11 +1094,18 @@ Please use the template PDF and fill in the above information.
             # Choice1 = "New - No previous contract"
             form_data["Group7"] = "Choice1"
 
-            # Historical Information - leave blank (do NOT fill previous contract fields)
-            # Text26, Text27, Text28 intentionally omitted
-
-            # Remove empty values
-            form_data = {k: v for k, v in form_data.items() if v}
+            # Fields with <placeholder> defaults in the new template — always
+            # emit a string (even empty) so placeholder text is overwritten.
+            always_overwrite = {
+                "Text2", "Text3", "Text4", "Text5", "Text6",
+                "Text7", "Text8", "Text9", "Text10", "Text11", "Text12",
+                "Text20", "Text22",
+            }
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in always_overwrite) or v
+            }
 
             # Fill the PDF
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
@@ -1123,7 +1162,7 @@ HISTORICAL INFORMATION:
 
 Requisition Number: {self.data.get('requisition_number', '')}
 
-Template: input/NOAALink_Worksheet_Form_GSL Template.pdf
+Template: input/NOAALink_Worksheet_Form_Template.pdf
 """
             with open(output_txt, 'w') as f:
                 f.write(content)
