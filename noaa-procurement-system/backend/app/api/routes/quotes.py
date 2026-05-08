@@ -102,7 +102,7 @@ async def analyze_quote(
             text += page.extract_text() or ""
 
         use_llm = request.use_llm if request else True
-        if use_llm and (settings.ANTHROPIC_API_KEY or settings.GEMINI_API_KEY):
+        if use_llm and (settings.ANTHROPIC_API_KEY or settings.VERTEX_PROJECT_ID):
             llm = get_llm_provider()
             extracted_data = await llm.extract_quote_data(text)
             llm_provider = settings.LLM_PROVIDER

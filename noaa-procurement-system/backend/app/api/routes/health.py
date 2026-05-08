@@ -25,7 +25,7 @@ async def readiness_check(settings: Settings = Depends(get_settings)) -> HealthR
     """Readiness probe for Kubernetes."""
     checks = {
         "api": True,
-        "llm_configured": bool(settings.ANTHROPIC_API_KEY or settings.GEMINI_API_KEY),
+        "llm_configured": bool(settings.ANTHROPIC_API_KEY or settings.VERTEX_PROJECT_ID),
     }
 
     # Check if all critical services are ready

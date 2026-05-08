@@ -75,3 +75,6 @@ yarn-error.log*
 *.tmp
 *.bak
 webapp_vulnerabilities.md
+
+# Local template backups (not part of the deployed templates)
+input/backup/
