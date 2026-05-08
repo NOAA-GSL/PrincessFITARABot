@@ -651,7 +651,7 @@ class NOAAFormFiller:
         product_name = self.data.get("product_name") or procurement_name
         product_description = self.data.get("product_description") or ""
         office = self.data.get("office", "NOAA Global Systems Laboratory")
-        office_abbrev = self._extract_office_abbreviation(office)
+        office_abbrev = defaults.office().get("abbreviation") or "the organization"
         period_start = self.data.get("base_year_start") or ""
         period_end = self.data.get("base_year_end") or ""
         period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
@@ -1101,24 +1101,6 @@ class NOAAFormFiller:
             logger.error(f"Failed to fill NOAALink: {e}")
             return None
 
-    def _extract_office_abbreviation(self, office: str) -> str:
-        """Extract abbreviation from office name (e.g., 'GSL' from 'NOAA Global Systems Laboratory').
-
-        Mirrors gov-purchase-packager/scripts/fill-noaa-forms.py:622 — keep in sync.
-        """
-        if not office:
-            return "the organization"
-        if "/" in office:
-            return office.split("/")[-1].strip()
-        words = office.replace("NOAA", "").strip().split()
-        if len(words) >= 2:
-            acronym = "".join(w[0] for w in words if w[0].isupper() and len(w) > 2)
-            if len(acronym) >= 2:
-                return acronym
-        if len(office) <= 20:
-            return office
-        return "the organization"
-
     def _generate_it_description(self) -> str:
         """Generate mission-focused IT Description so the FITARA template's Rancher
         example default never leaks through.
@@ -1131,7 +1113,7 @@ class NOAAFormFiller:
 
         procurement_name = self.data.get("procurement_name", "")
         product_name = self.data.get("product_name") or procurement_name or "The procured item"
-        office_abbrev = self._extract_office_abbreviation(self.data.get("office", ""))
+        office_abbrev = defaults.office().get("abbreviation") or "the organization"
         proc_lower = procurement_name.lower()
 
         if "support" in proc_lower or "renewal" in proc_lower or "maintenance" in proc_lower:

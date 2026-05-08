@@ -251,3 +251,12 @@ def test_fill_fitara_uses_per_team_defaults(filler_factory) -> None:
     assert field_values.get("POC Name") == "Alice Tester"
     assert field_values.get("LabBranchDN") == "OAR/AOML/AOML"
     assert field_values.get("FISMA System ID") == "NOAA9999"
+
+
+def test_extract_office_abbreviation_helper_removed() -> None:
+    """Regression test: the deprecated helper must be gone — callers should
+    read defaults.office['abbreviation'] directly (PR 1 guarantees it's set).
+    """
+    from app.processors import form_filler
+
+    assert not hasattr(form_filler.NOAAFormFiller, "_extract_office_abbreviation")
