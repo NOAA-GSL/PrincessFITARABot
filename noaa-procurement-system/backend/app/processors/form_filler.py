@@ -959,14 +959,28 @@ class NOAAFormFiller:
             # Field names match the actual PDF form (CLI-verified):
             # NOTE: "SystemProduct Name" has no "or", and the ICT field is
             # "Name of ICT Item" — the slightly-off names look right but
-            # fillpdfs silently skips fields it can't match.
+            # fillpdfs silently skips fields it can't match. The "Approving
+            # Official Review  Name" field also has TWO spaces.
+            office = defaults.office()
+            tm = defaults.contacts()["task_manager"]
+            ict_item = self.data.get("ict_item_name", self.data.get("procurement_name", ""))
+            fisma_id = self.data.get("fisma_id", "") or office.get("fisma_id", "")
+
             form_data = {
-                "SystemProduct Name": self.data.get("system_name", self.data.get("procurement_name", "")),
-                "Office": self.data.get("office", ""),
-                "Contact Person": self.data.get("contact_name", ""),
-                "Telephone": self.data.get("contact_phone", ""),
+                "SystemProduct Name": f"{fisma_id} - {ict_item}".strip(" -") or ict_item,
+                "Office": f"{office.get('line_office', '')}/{office.get('name', '')}".strip("/"),
+                "Contact Person": self.data.get("contact_name") or tm.get("name", ""),
+                "Telephone": self.data.get("contact_phone") or tm.get("phone", ""),
                 "Requisition No": self.data.get("requisition_number", ""),
-                "Name of ICT Item": self.data.get("ict_item_name", self.data.get("procurement_name", "")),
+                "Name of ICT Item": ict_item,
+                "Approving Official Review  Name": tm.get("name", ""),
+            }
+
+            # Fields with <placeholder> defaults in the template — always
+            # emit a string so placeholder text is overwritten.
+            always_overwrite = {
+                "SystemProduct Name", "Office", "Contact Person",
+                "Telephone", "Approving Official Review  Name",
             }
 
             # Section 508 applicability checkboxes — the PDF uses "On" for checked.
@@ -988,6 +1002,13 @@ class NOAAFormFiller:
                 if "Web Content" in ict_categories:
                     form_data["111 Nontext Content"] = "On"
                     form_data["121 Audioonly and Videoonly"] = "On"
+
+            # Filter empties EXCEPT for the placeholder-defaulted fields.
+            form_data = {
+                k: ("" if v is None else v)
+                for k, v in form_data.items()
+                if (k in always_overwrite) or v
+            }
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
             logger.info(f"Created Section 508: {output}")

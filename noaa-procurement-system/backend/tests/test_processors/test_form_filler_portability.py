@@ -186,3 +186,39 @@ def test_fill_noaalink_uses_per_team_defaults(filler_factory) -> None:
     assert field_values.get("Text22") == "NOAA9999"
     # ITIA empty (intake doesn't set it) — placeholder must NOT survive
     assert field_values.get("Text20", "") != "<ITIA Number>"
+
+
+def test_fill_section_508_uses_per_team_defaults(filler_factory) -> None:
+    from pypdf import PdfReader
+
+    intake = {
+        "requisition_number": "PR-AOML-007",
+        "procurement_name": "508 Test Item",
+        "is_it_purchase": True,
+        "section_508_applicable": True,
+        "ict_item_name": "Test Software",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_section_508()
+    assert out is not None and out.exists()
+
+    # Walk page annotations to read field values (fillpdfs writes there;
+    # pypdf.get_fields() only walks /AcroForm/Fields and may miss page 2+).
+    field_values: dict[str, str] = {}
+    for page in PdfReader(out).pages:
+        for annot_ref in (page.get("/Annots") or []):
+            annot = annot_ref.get_object()
+            if annot.get("/Subtype") == "/Widget":
+                name = annot.get("/T")
+                value = annot.get("/V")
+                if name is not None and value is not None:
+                    field_values.setdefault(str(name), str(value))
+
+    assert field_values.get("Office") == "OAR/AOML/NOAA Atlantic Oceanographic and Meteorological Laboratory"
+    assert field_values.get("Contact Person") == "Alice Tester"
+    assert field_values.get("Telephone") == "305-555-0101"
+    assert field_values.get("SystemProduct Name", "").startswith("NOAA9999 - ")
+    assert field_values.get("SystemProduct Name", "").endswith("Test Software")
+    # NOTE: the field name has TWO spaces between "Review" and "Name"
+    assert field_values.get("Approving Official Review  Name") == "Alice Tester"
+    assert "Jennifer Fox" not in (field_values.get("Approving Official Review  Name") or "")
