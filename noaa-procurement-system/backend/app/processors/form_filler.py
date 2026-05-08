@@ -1318,12 +1318,47 @@ class NOAAFormFiller:
             }
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            self._clear_signature_fields(output)
             logger.info(f"Created FITARA Checklist: {output}")
             return output
 
         except Exception as e:
             logger.error(f"Failed to fill FITARA Checklist: {e}")
             return None
+
+    def _clear_signature_fields(self, pdf_path: Path) -> None:
+        """Reset every /Sig widget in a PDF to a true blank signing surface.
+
+        Removes /V, /AP, and /TU so Acrobat does not synthesize a 'Click to
+        sign' placeholder from the tooltip — the field stays open for an
+        actual approver signature.
+        """
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            logger.warning("PyMuPDF unavailable; signature fields not cleared")
+            return
+
+        try:
+            doc = fitz.open(str(pdf_path))
+            cleared = 0
+            for page in doc:
+                for w in page.widgets() or []:
+                    xref = w.xref
+                    ft = doc.xref_get_key(xref, "FT")
+                    if not ft or ft[1] != "/Sig":
+                        continue
+                    for key in ("V", "AP", "TU"):
+                        doc.xref_set_key(xref, key, "null")
+                    cleared += 1
+            if cleared:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+                logger.info(
+                    f"Cleared {cleared} signature field(s) in {pdf_path.name}"
+                )
+            doc.close()
+        except Exception as e:
+            logger.error(f"Failed to clear signature fields in {pdf_path}: {e}")
 
     def create_package_summary(self) -> Optional[Path]:
         """Create package summary markdown file."""

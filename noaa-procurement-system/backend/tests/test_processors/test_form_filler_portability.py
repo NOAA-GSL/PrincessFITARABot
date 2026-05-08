@@ -253,6 +253,47 @@ def test_fill_fitara_uses_per_team_defaults(filler_factory) -> None:
     assert field_values.get("FISMA System ID") == "NOAA9999"
 
 
+def test_fill_fitara_leaves_signature_fields_blank(filler_factory) -> None:
+    """The Senior IT Manager and ACIO signature fields must stay truly blank
+    so Acrobat does not paint a 'Click to sign' placeholder over them.
+    The template ships with a /TU "Click to sign" tooltip and an /AP stream;
+    fill_fitara must strip those (along with /V) post-fill.
+    """
+    import fitz  # PyMuPDF
+
+    intake = {
+        "requisition_number": "PR-AOML-FITARA-SIG",
+        "procurement_name": "Sig Field Test",
+        "is_it_purchase": True,
+        "estimated_value": "10000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_fitara()
+    assert out is not None and out.exists()
+
+    doc = fitz.open(str(out))
+    sig_xrefs = []
+    try:
+        for page in doc:
+            for w in page.widgets() or []:
+                ft = doc.xref_get_key(w.xref, "FT")
+                if not ft or ft[1] != "/Sig":
+                    continue
+                sig_xrefs.append((w.field_name, w.xref))
+                for key in ("V", "AP", "TU"):
+                    val = doc.xref_get_key(w.xref, key)
+                    assert val == ("null", "null"), (
+                        f"{w.field_name}: expected /{key} cleared, got {val!r}"
+                    )
+    finally:
+        doc.close()
+
+    # Sanity: the FITARA template ships with two signature fields.
+    sig_names = {n for n, _ in sig_xrefs}
+    assert "Senior IT MAnager Name" in sig_names
+    assert "ACIO Name & Signature" in sig_names
+
+
 def test_extract_office_abbreviation_helper_removed() -> None:
     """Regression test: the deprecated helper must be gone — callers should
     read defaults.office['abbreviation'] directly (PR 1 guarantees it's set).
