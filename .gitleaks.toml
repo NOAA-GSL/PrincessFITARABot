@@ -18,5 +18,4 @@ regexes = [
   '''sk-ant-your-api-key-here''',
   '''your-gcp-project-id''',
   '''your-service-account\.json''',
-  '''minioadmin''',
 ]
