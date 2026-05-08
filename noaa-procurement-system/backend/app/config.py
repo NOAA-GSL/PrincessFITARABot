@@ -35,16 +35,6 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "llama3.2"
 
-    # Storage - MinIO
-    MINIO_ENDPOINT: str = "minio:9000"
-    MINIO_ACCESS_KEY: str = "minioadmin"
-    MINIO_SECRET_KEY: str = "minioadmin"
-    MINIO_BUCKET: str = "noaa-procurement"
-    MINIO_SECURE: bool = False
-
-    # Redis
-    REDIS_URL: str = "redis://redis:6379/0"
-
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
     UPLOAD_DIR: str = "/app/uploads"
