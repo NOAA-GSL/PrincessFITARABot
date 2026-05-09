@@ -6,7 +6,6 @@ families by writing a new adapter module and registering it here — the
 BedrockProvider class needs no changes.
 """
 from types import ModuleType
-from typing import Optional
 
 from app.llm.bedrock_adapters import claude, llama, nova
 
@@ -20,7 +19,7 @@ _ADAPTERS: list[tuple[str, ModuleType]] = [
 ]
 
 
-def resolve_adapter(model_id: str) -> Optional[ModuleType]:
+def resolve_adapter(model_id: str) -> ModuleType | None:
     """Return the adapter module that handles `model_id`, or None if unknown."""
     for prefix, adapter in _ADAPTERS:
         if model_id.startswith(prefix):
