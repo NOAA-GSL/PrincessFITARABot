@@ -1441,30 +1441,11 @@ class NOAAFormFiller:
             office_name = office.get("name", "")
             request_date = datetime.now().strftime("%m/%d/%Y")
 
-            form_data = {
-                # Identification
+            # Text fields — fillpdf handles these correctly.
+            text_fields = {
                 "SystemDescription": f"{fisma_id} - {office_name}".strip(" -"),
                 "ProcurementDescription": self.data.get("procurement_name", ""),
                 "RequestDate_af_date": request_date,
-
-                # Yes/No questions — Question_1 is the IT/non-IT toggle;
-                # all others default to /No to match both reference samples.
-                "Question_1": "/Yes" if is_it else "/No",
-                "Question_2": "/No",
-                "Question_3": "/No",
-                "Question_4": "/No",
-                # Question_5A's radio button kid order is [/No, /Off] (a quirk of
-                # the source PDF); fillpdf handles by export value, so "/No" works.
-                "Question_5A": "/No",
-                "Question_5B": "/No",
-                "Question_5C": "/No",
-                "Question_5D": "/No",
-                "Question_6A": "/No",
-                "Question_6C": "/No",
-                # SupplementalInfo_YN matches the WITH-IT sample for IT, unset for non-IT
-                **({"SupplementalInfo_YN": "/No"} if is_it else {}),
-
-                # Contacts (text)
                 "OCIO_Rep_Name": tm.get("name", ""),
                 "OCIO_Rep_Phone": tm.get("phone", ""),
                 "ISSO_Name": isso.get("name", ""),
@@ -1473,7 +1454,31 @@ class NOAAFormFiller:
                 "CISO_Phone": ciso_contact.get("phone", ""),
             }
 
-            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            # Radio buttons — fillpdf's radio path has a guard bug (slash vs
+            # bare export-value mismatch in keys.intersection check) that
+            # silently skips updates. Set them via PyMuPDF after fillpdf runs.
+            # Question_1 is IT/non-IT toggle; others default to "No" to match
+            # both reference samples. SupplementalInfo_YN is set only for IT
+            # (matching the WITH-IT sample; left unset for NON-IT).
+            radio_choices = {
+                "Question_1": "Yes" if is_it else "No",
+                "Question_2": "No",
+                "Question_3": "No",
+                "Question_4": "No",
+                "Question_5A": "No",
+                "Question_5B": "No",
+                "Question_5C": "No",
+                "Question_5D": "No",
+                "Question_6A": "No",
+                "Question_6C": "No",
+            }
+            # SupplementalInfo_YN: "No" for IT (matches WITH-IT sample);
+            # explicitly cleared for non-IT (template ships with it pre-set
+            # to /No, but the NON-IT reference sample has it unselected).
+            radio_choices["SupplementalInfo_YN"] = "No" if is_it else "Off"
+
+            fillpdfs.write_fillable_pdf(str(template), str(output), text_fields)
+            self._set_radio_buttons(output, radio_choices)
             logger.info(
                 f"Created IT Compliance Checklist: {output} "
                 f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
@@ -1484,6 +1489,84 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to fill IT Compliance Checklist: {e}")
             return None
+
+    def _set_radio_buttons(self, pdf_path: Path, choices: Dict[str, str]) -> None:
+        """Set radio-button state via raw xref manipulation in PyMuPDF.
+
+        Works around a fillpdf bug (silently skips radio updates due to a
+        slash vs bare value guard mismatch) and a PyMuPDF widget.field_value
+        bug (writes invalid export values instead of /Off, leaving multiple
+        kids selected). For each radio-button widget we set /AS to the
+        matching export value (or /Off if it doesn't match), and set the
+        field parent's /V to /<choice>.
+
+        choices maps field_name -> bare export value (e.g. "Yes", "No").
+        Field names not in `choices` are not touched. Any radio whose desired
+        value is "Off" is fully cleared (parent /V removed, all kids /Off).
+        """
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            logger.warning("PyMuPDF unavailable; radio buttons not set")
+            return
+
+        try:
+            doc = fitz.open(str(pdf_path))
+            # Per field, capture each widget's xref + its non-/Off export
+            # value (read from /AP/N keys), and the parent xref (/Parent).
+            field_widgets: Dict[str, list] = {}
+            field_parents: Dict[str, int] = {}
+            for page in doc:
+                for w in page.widgets() or []:
+                    name = w.field_name
+                    if name not in choices or w.field_type_string != "RadioButton":
+                        continue
+                    xref = w.xref
+                    parent = doc.xref_get_key(xref, "Parent")
+                    if parent and parent[0] == "xref":
+                        try:
+                            field_parents[name] = int(parent[1].split()[0])
+                        except (ValueError, IndexError):
+                            pass
+                    # /AP -> dict like '<</D<</Off X/Yes Y>>/N<</Off Z/Yes W>>>>'
+                    # PDF doesn't require whitespace between an indirect-ref
+                    # `R` and the next /name, so split() can miss tokens —
+                    # use a regex to pull all /Name occurrences.
+                    ap = doc.xref_get_key(xref, "AP")
+                    export = None
+                    if ap and ap[0] == "dict":
+                        body = ap[1]
+                        n_idx = body.find("/N<<")
+                        if n_idx >= 0:
+                            n_end = body.find(">>", n_idx)
+                            n_body = body[n_idx + 4:n_end]
+                            for m in re.finditer(r"/([A-Za-z][A-Za-z0-9_]*)", n_body):
+                                if m.group(1) != "Off":
+                                    export = m.group(1)
+                                    break
+                    field_widgets.setdefault(name, []).append((xref, export))
+
+            for name, choice in choices.items():
+                widgets = field_widgets.get(name, [])
+                parent_xref = field_parents.get(name)
+                if not widgets:
+                    continue
+                # Set kid /AS to /<choice> when its export matches, else /Off.
+                for xref, export in widgets:
+                    new_as = f"/{choice}" if export == choice else "/Off"
+                    doc.xref_set_key(xref, "AS", new_as)
+                # Set parent /V. For "Off" we clear the value (null).
+                if parent_xref:
+                    if choice == "Off":
+                        doc.xref_set_key(parent_xref, "V", "null")
+                    else:
+                        doc.xref_set_key(parent_xref, "V", f"/{choice}")
+
+            if field_widgets:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+        except Exception as e:
+            logger.error(f"Failed to set radio buttons in {pdf_path}: {e}")
 
     def create_package_summary(self) -> Optional[Path]:
         """Create package summary markdown file."""

@@ -1578,23 +1578,10 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
             office_name = office.get("name", "")
             request_date = datetime.now().strftime("%m/%d/%Y")
 
-            form_data = {
+            text_fields = {
                 "SystemDescription": f"{fisma_id} - {office_name}".strip(" -"),
                 "ProcurementDescription": self.data.get("procurement_name", ""),
                 "RequestDate_af_date": request_date,
-
-                "Question_1": "/Yes" if is_it else "/No",
-                "Question_2": "/No",
-                "Question_3": "/No",
-                "Question_4": "/No",
-                "Question_5A": "/No",
-                "Question_5B": "/No",
-                "Question_5C": "/No",
-                "Question_5D": "/No",
-                "Question_6A": "/No",
-                "Question_6C": "/No",
-                **({"SupplementalInfo_YN": "/No"} if is_it else {}),
-
                 "OCIO_Rep_Name": tm.get("name", ""),
                 "OCIO_Rep_Phone": tm.get("phone", ""),
                 "ISSO_Name": isso.get("name", ""),
@@ -1602,8 +1589,27 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
                 "CISO_Name": ciso_contact.get("name", ""),
                 "CISO_Phone": ciso_contact.get("phone", ""),
             }
+            # Radio buttons — fillpdf's radio path silently skips updates
+            # (slash vs bare export-value guard mismatch). Apply via PyMuPDF
+            # after fillpdf runs to mirror the backend behavior.
+            radio_choices = {
+                "Question_1": "Yes" if is_it else "No",
+                "Question_2": "No",
+                "Question_3": "No",
+                "Question_4": "No",
+                "Question_5A": "No",
+                "Question_5B": "No",
+                "Question_5C": "No",
+                "Question_5D": "No",
+                "Question_6A": "No",
+                "Question_6C": "No",
+            }
+            # SupplementalInfo_YN: "No" for IT (matches WITH-IT sample);
+            # explicitly cleared for non-IT (template ships pre-set to /No).
+            radio_choices["SupplementalInfo_YN"] = "No" if is_it else "Off"
 
-            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            fillpdfs.write_fillable_pdf(str(template), str(output), text_fields)
+            self._set_it_compliance_radio_buttons(output, radio_choices)
             print(
                 f"  ✅ IT Compliance Checklist created: {output.name} "
                 f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
@@ -1611,6 +1617,73 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
             )
         except Exception as e:
             print(f"  ⚠️  Could not auto-fill IT Compliance Checklist: {e}")
+
+    def _set_it_compliance_radio_buttons(self, pdf_path, choices):
+        """Set radio-button state via raw xref manipulation (PyMuPDF).
+
+        Works around a fillpdf bug (silently skips radio updates) and a
+        PyMuPDF widget.field_value bug (writes invalid export values
+        instead of /Off, leaving multiple kids selected). For each radio
+        widget we set /AS to the matching export (or /Off if it doesn't
+        match), and set the field parent's /V to /<choice>. Pass "Off"
+        as the choice to fully clear a radio (parent /V removed, all
+        kids /Off).
+        """
+        try:
+            import fitz
+        except ImportError:
+            print("  ⚠️  PyMuPDF unavailable; IT Compliance radio buttons not set")
+            return
+        try:
+            import re as _re
+            doc = fitz.open(str(pdf_path))
+            field_widgets = {}
+            field_parents = {}
+            for page in doc:
+                for w in page.widgets() or []:
+                    name = w.field_name
+                    if name not in choices or w.field_type_string != "RadioButton":
+                        continue
+                    xref = w.xref
+                    parent = doc.xref_get_key(xref, "Parent")
+                    if parent and parent[0] == "xref":
+                        try:
+                            field_parents[name] = int(parent[1].split()[0])
+                        except (ValueError, IndexError):
+                            pass
+                    ap = doc.xref_get_key(xref, "AP")
+                    export = None
+                    if ap and ap[0] == "dict":
+                        body = ap[1]
+                        n_idx = body.find("/N<<")
+                        if n_idx >= 0:
+                            n_end = body.find(">>", n_idx)
+                            n_body = body[n_idx + 4:n_end]
+                            for m in _re.finditer(r"/([A-Za-z][A-Za-z0-9_]*)", n_body):
+                                if m.group(1) != "Off":
+                                    export = m.group(1)
+                                    break
+                    field_widgets.setdefault(name, []).append((xref, export))
+
+            for name, choice in choices.items():
+                widgets = field_widgets.get(name, [])
+                parent_xref = field_parents.get(name)
+                if not widgets:
+                    continue
+                for xref, export in widgets:
+                    new_as = f"/{choice}" if export == choice else "/Off"
+                    doc.xref_set_key(xref, "AS", new_as)
+                if parent_xref:
+                    if choice == "Off":
+                        doc.xref_set_key(parent_xref, "V", "null")
+                    else:
+                        doc.xref_set_key(parent_xref, "V", f"/{choice}")
+
+            if field_widgets:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+        except Exception as e:
+            print(f"  ⚠️  Failed to set IT Compliance radios: {e}")
 
     def run(self):
         """Execute all form filling tasks"""
