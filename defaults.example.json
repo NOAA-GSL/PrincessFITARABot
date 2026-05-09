@@ -28,6 +28,20 @@
       "title": "Other POC",
       "phone": "XXX-XXX-XXXX",
       "email": "first.last@noaa.gov"
+    },
+    "isso": {
+      "_comment": "Information System Security Officer for your team. Always required as a signer on the IT Compliance in Acquisition Checklist; populated into the ISSO_Name/ISSO_Phone fields, and into CISO_Name/CISO_Phone for procurements under $250,000.",
+      "name": "First Last",
+      "title": "ISSO",
+      "phone": "XXX-XXX-XXXX",
+      "email": "first.last@noaa.gov"
+    },
+    "itso": {
+      "_comment": "Line-office IT Security Officer. Required as a second signer on the IT Compliance in Acquisition Checklist when the procurement total (with NOAALink fee) is at or above $250,000; populated into CISO_Name/CISO_Phone in that case.",
+      "name": "First Last",
+      "title": "ITSO",
+      "phone": "XXX-XXX-XXXX",
+      "email": "first.last@noaa.gov"
     }
   },
 
