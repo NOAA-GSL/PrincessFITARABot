@@ -66,7 +66,7 @@ class Defaults(BaseModel):
     @field_validator("contacts")
     @classmethod
     def _required_contact_keys(cls, v: dict[str, ContactDefaults]) -> dict[str, ContactDefaults]:
-        required = {"task_manager", "requisitioner", "other_poc"}
+        required = {"task_manager", "requisitioner", "other_poc", "isso", "itso"}
         missing = required - set(v.keys())
         if missing:
             raise ValueError(f"contacts is missing required keys: {sorted(missing)}")
