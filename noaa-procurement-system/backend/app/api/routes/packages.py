@@ -160,6 +160,11 @@ async def generate_package_documents(
         if fitara_path:
             documents.append(create_document_record(fitara_path, "FITARA Checklist", settings))
 
+        # Generate IT Compliance in Acquisition Checklist
+        it_compliance_path = filler.fill_it_compliance_checklist()
+        if it_compliance_path:
+            documents.append(create_document_record(it_compliance_path, "IT Compliance Checklist", settings))
+
         # Create package summary
         summary_path = filler.create_package_summary()
         if summary_path:
