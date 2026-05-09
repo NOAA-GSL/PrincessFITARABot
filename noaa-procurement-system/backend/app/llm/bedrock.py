@@ -18,6 +18,7 @@ from botocore.exceptions import ClientError
 
 from app.llm.base import LLMProvider
 from app.llm.bedrock_adapters import resolve_adapter, known_prefixes
+from app.llm.factory import LLMProviderError
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,7 @@ class BedrockProvider(LLMProvider):
     def __init__(self, model_id: str, region: str):
         adapter = resolve_adapter(model_id)
         if adapter is None:
-            raise ValueError(
+            raise LLMProviderError(
                 f"Unsupported Bedrock model_id: {model_id}. "
                 f"Known prefixes: {', '.join(known_prefixes())}"
             )
