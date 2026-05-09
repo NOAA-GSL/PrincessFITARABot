@@ -11,6 +11,15 @@ from app import defaults
 logger = logging.getLogger(__name__)
 
 
+# IT Compliance in Acquisition Checklist — see
+# docs/superpowers/specs/2026-05-09-it-compliance-checklist-design.md
+# The 3% NOAALink fee mirrors the formula in IGCE-template.xlsx (Summary!F16..F20
+# = E16..E20 * 1.03). If NOAA changes the rate, update both this constant and
+# the IGCE template formula together.
+IT_COMPLIANCE_ITSO_THRESHOLD_USD = 250_000
+NOAALINK_FEE_MULTIPLIER = 1.03
+
+
 class NOAAFormFiller:
     """Fills NOAA procurement form templates with intake data."""
 
@@ -1207,6 +1216,31 @@ class NOAAFormFiller:
             return f"{head}. {product_desc}"
         return head
 
+    def _compute_procurement_total_with_noaalink_fee(self) -> float:
+        """Mirror IGCE Summary!F21 — base year * 1.03.
+
+        Today only the IGCE Base Year sheet is populated (option years stay
+        empty), so F21 reduces to base_year * 1.03. Falls back to quote
+        total * 1.03 when no line items are available so the threshold check
+        still has a reasonable input.
+        """
+        line_items = self.data.get("line_items") or []
+        base_year_total = 0.0
+        for item in line_items:
+            ext = item.get("extended_price") or item.get("total") or 0
+            try:
+                base_year_total += float(ext)
+            except (TypeError, ValueError):
+                continue
+        if base_year_total > 0:
+            return base_year_total * NOAALINK_FEE_MULTIPLIER
+
+        quote_total = self.data.get("total_amount")
+        try:
+            return float(quote_total or 0) * NOAALINK_FEE_MULTIPLIER
+        except (TypeError, ValueError):
+            return 0.0
+
     def fill_fitara(self) -> Optional[Path]:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
@@ -1360,6 +1394,180 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to clear signature fields in {pdf_path}: {e}")
 
+    def fill_it_compliance_checklist(self) -> Optional[Path]:
+        """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF form.
+
+        CISO_Name/CISO_Phone are populated based solely on the procurement
+        total (with NOAALink fee): ITSO at or above $250k, ISSO below.
+        ISSO_Name/ISSO_Phone are always populated. Question_1 and
+        SupplementalInfo_YN flip on whether the procurement is IT.
+
+        Per spec, signature, Privacy Official, Architecture, COR, OCIO Rep
+        Signature, and CO_* fields are left blank for human completion.
+        Those fields are FT=/Tx (text), not /Sig widgets, so we just omit
+        them from form_data rather than calling _clear_signature_fields.
+        """
+        logger.info(f"Filling IT Compliance Checklist for {self.req_num}")
+
+        template = self.templates_dir / "IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf"
+        if not template.exists():
+            logger.warning(f"IT Compliance Checklist template not found: {template}")
+            return None
+
+        output = self.output_dir / f"IT_Compliance_Checklist-{self.req_num}.pdf"
+
+        try:
+            from fillpdf import fillpdfs
+
+            office = defaults.office()
+            contacts = defaults.contacts()
+            tm = contacts["task_manager"]
+            isso = contacts["isso"]
+            itso = contacts["itso"]
+
+            is_it = self._is_it_for_508()
+            total_with_fee = self._compute_procurement_total_with_noaalink_fee()
+            if total_with_fee <= 0:
+                logger.warning(
+                    f"IT Compliance Checklist: procurement total is 0 (no line items "
+                    f"and no quote total) for {self.req_num}; defaulting CISO_* to ISSO."
+                )
+
+            ciso_contact = (
+                itso if total_with_fee >= IT_COMPLIANCE_ITSO_THRESHOLD_USD else isso
+            )
+
+            fisma_id = office.get("fisma_id", "") or self.data.get("fisma_id", "")
+            office_name = office.get("name", "")
+            request_date = datetime.now().strftime("%m/%d/%Y")
+
+            # Text fields — fillpdf handles these correctly.
+            text_fields = {
+                "SystemDescription": f"{fisma_id} - {office_name}".strip(" -"),
+                "ProcurementDescription": self.data.get("procurement_name", ""),
+                "RequestDate_af_date": request_date,
+                "OCIO_Rep_Name": tm.get("name", ""),
+                "OCIO_Rep_Phone": tm.get("phone", ""),
+                "ISSO_Name": isso.get("name", ""),
+                "ISSO_Phone": isso.get("phone", ""),
+                "CISO_Name": ciso_contact.get("name", ""),
+                "CISO_Phone": ciso_contact.get("phone", ""),
+            }
+
+            # Radio buttons — fillpdf's radio path has a guard bug (slash vs
+            # bare export-value mismatch in keys.intersection check) that
+            # silently skips updates. Set them via PyMuPDF after fillpdf runs.
+            # Question_1 is IT/non-IT toggle; others default to "No" to match
+            # both reference samples. SupplementalInfo_YN is set only for IT
+            # (matching the WITH-IT sample; left unset for NON-IT).
+            radio_choices = {
+                "Question_1": "Yes" if is_it else "No",
+                "Question_2": "No",
+                "Question_3": "No",
+                "Question_4": "No",
+                "Question_5A": "No",
+                "Question_5B": "No",
+                "Question_5C": "No",
+                "Question_5D": "No",
+                "Question_6A": "No",
+                "Question_6C": "No",
+            }
+            # SupplementalInfo_YN: "No" for IT (matches WITH-IT sample);
+            # explicitly cleared for non-IT (template ships with it pre-set
+            # to /No, but the NON-IT reference sample has it unselected).
+            radio_choices["SupplementalInfo_YN"] = "No" if is_it else "Off"
+
+            fillpdfs.write_fillable_pdf(str(template), str(output), text_fields)
+            self._set_radio_buttons(output, radio_choices)
+            logger.info(
+                f"Created IT Compliance Checklist: {output} "
+                f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
+                f"CISO={ciso_contact.get('name', '')})"
+            )
+            return output
+
+        except Exception as e:
+            logger.error(f"Failed to fill IT Compliance Checklist: {e}")
+            return None
+
+    def _set_radio_buttons(self, pdf_path: Path, choices: Dict[str, str]) -> None:
+        """Set radio-button state via raw xref manipulation in PyMuPDF.
+
+        Works around a fillpdf bug (silently skips radio updates due to a
+        slash vs bare value guard mismatch) and a PyMuPDF widget.field_value
+        bug (writes invalid export values instead of /Off, leaving multiple
+        kids selected). For each radio-button widget we set /AS to the
+        matching export value (or /Off if it doesn't match), and set the
+        field parent's /V to /<choice>.
+
+        choices maps field_name -> bare export value (e.g. "Yes", "No").
+        Field names not in `choices` are not touched. Any radio whose desired
+        value is "Off" is fully cleared (parent /V removed, all kids /Off).
+        """
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            logger.warning("PyMuPDF unavailable; radio buttons not set")
+            return
+
+        try:
+            doc = fitz.open(str(pdf_path))
+            # Per field, capture each widget's xref + its non-/Off export
+            # value (read from /AP/N keys), and the parent xref (/Parent).
+            field_widgets: Dict[str, list] = {}
+            field_parents: Dict[str, int] = {}
+            for page in doc:
+                for w in page.widgets() or []:
+                    name = w.field_name
+                    if name not in choices or w.field_type_string != "RadioButton":
+                        continue
+                    xref = w.xref
+                    parent = doc.xref_get_key(xref, "Parent")
+                    if parent and parent[0] == "xref":
+                        try:
+                            field_parents[name] = int(parent[1].split()[0])
+                        except (ValueError, IndexError):
+                            pass
+                    # /AP -> dict like '<</D<</Off X/Yes Y>>/N<</Off Z/Yes W>>>>'
+                    # PDF doesn't require whitespace between an indirect-ref
+                    # `R` and the next /name, so split() can miss tokens —
+                    # use a regex to pull all /Name occurrences.
+                    ap = doc.xref_get_key(xref, "AP")
+                    export = None
+                    if ap and ap[0] == "dict":
+                        body = ap[1]
+                        n_idx = body.find("/N<<")
+                        if n_idx >= 0:
+                            n_end = body.find(">>", n_idx)
+                            n_body = body[n_idx + 4:n_end]
+                            for m in re.finditer(r"/([A-Za-z][A-Za-z0-9_]*)", n_body):
+                                if m.group(1) != "Off":
+                                    export = m.group(1)
+                                    break
+                    field_widgets.setdefault(name, []).append((xref, export))
+
+            for name, choice in choices.items():
+                widgets = field_widgets.get(name, [])
+                parent_xref = field_parents.get(name)
+                if not widgets:
+                    continue
+                # Set kid /AS to /<choice> when its export matches, else /Off.
+                for xref, export in widgets:
+                    new_as = f"/{choice}" if export == choice else "/Off"
+                    doc.xref_set_key(xref, "AS", new_as)
+                # Set parent /V. For "Off" we clear the value (null).
+                if parent_xref:
+                    if choice == "Off":
+                        doc.xref_set_key(parent_xref, "V", "null")
+                    else:
+                        doc.xref_set_key(parent_xref, "V", f"/{choice}")
+
+            if field_widgets:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+        except Exception as e:
+            logger.error(f"Failed to set radio buttons in {pdf_path}: {e}")
+
     def create_package_summary(self) -> Optional[Path]:
         """Create package summary markdown file."""
         output = self.output_dir / "PACKAGE_SUMMARY.md"
@@ -1380,6 +1588,7 @@ class NOAAFormFiller:
 4. Section508_Checklist-{self.req_num}.pdf
 5. NOAALink_Worksheet-{self.req_num}.pdf
 6. FITARA_Checklist-{self.req_num}.pdf
+7. IT_Compliance_Checklist-{self.req_num}.pdf
 
 ---
 

@@ -1507,6 +1507,184 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
 
         return report_file
 
+    # IT Compliance in Acquisition Checklist (mirrors backend FormFiller).
+    # See docs/superpowers/specs/2026-05-09-it-compliance-checklist-design.md.
+    IT_COMPLIANCE_ITSO_THRESHOLD_USD = 250_000
+    NOAALINK_FEE_MULTIPLIER = 1.03
+
+    def _compute_procurement_total_with_noaalink_fee(self):
+        """Mirror IGCE Summary!F21 — base year * 1.03.
+
+        Falls back to quote total * 1.03 when no line items are available.
+        """
+        line_items = self.data.get("line_items") or []
+        base_year_total = 0.0
+        for item in line_items:
+            ext = item.get("extended_price") or item.get("total") or 0
+            try:
+                base_year_total += float(ext)
+            except (TypeError, ValueError):
+                continue
+        if base_year_total > 0:
+            return base_year_total * self.NOAALINK_FEE_MULTIPLIER
+
+        quote_total = (self.quote_data or {}).get("total")
+        try:
+            return float(quote_total or 0) * self.NOAALINK_FEE_MULTIPLIER
+        except (TypeError, ValueError):
+            return 0.0
+
+    def fill_it_compliance_checklist(self):
+        """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF."""
+        print("\n📋 Filling IT Compliance in Acquisition Checklist...")
+
+        template = self.input_dir / "IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf"
+        output = self.output_dir / f"IT_Compliance_Checklist-{self.req_num}.pdf"
+
+        if not template.exists():
+            print(f"  ⚠️  IT Compliance Checklist template not found: {template}")
+            return
+
+        try:
+            from fillpdf import fillpdfs
+
+            office = _defaults.office()
+            contacts = _defaults.contacts()
+            tm = contacts["task_manager"]
+            isso = contacts["isso"]
+            itso = contacts["itso"]
+
+            # The CLI uses an explicit is_it_purchase boolean on intake,
+            # falling back to requirement_type == 'IT' (matches the backend's
+            # _is_it_for_508 logic).
+            explicit = self.data.get("is_it_purchase")
+            if explicit is not None:
+                is_it = bool(explicit)
+            else:
+                is_it = self.data.get("requirement_type") == "IT"
+
+            total_with_fee = self._compute_procurement_total_with_noaalink_fee()
+            if total_with_fee <= 0:
+                print(
+                    f"  ⚠️  Procurement total is 0 (no line items, no quote total); "
+                    f"defaulting CISO_* to ISSO."
+                )
+
+            ciso_contact = (
+                itso if total_with_fee >= self.IT_COMPLIANCE_ITSO_THRESHOLD_USD else isso
+            )
+
+            fisma_id = office.get("fisma_id", "") or self.data.get("fisma_id", "")
+            office_name = office.get("name", "")
+            request_date = datetime.now().strftime("%m/%d/%Y")
+
+            text_fields = {
+                "SystemDescription": f"{fisma_id} - {office_name}".strip(" -"),
+                "ProcurementDescription": self.data.get("procurement_name", ""),
+                "RequestDate_af_date": request_date,
+                "OCIO_Rep_Name": tm.get("name", ""),
+                "OCIO_Rep_Phone": tm.get("phone", ""),
+                "ISSO_Name": isso.get("name", ""),
+                "ISSO_Phone": isso.get("phone", ""),
+                "CISO_Name": ciso_contact.get("name", ""),
+                "CISO_Phone": ciso_contact.get("phone", ""),
+            }
+            # Radio buttons — fillpdf's radio path silently skips updates
+            # (slash vs bare export-value guard mismatch). Apply via PyMuPDF
+            # after fillpdf runs to mirror the backend behavior.
+            radio_choices = {
+                "Question_1": "Yes" if is_it else "No",
+                "Question_2": "No",
+                "Question_3": "No",
+                "Question_4": "No",
+                "Question_5A": "No",
+                "Question_5B": "No",
+                "Question_5C": "No",
+                "Question_5D": "No",
+                "Question_6A": "No",
+                "Question_6C": "No",
+            }
+            # SupplementalInfo_YN: "No" for IT (matches WITH-IT sample);
+            # explicitly cleared for non-IT (template ships pre-set to /No).
+            radio_choices["SupplementalInfo_YN"] = "No" if is_it else "Off"
+
+            fillpdfs.write_fillable_pdf(str(template), str(output), text_fields)
+            self._set_it_compliance_radio_buttons(output, radio_choices)
+            print(
+                f"  ✅ IT Compliance Checklist created: {output.name} "
+                f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
+                f"CISO={ciso_contact.get('name', '')})"
+            )
+        except Exception as e:
+            print(f"  ⚠️  Could not auto-fill IT Compliance Checklist: {e}")
+
+    def _set_it_compliance_radio_buttons(self, pdf_path, choices):
+        """Set radio-button state via raw xref manipulation (PyMuPDF).
+
+        Works around a fillpdf bug (silently skips radio updates) and a
+        PyMuPDF widget.field_value bug (writes invalid export values
+        instead of /Off, leaving multiple kids selected). For each radio
+        widget we set /AS to the matching export (or /Off if it doesn't
+        match), and set the field parent's /V to /<choice>. Pass "Off"
+        as the choice to fully clear a radio (parent /V removed, all
+        kids /Off).
+        """
+        try:
+            import fitz
+        except ImportError:
+            print("  ⚠️  PyMuPDF unavailable; IT Compliance radio buttons not set")
+            return
+        try:
+            import re as _re
+            doc = fitz.open(str(pdf_path))
+            field_widgets = {}
+            field_parents = {}
+            for page in doc:
+                for w in page.widgets() or []:
+                    name = w.field_name
+                    if name not in choices or w.field_type_string != "RadioButton":
+                        continue
+                    xref = w.xref
+                    parent = doc.xref_get_key(xref, "Parent")
+                    if parent and parent[0] == "xref":
+                        try:
+                            field_parents[name] = int(parent[1].split()[0])
+                        except (ValueError, IndexError):
+                            pass
+                    ap = doc.xref_get_key(xref, "AP")
+                    export = None
+                    if ap and ap[0] == "dict":
+                        body = ap[1]
+                        n_idx = body.find("/N<<")
+                        if n_idx >= 0:
+                            n_end = body.find(">>", n_idx)
+                            n_body = body[n_idx + 4:n_end]
+                            for m in _re.finditer(r"/([A-Za-z][A-Za-z0-9_]*)", n_body):
+                                if m.group(1) != "Off":
+                                    export = m.group(1)
+                                    break
+                    field_widgets.setdefault(name, []).append((xref, export))
+
+            for name, choice in choices.items():
+                widgets = field_widgets.get(name, [])
+                parent_xref = field_parents.get(name)
+                if not widgets:
+                    continue
+                for xref, export in widgets:
+                    new_as = f"/{choice}" if export == choice else "/Off"
+                    doc.xref_set_key(xref, "AS", new_as)
+                if parent_xref:
+                    if choice == "Off":
+                        doc.xref_set_key(parent_xref, "V", "null")
+                    else:
+                        doc.xref_set_key(parent_xref, "V", f"/{choice}")
+
+            if field_widgets:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+        except Exception as e:
+            print(f"  ⚠️  Failed to set IT Compliance radios: {e}")
+
     def run(self):
         """Execute all form filling tasks"""
         print(f"\n{'='*60}")
@@ -1522,6 +1700,7 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
         self.fill_section_508()
         self.fill_noaalink_worksheet()
         self.fill_fitara_checklist()
+        self.fill_it_compliance_checklist()
         self.fill_iaa_attachment_b()
         self.create_package_summary()
 

@@ -248,6 +248,8 @@ export interface Defaults {
     task_manager: ContactDefaults;
     requisitioner: ContactDefaults;
     other_poc: ContactDefaults;
+    isso: ContactDefaults;
+    itso: ContactDefaults;
   };
   iaa_attachment_b: IaaAttachmentBDefaults;
   itia: ItiaDefaults;
