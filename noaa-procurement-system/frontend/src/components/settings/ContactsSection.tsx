@@ -6,11 +6,13 @@ import type { Defaults } from '@/types';
 
 const PHONE_RE = /^\d{3}-\d{3}-\d{4}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const KEYS = ['task_manager', 'requisitioner', 'other_poc'] as const;
+const KEYS = ['task_manager', 'requisitioner', 'other_poc', 'isso', 'itso'] as const;
 const LABELS: Record<typeof KEYS[number], string> = {
   task_manager: 'Task Manager',
   requisitioner: 'Requisitioner',
   other_poc: 'Other POC',
+  isso: 'ISSO (Information System Security Officer)',
+  itso: 'ITSO (IT Security Officer)',
 };
 
 interface Props {
@@ -22,9 +24,12 @@ export function ContactsSection({ register, errors }: Props) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>NOAALink Contacts</CardTitle>
+        <CardTitle>Team Contacts</CardTitle>
         <p className="mt-1 text-sm text-gray-500">
-          Pre-fills NOAALink Worksheet fields Text4–Text12 on every package.
+          Task Manager / Requisitioner / Other POC pre-fill the NOAALink Worksheet
+          (Text4–Text12). ISSO and ITSO sign the IT Compliance in Acquisition
+          Checklist; ISSO appears on every checklist, ITSO replaces ISSO in the
+          CISO row when the procurement total reaches $250,000.
         </p>
       </CardHeader>
       <CardBody className="space-y-6">
