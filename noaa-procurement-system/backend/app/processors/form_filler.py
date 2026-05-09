@@ -11,6 +11,15 @@ from app import defaults
 logger = logging.getLogger(__name__)
 
 
+# IT Compliance in Acquisition Checklist — see
+# docs/superpowers/specs/2026-05-09-it-compliance-checklist-design.md
+# The 3% NOAALink fee mirrors the formula in IGCE-template.xlsx (Summary!F16..F20
+# = E16..E20 * 1.03). If NOAA changes the rate, update both this constant and
+# the IGCE template formula together.
+IT_COMPLIANCE_ITSO_THRESHOLD_USD = 250_000
+NOAALINK_FEE_MULTIPLIER = 1.03
+
+
 class NOAAFormFiller:
     """Fills NOAA procurement form templates with intake data."""
 
@@ -1207,6 +1216,31 @@ class NOAAFormFiller:
             return f"{head}. {product_desc}"
         return head
 
+    def _compute_procurement_total_with_noaalink_fee(self) -> float:
+        """Mirror IGCE Summary!F21 — base year * 1.03.
+
+        Today only the IGCE Base Year sheet is populated (option years stay
+        empty), so F21 reduces to base_year * 1.03. Falls back to quote
+        total * 1.03 when no line items are available so the threshold check
+        still has a reasonable input.
+        """
+        line_items = self.data.get("line_items") or []
+        base_year_total = 0.0
+        for item in line_items:
+            ext = item.get("extended_price") or item.get("total") or 0
+            try:
+                base_year_total += float(ext)
+            except (TypeError, ValueError):
+                continue
+        if base_year_total > 0:
+            return base_year_total * NOAALINK_FEE_MULTIPLIER
+
+        quote_total = self.data.get("total_amount")
+        try:
+            return float(quote_total or 0) * NOAALINK_FEE_MULTIPLIER
+        except (TypeError, ValueError):
+            return 0.0
+
     def fill_fitara(self) -> Optional[Path]:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
@@ -1360,6 +1394,97 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to clear signature fields in {pdf_path}: {e}")
 
+    def fill_it_compliance_checklist(self) -> Optional[Path]:
+        """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF form.
+
+        CISO_Name/CISO_Phone are populated based solely on the procurement
+        total (with NOAALink fee): ITSO at or above $250k, ISSO below.
+        ISSO_Name/ISSO_Phone are always populated. Question_1 and
+        SupplementalInfo_YN flip on whether the procurement is IT.
+
+        Per spec, signature, Privacy Official, Architecture, COR, OCIO Rep
+        Signature, and CO_* fields are left blank for human completion.
+        Those fields are FT=/Tx (text), not /Sig widgets, so we just omit
+        them from form_data rather than calling _clear_signature_fields.
+        """
+        logger.info(f"Filling IT Compliance Checklist for {self.req_num}")
+
+        template = self.templates_dir / "IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf"
+        if not template.exists():
+            logger.warning(f"IT Compliance Checklist template not found: {template}")
+            return None
+
+        output = self.output_dir / f"IT_Compliance_Checklist-{self.req_num}.pdf"
+
+        try:
+            from fillpdf import fillpdfs
+
+            office = defaults.office()
+            contacts = defaults.contacts()
+            tm = contacts["task_manager"]
+            isso = contacts["isso"]
+            itso = contacts["itso"]
+
+            is_it = self._is_it_for_508()
+            total_with_fee = self._compute_procurement_total_with_noaalink_fee()
+            if total_with_fee <= 0:
+                logger.warning(
+                    f"IT Compliance Checklist: procurement total is 0 (no line items "
+                    f"and no quote total) for {self.req_num}; defaulting CISO_* to ISSO."
+                )
+
+            ciso_contact = (
+                itso if total_with_fee >= IT_COMPLIANCE_ITSO_THRESHOLD_USD else isso
+            )
+
+            fisma_id = office.get("fisma_id", "") or self.data.get("fisma_id", "")
+            office_name = office.get("name", "")
+            request_date = datetime.now().strftime("%m/%d/%Y")
+
+            form_data = {
+                # Identification
+                "SystemDescription": f"{fisma_id} - {office_name}".strip(" -"),
+                "ProcurementDescription": self.data.get("procurement_name", ""),
+                "RequestDate_af_date": request_date,
+
+                # Yes/No questions — Question_1 is the IT/non-IT toggle;
+                # all others default to /No to match both reference samples.
+                "Question_1": "/Yes" if is_it else "/No",
+                "Question_2": "/No",
+                "Question_3": "/No",
+                "Question_4": "/No",
+                # Question_5A's radio button kid order is [/No, /Off] (a quirk of
+                # the source PDF); fillpdf handles by export value, so "/No" works.
+                "Question_5A": "/No",
+                "Question_5B": "/No",
+                "Question_5C": "/No",
+                "Question_5D": "/No",
+                "Question_6A": "/No",
+                "Question_6C": "/No",
+                # SupplementalInfo_YN matches the WITH-IT sample for IT, unset for non-IT
+                **({"SupplementalInfo_YN": "/No"} if is_it else {}),
+
+                # Contacts (text)
+                "OCIO_Rep_Name": tm.get("name", ""),
+                "OCIO_Rep_Phone": tm.get("phone", ""),
+                "ISSO_Name": isso.get("name", ""),
+                "ISSO_Phone": isso.get("phone", ""),
+                "CISO_Name": ciso_contact.get("name", ""),
+                "CISO_Phone": ciso_contact.get("phone", ""),
+            }
+
+            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            logger.info(
+                f"Created IT Compliance Checklist: {output} "
+                f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
+                f"CISO={ciso_contact.get('name', '')})"
+            )
+            return output
+
+        except Exception as e:
+            logger.error(f"Failed to fill IT Compliance Checklist: {e}")
+            return None
+
     def create_package_summary(self) -> Optional[Path]:
         """Create package summary markdown file."""
         output = self.output_dir / "PACKAGE_SUMMARY.md"
@@ -1380,6 +1505,7 @@ class NOAAFormFiller:
 4. Section508_Checklist-{self.req_num}.pdf
 5. NOAALink_Worksheet-{self.req_num}.pdf
 6. FITARA_Checklist-{self.req_num}.pdf
+7. IT_Compliance_Checklist-{self.req_num}.pdf
 
 ---
 
