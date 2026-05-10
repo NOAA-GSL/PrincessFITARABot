@@ -24,6 +24,7 @@ PrincessFITARABot streamlines the creation of federal procurement documentation 
 | **Section 508 Checklist** | PDF | System name, ICT item, accessibility standards pre-checked by category |
 | **NOAALink Worksheet** | PDF | Contacts, requirement type, FISMA ID, ITIA, cost fields |
 | **FITARA Checklist** | PDF | IT classification, mission purpose, IT description, life-cycle costs, IRD/ITIA |
+| **IT Compliance in Acquisition Checklist** (v5.0) | PDF | IT/non-IT toggle, system description, OCIO Rep, ISSO contact (always), CISO contact (ISSO or ITSO based on $250K threshold) |
 | **IAA Attachment B** | Word + PDF | Contract details, period of performance |
 | **Package Summary** | Markdown | Document inventory and review checklist |
 
@@ -63,6 +64,7 @@ PrincessFITARABot/
     ├── NOAA-Section 508-standards-checklist - prefilled template.pdf
     ├── NOAALink_Worksheet_Form_GSL Template.pdf
     ├── OAR_FITARA_Checklist_GSL Template.pdf
+    ├── IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf
     └── FY26_Contracts_IAA-Attachment B_Template.docx
 ```
 
@@ -119,7 +121,8 @@ All generated documents require human review before submission. Check:
 - Narrative accuracy in the Statement of Need
 - Section 508 technical standard checkboxes
 - FITARA IT classification and cost allocation
-- Signature blocks (Brand/Sole Source, FITARA require signatures)
+- IT Compliance Checklist IT/non-IT toggle and CISO assignment (ISSO vs. ITSO)
+- Signature blocks (Brand/Sole Source, FITARA, IT Compliance Checklist require signatures)
 
 ---
 
@@ -269,6 +272,26 @@ wizard and the web app read the same values.
 ### FITARA IT Classification
 
 Support and service contracts are classified as IT for FITARA purposes, even if categorized as non-IT for Section 508 compliance. This ensures proper FITARA review and cost allocation for all contracts that involve IT components.
+
+### IT Compliance Checklist: ISSO vs. ITSO
+
+The IT Compliance in Acquisition Checklist always populates the **ISSO** contact
+block, and routes the **CISO** contact block to either the ISSO or the
+line-office ITSO based solely on the procurement total (base year × the 1.03
+NOAALink fee), regardless of IT/non-IT classification:
+
+| Procurement total (with NOAALink fee) | CISO contact block |
+|---|---|
+| ≥ $250,000 | ITSO (line-office) |
+| < $250,000 | ISSO |
+
+Both contacts are required entries in `defaults.json` under the `contacts`
+block (`isso` and `itso`, each with `name`, `title`, `phone`, `email`). They
+are editable from the Settings page in the web app. The `Question_1` IT
+toggle and `SupplementalInfo_YN` field flip on whether the procurement is
+flagged as IT in the intake. Signature, Privacy Official, Architecture, COR,
+OCIO Rep Signature, and Contracting Officer fields are intentionally left
+blank for human completion.
 
 ---
 
