@@ -202,7 +202,7 @@ Settings page.
   `k8s/secrets.yaml` are all excluded by `.gitignore` — they are never
   committed.
 - `scripts/check-env.sh` refuses to pass if your `.env` still contains
-  placeholder values from `.env.example` (e.g. `your-aws-access-key-id-here`),
+  placeholder values from `.env.example` (e.g. `your-gcp-project-id`),
   or if it has been accidentally added to git.
 - A **gitleaks** pre-commit hook scans every commit for credential patterns
   (AWS, Anthropic, GCP, GitHub, generic high-entropy tokens) and refuses to
