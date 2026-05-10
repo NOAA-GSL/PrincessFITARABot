@@ -301,9 +301,10 @@ blank for human completion.
  Quote PDF ──► Intake Wizard ──► AI Content Gen ──► Intake JSON ──► Form Filler ──► Package
  (extract)     (collect)         (narratives)       (store)         (fill forms)    (output)
 
- input/        interactive       Gemini/Bedrock     sessions/       fill-noaa-      output/
- quotes/       prompts with      generates FAR-     noaa-proc/      forms.py        procurement/
-               smart defaults    compliant text     intake-*.json                   noaa-{PR}/
+ input/        interactive       Gemini/Bedrock/    sessions/       fill-noaa-      output/
+ quotes/       prompts with      ollama generates   noaa-proc/      forms.py        procurement/
+               smart defaults    FAR-compliant      intake-*.json                   noaa-{PR}/ 
+                                 text             
 ```
 
 ---
