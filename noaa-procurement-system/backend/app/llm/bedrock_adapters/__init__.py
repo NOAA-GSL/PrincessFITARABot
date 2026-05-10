@@ -19,10 +19,29 @@ _ADAPTERS: list[tuple[str, ModuleType]] = [
 ]
 
 
+# AWS cross-region inference profile prefixes. When set, the model_id is
+# prefixed with one of these tokens (e.g. "us.anthropic.claude-...")
+# and the bare family prefix follows. Strip these before matching against
+# the family registry so both bare model IDs and inference-profile IDs
+# resolve to the same adapter.
+_REGIONAL_PREFIXES = ("us.", "eu.", "apac.")
+
+
 def resolve_adapter(model_id: str) -> ModuleType | None:
-    """Return the adapter module that handles `model_id`, or None if unknown."""
+    """Return the adapter module that handles `model_id`, or None if unknown.
+
+    Accepts both bare model IDs (e.g. ``anthropic.claude-sonnet-4-...``)
+    and cross-region inference profile IDs (e.g.
+    ``us.anthropic.claude-sonnet-4-...``). Newer Anthropic models on
+    Bedrock require the inference-profile form for on-demand throughput.
+    """
+    base_id = model_id
+    for region_prefix in _REGIONAL_PREFIXES:
+        if model_id.startswith(region_prefix):
+            base_id = model_id[len(region_prefix):]
+            break
     for prefix, adapter in _ADAPTERS:
-        if model_id.startswith(prefix):
+        if base_id.startswith(prefix):
             return adapter
     return None
 

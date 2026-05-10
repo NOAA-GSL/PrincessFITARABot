@@ -73,3 +73,31 @@ def test_resolve_adapter_picks_llama_for_meta_llama_prefix():
 
 def test_resolve_adapter_returns_none_for_unknown_prefix():
     assert resolve_adapter("amazon.titan-text-express-v1") is None
+
+
+# ----- Cross-region inference-profile resolution -----
+
+def test_resolve_adapter_handles_us_anthropic_inference_profile():
+    # Required for Sonnet 4+ on-demand throughput on AWS Bedrock.
+    assert resolve_adapter("us.anthropic.claude-sonnet-4-20250514-v1:0") is claude
+
+
+def test_resolve_adapter_handles_eu_anthropic_inference_profile():
+    assert resolve_adapter("eu.anthropic.claude-3-5-sonnet-20240620-v1:0") is claude
+
+
+def test_resolve_adapter_handles_apac_anthropic_inference_profile():
+    assert resolve_adapter("apac.anthropic.claude-3-5-sonnet-20240620-v1:0") is claude
+
+
+def test_resolve_adapter_handles_us_nova_inference_profile():
+    assert resolve_adapter("us.amazon.nova-pro-v1:0") is nova
+
+
+def test_resolve_adapter_handles_us_llama_inference_profile():
+    assert resolve_adapter("us.meta.llama3-2-90b-instruct-v1:0") is llama
+
+
+def test_resolve_adapter_returns_none_for_regional_prefix_with_unknown_family():
+    # us. prefix is recognized as regional, but "titan-text" still isn't a registered family.
+    assert resolve_adapter("us.amazon.titan-text-express-v1") is None
