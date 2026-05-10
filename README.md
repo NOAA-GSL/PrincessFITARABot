@@ -51,7 +51,7 @@ PrincessFITARABot/
 │   │   │   ├── api/routes/       # Intake, packages, quotes endpoints
 │   │   │   ├── processors/       # Form filler (API version)
 │   │   │   ├── models/           # Pydantic data models
-│   │   │   └── llm/              # LLM providers (Anthropic, Gemini, Ollama)
+│   │   │   └── llm/              # LLM providers (Bedrock, Gemini, Ollama)
 │   │   └── templates/            # Form templates (backend copy)
 │   ├── frontend/                 # React + TypeScript + Tailwind
 │   └── k8s/                      # Kubernetes deployment manifests
@@ -80,7 +80,7 @@ PrincessFITARABot/
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install openpyxl python-docx pypdf fillpdf pdfrw reportlab google-genai anthropic
+pip install openpyxl python-docx pypdf fillpdf pdfrw reportlab google-genai boto3
 ```
 
 ### 1. Place Quote Files
@@ -126,7 +126,7 @@ All generated documents require human review before submission. Check:
 ## Self-Hosted Deployment
 
 PrincessFITARABot uses a **bring-your-own-key (BYOK)** model: you supply your
-own LLM provider credentials (Gemini or Anthropic), and they live only in your
+own LLM provider credentials (Gemini or Bedrock), and they live only in your
 local `.env` file. The repository never ships real keys.
 
 ### Prerequisites
@@ -134,7 +134,7 @@ local `.env` file. The repository never ships real keys.
 - Docker and Docker Compose
 - An LLM provider account:
   - **Gemini:** a GCP project with Vertex AI enabled and a service account JSON key, **or**
-  - **Anthropic:** an API key from <https://console.anthropic.com/>, **or**
+  - **Bedrock:** AWS credentials (env vars, profile, or IAM role) plus `BEDROCK_MODEL_ID` set to a model you've enabled in the Bedrock console, **or**
   - **Ollama:** nothing — runs locally, no key required
 
 ### 5-Step Quickstart
@@ -202,7 +202,7 @@ Settings page.
   `k8s/secrets.yaml` are all excluded by `.gitignore` — they are never
   committed.
 - `scripts/check-env.sh` refuses to pass if your `.env` still contains
-  placeholder values from `.env.example` (e.g. `your-anthropic-api-key-here`),
+  placeholder values from `.env.example` (e.g. `your-aws-access-key-id-here`),
   or if it has been accidentally added to git.
 - A **gitleaks** pre-commit hook scans every commit for credential patterns
   (AWS, Anthropic, GCP, GitHub, generic high-entropy tokens) and refuses to
@@ -245,12 +245,13 @@ Copy `.env.example` (at the repo root) to `.env` and configure:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `LLM_PROVIDER` | AI provider: `gemini`, `anthropic`, or `ollama` | `gemini` |
+| `LLM_PROVIDER` | AI provider: `gemini`, `bedrock`, or `ollama` | `gemini` |
 | `VERTEX_PROJECT_ID` | Google Cloud project ID | - |
 | `VERTEX_LOCATION` | Google Cloud region | `us-central1` |
 | `GEMINI_MODEL` | Gemini model name | `gemini-2.5-flash` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to GCP service account key | - |
-| `ANTHROPIC_API_KEY` | Anthropic API key (if using Anthropic) | - |
+| `BEDROCK_MODEL_ID` | Bedrock model ID (if using Bedrock) | - |
+| `AWS_REGION` | Bedrock region (if using Bedrock) | `us-east-1` |
 
 ### ITIA Number Logic
 
@@ -277,7 +278,7 @@ Support and service contracts are classified as IT for FITARA purposes, even if 
  Quote PDF ──► Intake Wizard ──► AI Content Gen ──► Intake JSON ──► Form Filler ──► Package
  (extract)     (collect)         (narratives)       (store)         (fill forms)    (output)
 
- input/        interactive       Gemini/Anthropic   sessions/       fill-noaa-      output/
+ input/        interactive       Gemini/Bedrock     sessions/       fill-noaa-      output/
  quotes/       prompts with      generates FAR-     noaa-proc/      forms.py        procurement/
                smart defaults    compliant text     intake-*.json                   noaa-{PR}/
 ```
