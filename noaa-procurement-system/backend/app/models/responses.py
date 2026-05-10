@@ -24,4 +24,4 @@ class HealthResponse(BaseModel):
     version: str
     environment: str
     checks: Dict[str, bool] = Field(default_factory=dict)
-    llm_provider: str = Field(default="gemini", description="anthropic | gemini | ollama")
+    llm_provider: str = Field(default="gemini", description="gemini | bedrock | ollama")

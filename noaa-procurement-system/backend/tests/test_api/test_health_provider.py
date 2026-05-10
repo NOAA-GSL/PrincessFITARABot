@@ -7,7 +7,7 @@ def test_health_includes_llm_provider(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert "llm_provider" in body
-    assert body["llm_provider"] in {"anthropic", "gemini", "ollama"}
+    assert body["llm_provider"] in {"gemini", "bedrock", "ollama"}
 
 
 def test_health_ready_includes_llm_provider(client: TestClient) -> None:
@@ -15,4 +15,4 @@ def test_health_ready_includes_llm_provider(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert "llm_provider" in body
-    assert body["llm_provider"] in {"anthropic", "gemini", "ollama"}
+    assert body["llm_provider"] in {"gemini", "bedrock", "ollama"}

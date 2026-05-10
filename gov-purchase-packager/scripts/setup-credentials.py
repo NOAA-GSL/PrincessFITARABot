@@ -251,18 +251,6 @@ def section_credentials_file(existing: dict) -> str:
             return resolved
 
 
-def section_extra_providers(existing: dict) -> dict:
-    """Optionally configure Anthropic as a fallback."""
-    print_section("Optional: Anthropic API Key")
-    print_info("The system defaults to Gemini. You can add an Anthropic key as a fallback.")
-    if not get_yes_no("Configure Anthropic Claude as a fallback provider?", default="n"):
-        return {}
-    key = get_input("Anthropic API key (starts with sk-ant-...)", required=True)
-    if not key.startswith("sk-"):
-        print_warning("Key doesn't look like an Anthropic key, but saving anyway.")
-    return {"ANTHROPIC_API_KEY": key}
-
-
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -281,7 +269,6 @@ def main():
     location    = section_location(existing)
     model       = section_model(existing)
     creds_path  = section_credentials_file(existing)
-    extra       = section_extra_providers(existing)
 
     # Assemble final config
     config = {
@@ -291,7 +278,6 @@ def main():
         "GEMINI_MODEL":                   model,
         "GOOGLE_APPLICATION_CREDENTIALS": creds_path,
     }
-    config.update(extra)
 
     # Optional live connection test
     print_section("Connection Test")
@@ -308,7 +294,7 @@ def main():
     # Confirm before writing
     print_section("Summary")
     for key, val in config.items():
-        # Mask the Anthropic key if present
+        # Mask any *_KEY values defensively (none today, but cheap insurance).
         display_val = val if "KEY" not in key else val[:12] + "…"
         print(f"  {Colors.CYAN}{key}{Colors.END} = {display_val}")
 

@@ -8,7 +8,7 @@ class LLMProvider(ABC):
     """Abstract base class for LLM providers.
 
     This abstraction allows easy switching between different LLM providers
-    (Anthropic, Gemini, Ollama) without changing application code.
+    (Bedrock, Gemini, Ollama) without changing application code.
     """
 
     @property

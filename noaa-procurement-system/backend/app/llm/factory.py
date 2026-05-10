@@ -31,7 +31,7 @@ def get_llm_provider(provider: Optional[str] = None) -> LLMProvider:
         llm = get_llm_provider()
 
         # Override provider
-        llm = get_llm_provider("anthropic")
+        llm = get_llm_provider("bedrock")
         llm = get_llm_provider("gemini")
         llm = get_llm_provider("ollama")
     """
@@ -41,15 +41,15 @@ def get_llm_provider(provider: Optional[str] = None) -> LLMProvider:
     logger.info(f"Initializing LLM provider: {provider_name}")
 
     try:
-        if provider_name == "anthropic":
-            from app.llm.anthropic import AnthropicProvider
+        if provider_name == "bedrock":
+            from app.llm.bedrock import BedrockProvider
 
-            if not settings.ANTHROPIC_API_KEY:
-                raise LLMProviderError("ANTHROPIC_API_KEY not configured")
+            if not settings.BEDROCK_MODEL_ID:
+                raise LLMProviderError("BEDROCK_MODEL_ID not configured")
 
-            return AnthropicProvider(
-                api_key=settings.ANTHROPIC_API_KEY,
-                model=settings.ANTHROPIC_MODEL,
+            return BedrockProvider(
+                model_id=settings.BEDROCK_MODEL_ID,
+                region=settings.AWS_REGION,
             )
 
         elif provider_name == "gemini":

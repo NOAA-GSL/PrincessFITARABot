@@ -51,9 +51,6 @@ PLACEHOLDERS=(
   "your-gcp-project-id"
   "your-service-account.json"
 )
-if [[ "${LLM_PROVIDER:-}" == "anthropic" ]]; then
-  PLACEHOLDERS+=("your-anthropic-api-key-here")
-fi
 for placeholder in "${PLACEHOLDERS[@]}"; do
   if contains_placeholder "$placeholder"; then
     fail "$ENV_FILE still contains placeholder '$placeholder'. Replace it with a real value."
@@ -63,7 +60,7 @@ done
 # 3. Provider-specific required vars
 PROVIDER="${LLM_PROVIDER:-}"
 if [[ -z "$PROVIDER" ]]; then
-  fail "LLM_PROVIDER is not set. Choose one of: gemini, anthropic, ollama."
+  fail "LLM_PROVIDER is not set. Choose one of: gemini, bedrock, ollama."
 fi
 
 case "$PROVIDER" in
@@ -74,17 +71,16 @@ case "$PROVIDER" in
       fail "GOOGLE_APPLICATION_CREDENTIALS file not found: $GOOGLE_APPLICATION_CREDENTIALS"
     fi
     ;;
-  anthropic)
-    : "${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is required for LLM_PROVIDER=anthropic}"
-    if [[ "${#ANTHROPIC_API_KEY}" -lt 20 ]]; then
-      fail "ANTHROPIC_API_KEY looks too short to be valid."
-    fi
+  bedrock)
+    : "${BEDROCK_MODEL_ID:?BEDROCK_MODEL_ID is required for LLM_PROVIDER=bedrock}"
+    : "${AWS_REGION:?AWS_REGION is required for LLM_PROVIDER=bedrock}"
+    # AWS credentials reach boto3 via env/profile/IRSA — no shell-level check.
     ;;
   ollama)
     yellow "NOTE: Using local Ollama. Start it with: docker compose --profile local-llm up"
     ;;
   *)
-    fail "Unknown LLM_PROVIDER='$PROVIDER'. Choose one of: gemini, anthropic, ollama."
+    fail "Unknown LLM_PROVIDER='$PROVIDER'. Choose one of: gemini, bedrock, ollama."
     ;;
 esac
 

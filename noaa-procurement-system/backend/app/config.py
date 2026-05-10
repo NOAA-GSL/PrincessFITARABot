@@ -24,9 +24,10 @@ class Settings(BaseSettings):
     CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:5173"]
 
     # LLM Provider Configuration
-    LLM_PROVIDER: str = "gemini"  # anthropic | gemini | ollama
-    ANTHROPIC_API_KEY: Optional[str] = None
-    ANTHROPIC_MODEL: str = "claude-sonnet-4-20250514"
+    LLM_PROVIDER: str = "gemini"  # gemini | bedrock | ollama
+    # AWS Bedrock Configuration (used when LLM_PROVIDER=bedrock)
+    BEDROCK_MODEL_ID: Optional[str] = None
+    AWS_REGION: str = "us-east-1"
     # Google Vertex AI Configuration
     VERTEX_PROJECT_ID: Optional[str] = None
     VERTEX_LOCATION: str = "us-central1"
