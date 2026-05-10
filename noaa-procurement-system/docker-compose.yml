@@ -15,7 +15,7 @@ services:
       - "8000:8000"
     # The .env file lives at the repo root, not next to docker-compose.yml,
     # so docker compose's auto-discovery doesn't find it. Point at it
-    # explicitly so credentials (VERTEX_PROJECT_ID, ANTHROPIC_API_KEY, etc.)
+    # explicitly so credentials (VERTEX_PROJECT_ID, AWS_REGION, BEDROCK_MODEL_ID, etc.)
     # reach the container without needing `--env-file ../.env` on every up.
     # `environment:` below still wins on key conflicts.
     env_file:

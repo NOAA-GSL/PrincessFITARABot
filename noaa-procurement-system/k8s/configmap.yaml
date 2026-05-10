@@ -6,8 +6,11 @@ metadata:
 data:
   APP_ENV: "production"
   LOG_LEVEL: "INFO"
-  LLM_PROVIDER: "anthropic"
-  ANTHROPIC_MODEL: "claude-sonnet-4-20250514"
+  LLM_PROVIDER: "gemini"
+  # Uncomment to switch to Bedrock — pair with the matching key in secrets.yaml
+  # LLM_PROVIDER: "bedrock"
+  # AWS_REGION: "us-east-1"
+  # BEDROCK_MODEL_ID: "anthropic.claude-sonnet-4-20250514-v1:0"
   TEMPLATES_DIR: "/app/templates"
   UPLOAD_DIR: "/app/uploads"
   OUTPUT_DIR: "/app/output"
