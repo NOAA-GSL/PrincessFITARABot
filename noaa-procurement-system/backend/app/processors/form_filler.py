@@ -854,6 +854,10 @@ class NOAAFormFiller:
                 "<This needs to be the product or service name>": self.data.get("product_name", self.data.get("procurement_name", "")),
                 # Per-team portability placeholders
                 "<Line Office>": office.get("line_office", ""),
+                "<Office Name>": office.get("name", ""),
+                "<Abbreviation>": office.get("abbreviation", ""),
+                "<Estimated Value from quote>": f"${self.data.get('estimated_value', '')}",
+                "<Expected Delivery date from quote>": self.data.get("delivery_schedule", ""),
                 "<Task Manager Name>": tm.get("name", ""),
                 "<Task Manager Title>": tm.get("title", ""),
             }

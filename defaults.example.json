@@ -2,10 +2,10 @@
   "_comment": "PrincessFITARABot per-team defaults. Copy to defaults.json (gitignored) and fill in your team's values. defaults.json is read by the CLI wizard, the form fillers, and the web backend.",
 
   "office": {
-    "_comment": "Identifies your lab on every generated package. `abbreviation` is the short acronym used in OAR FITARA Checklist and other forms (e.g. \"GSL\" for Global Systems Laboratory).",
+    "_comment": "Identifies your lab on every generated package. `line_office` is the parent line office only (e.g. \"OAR\", \"NWS\") — forms that need the full path render as \"<line_office>/<abbreviation>\". `abbreviation` is the short acronym used in OAR FITARA Checklist, Brand/Sole Source, and other forms (e.g. \"GSL\" for Global Systems Laboratory).",
     "name": "NOAA <YOUR-LAB-NAME>",
     "abbreviation": "<XXX>",
-    "line_office": "OAR/ <YOUR-LAB-CODE>",
+    "line_office": "OAR",
     "fisma_id": "NOAA<XXXX>"
   },
 
