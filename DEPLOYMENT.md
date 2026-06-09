@@ -148,6 +148,11 @@ briefly:
 5. `./scripts/check-env.sh` then `docker compose --env-file ../.env up` from
    `noaa-procurement-system/`
 
+To run against a **local LLM** instead of a cloud provider, set
+`LLM_PROVIDER=ollama` plus `OLLAMA_BASE_URL` / `OLLAMA_MODEL` in `.env` (no API
+key needed), and start the bundled server with
+`docker compose --profile local-llm up`.
+
 If using Kubernetes instead of Docker Compose, they additionally run
 `cp k8s/secrets.example.yaml k8s/secrets.yaml` and fill in the same keys.
 
