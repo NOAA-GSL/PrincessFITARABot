@@ -28,6 +28,11 @@ PrincessFITARABot streamlines the creation of federal procurement documentation 
 | **IAA Attachment B** | Word + PDF | Contract details, period of performance |
 | **Package Summary** | Markdown | Document inventory and review checklist |
 
+> The three **Word + PDF** documents (Statement of Need, Brand/Sole Source,
+> IAA Attachment B) keep their editable Word original — download it
+> per-document from the package page when you need to make manual edits. The
+> "Download All" ZIP contains the final PDFs/Excel only.
+
 ---
 
 ## Architecture
@@ -255,6 +260,13 @@ Copy `.env.example` (at the repo root) to `.env` and configure:
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to GCP service account key | - |
 | `BEDROCK_MODEL_ID` | Bedrock model ID (if using Bedrock) | - |
 | `AWS_REGION` | Bedrock region (if using Bedrock) | `us-east-1` |
+| `OLLAMA_BASE_URL` | Ollama server URL (if using Ollama) | `http://ollama:11434` |
+| `OLLAMA_MODEL` | Ollama model name (if using Ollama) | `llama3.2` |
+
+**Using a local LLM (Ollama):** set `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`
+(the bundled container `http://ollama:11434`, or a remote box on your network),
+and `OLLAMA_MODEL`. No API keys are required. Start the bundled server with
+`docker compose --profile local-llm up`.
 
 ### ITIA Number Logic
 
