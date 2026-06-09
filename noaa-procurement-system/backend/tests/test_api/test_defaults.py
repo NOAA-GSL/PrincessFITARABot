@@ -148,6 +148,8 @@ def _valid_payload() -> dict:
             "task_manager": {"name": "TM", "phone": "303-555-1212", "email": "tm@noaa.gov"},
             "requisitioner": {"name": "RQ", "phone": "303-555-1213", "email": "rq@noaa.gov"},
             "other_poc": {"name": "OP", "phone": "303-555-1214", "email": "op@noaa.gov"},
+            "isso": {"name": "IS", "phone": "303-555-1215", "email": "isso@noaa.gov"},
+            "itso": {"name": "IT", "phone": "303-555-1216", "email": "itso@noaa.gov"},
         },
         "iaa_attachment_b": {
             "poc_name": "Jane Doe",
@@ -178,7 +180,7 @@ def test_get_defaults_returns_modeled_subset_without_comments(
     assert "_comment" not in body["contacts"]
     assert "_comment" not in body["iaa_attachment_b"]
     assert "_comment" not in body["itia"]
-    assert set(body["contacts"].keys()) == {"task_manager", "requisitioner", "other_poc"}
+    assert set(body["contacts"].keys()) == {"task_manager", "requisitioner", "other_poc", "isso", "itso"}
     assert body["itia"]["default_number"] == "ITIA-0-26-0001"
     assert body["itia"]["threshold_usd"] == 150000
 
