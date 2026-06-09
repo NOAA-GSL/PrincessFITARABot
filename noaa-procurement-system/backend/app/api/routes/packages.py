@@ -129,21 +129,18 @@ async def generate_package_documents(
         if igce_path:
             documents.append(create_document_record(igce_path, "IGCE", settings))
 
-        # Generate Statement of Need
+        # Generate Statement of Need (Word source kept for editing + PDF)
         son_path = filler.fill_statement_of_need()
-        if son_path:
-            documents.append(create_document_record(son_path, "Statement of Need", settings))
+        add_document_with_word_source(documents, son_path, "Statement of Need", settings)
 
-        # Generate IAA Attachment B
+        # Generate IAA Attachment B (Word source kept for editing + PDF)
         iaa_path = filler.fill_iaa_attachment_b()
-        if iaa_path:
-            documents.append(create_document_record(iaa_path, "IAA Attachment B", settings))
+        add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
 
-        # Generate Brand/Sole Source (if applicable)
+        # Generate Brand/Sole Source (if applicable; Word source kept for editing + PDF)
         if include_sole_source and intake_data.get("is_sole_source"):
             bss_path = filler.fill_brand_sole_source()
-            if bss_path:
-                documents.append(create_document_record(bss_path, "Brand/Sole Source", settings))
+            add_document_with_word_source(documents, bss_path, "Brand/Sole Source", settings)
 
         # Generate Section 508 Checklist
         s508_path = filler.fill_section_508()
@@ -170,10 +167,11 @@ async def generate_package_documents(
         if summary_path:
             documents.append(create_document_record(summary_path, "Package Summary", settings))
 
-        # Create ZIP file
+        # Create ZIP file — final-submission set only. Editable .docx originals
+        # are downloadable individually but excluded here (see documents_for_zip).
         zip_path = output_dir / f"{package_id}.zip"
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for doc in documents:
+            for doc in documents_for_zip(documents):
                 doc_path = Path(doc["download_url"].replace("/api/files/", str(settings.OUTPUT_DIR) + "/"))
                 if doc_path.exists():
                     zf.write(doc_path, doc["filename"])
