@@ -1356,6 +1356,7 @@ class NOAAFormFiller:
             }
 
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
+            self._sync_choice_indices(output)
             self._clear_signature_fields(output)
             logger.info(f"Created FITARA Checklist: {output}")
             return output
@@ -1363,6 +1364,56 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to fill FITARA Checklist: {e}")
             return None
+
+    def _sync_choice_indices(self, pdf_path: Path) -> None:
+        """Make each choice field's /I (selected index) agree with its /V.
+
+        The FITARA template ships every Yes/No combo box with /I [1] — the
+        index of "No" in /Opt = [Yes, No]. fillpdf updates /V but never /I,
+        so a field set to "Yes" ends up /V=Yes but /I=[1]=No. Because Adobe
+        honors /I over /V for choice fields (and we set NeedAppearances), the
+        dropdown displays and locks to "No" — "can't choose anything but No".
+
+        For every /Ch widget we rewrite /I to the index of /V within /Opt
+        (or remove /I when /V isn't a listed option), and strip the spurious
+        /AS that fillpdf writes onto choice fields (valid only on buttons).
+        """
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            logger.warning("PyMuPDF unavailable; choice indices not synced")
+            return
+
+        try:
+            doc = fitz.open(str(pdf_path))
+            synced = 0
+            for xref in range(1, doc.xref_length()):
+                ft = doc.xref_get_key(xref, "FT")
+                if not ft or ft[1] != "/Ch":
+                    continue
+
+                # /AS is meaningless on a choice field; fillpdf adds it anyway.
+                doc.xref_set_key(xref, "AS", "null")
+
+                opt = doc.xref_get_key(xref, "Opt")
+                v = doc.xref_get_key(xref, "V")
+                if not v or v[0] != "string" or not opt or opt[0] != "array":
+                    continue
+
+                # FITARA's /Opt arrays are flat strings, e.g. "[(Yes)(No)]".
+                options = re.findall(r"\(([^)]*)\)", opt[1])
+                if v[1] in options:
+                    doc.xref_set_key(xref, "I", f"[{options.index(v[1])}]")
+                else:
+                    doc.xref_set_key(xref, "I", "null")
+                synced += 1
+
+            if synced:
+                doc.save(str(pdf_path), incremental=True, encryption=0)
+            doc.close()
+            logger.info(f"Synced {synced} choice-field index(es) in {pdf_path.name}")
+        except Exception as e:
+            logger.error(f"Failed to sync choice indices in {pdf_path}: {e}")
 
     def _clear_signature_fields(self, pdf_path: Path) -> None:
         """Reset every /Sig widget in a PDF to a true blank signing surface.
