@@ -28,7 +28,11 @@ COPY --from=build /app/dist /usr/share/nginx/html
 
 EXPOSE 80
 
+# Use 127.0.0.1 (not localhost): our custom nginx.conf isn't the image's
+# packaged default, so the base image's 10-listen-on-ipv6-by-default.sh skips
+# adding `listen [::]:80;`. nginx binds IPv4 only, but localhost resolves to
+# ::1 first inside the container, making the probe fail (Connection refused).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -qO- http://localhost/ >/dev/null || exit 1
+    CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
