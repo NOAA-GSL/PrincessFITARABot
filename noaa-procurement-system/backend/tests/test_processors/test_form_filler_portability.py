@@ -6,6 +6,7 @@ that no <placeholder> strings survived.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -292,6 +293,61 @@ def test_fill_fitara_leaves_signature_fields_blank(filler_factory) -> None:
     sig_names = {n for n, _ in sig_xrefs}
     assert "Senior IT MAnager Name" in sig_names
     assert "ACIO Name & Signature" in sig_names
+
+
+def test_fill_fitara_yesno_dropdown_index_matches_value(filler_factory) -> None:
+    """Every Yes/No dropdown's /I (selected index) must agree with its /V.
+
+    The FITARA template ships each Yes/No combo box with /I [1] (index of
+    "No" in /Opt = [Yes, No]). fillpdf updates /V but never /I, so a field
+    set to "Yes" ends up /V=Yes but /I=[1]=No. Adobe honors /I for choice
+    fields, so the dropdown displays/locks to "No". fill_fitara must rewrite
+    /I to match /V (and drop the spurious /AS fillpdf adds to /Ch fields).
+    """
+    import fitz  # PyMuPDF
+
+    intake = {
+        "requisition_number": "PR-AOML-FITARA-YN",
+        "procurement_name": "Yes/No Dropdown Test",
+        "is_it_purchase": True,  # drives IT="Yes", IT Validation="Yes", etc.
+        "estimated_value": "10000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_fitara()
+    assert out is not None and out.exists()
+
+    doc = fitz.open(str(out))
+    try:
+        checked = 0
+        for xref in range(1, doc.xref_length()):
+            ft = doc.xref_get_key(xref, "FT")
+            if not ft or ft[1] != "/Ch":
+                continue
+            v = doc.xref_get_key(xref, "V")
+            opt = doc.xref_get_key(xref, "Opt")
+            i = doc.xref_get_key(xref, "I")
+            t = doc.xref_get_key(xref, "T")
+            name = t[1] if t else "?"
+            if not v or v[0] != "string" or not opt or opt[0] != "array":
+                continue
+            # Parse the flat string /Opt array, e.g. "[(Yes)(No)]".
+            options = re.findall(r"\(([^)]*)\)", opt[1])
+            assert v[1] in options, f"{name}: value {v[1]!r} not in {options}"
+            expected_idx = options.index(v[1])
+            assert i and i[0] == "array", f"{name}: missing /I, got {i!r}"
+            actual = [int(n) for n in re.findall(r"\d+", i[1])]
+            assert actual == [expected_idx], (
+                f"{name}: /I {actual} points to "
+                f"{[options[j] for j in actual if j < len(options)]}, "
+                f"but /V is {v[1]!r} (index {expected_idx})"
+            )
+            # /AS is invalid on a choice field and must not survive.
+            as_key = doc.xref_get_key(xref, "AS")
+            assert as_key == ("null", "null"), f"{name}: stray /AS {as_key!r}"
+            checked += 1
+        assert checked > 0, "no Yes/No dropdowns found to verify"
+    finally:
+        doc.close()
 
 
 def test_extract_office_abbreviation_helper_removed() -> None:
