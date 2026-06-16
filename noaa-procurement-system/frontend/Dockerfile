@@ -2,7 +2,8 @@
 # Multi-stage: build the Vite/React app, then serve static files with nginx.
 
 # ---- Build stage ----
-FROM node:20-alpine AS build
+# Node 22 (active LTS); satisfies Vite 8's engines requirement (^20.19 || >=22.12).
+FROM node:22-alpine AS build
 
 WORKDIR /app
 
