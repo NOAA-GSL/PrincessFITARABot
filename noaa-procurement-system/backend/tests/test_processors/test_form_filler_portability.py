@@ -329,6 +329,80 @@ def test_fill_noaalink_uses_per_team_defaults(filler_factory) -> None:
     assert field_values.get("Text20", "") != "<ITIA Number>"
 
 
+def _noaalink_category_states(path) -> dict:
+    """Map NOAALink category labels -> checked(bool) by reading the worksheet."""
+    import fitz
+    field_to_label = {
+        "Check Box15": "Software",
+        "Check Box16": "Hardware",
+        "Check Box17": "Services",
+        "Check Box18": "SMS",
+    }
+    states = {label: False for label in field_to_label.values()}
+    doc = fitz.open(str(path))
+    try:
+        for page in doc:
+            for w in page.widgets() or []:
+                if w.field_name in field_to_label:
+                    states[field_to_label[w.field_name]] = (w.field_value == "Yes")
+    finally:
+        doc.close()
+    return states
+
+
+def test_noaalink_infers_hardware_and_services_not_software(filler_factory) -> None:
+    """A hardware buy with installation must check Hardware + Services, not
+    Software — even when classified IT (the old code always checked Software)."""
+    intake = {
+        "requisition_number": "PR-AOML-NL-HW",
+        "procurement_name": "UPS Replacement",
+        "requirement_type": "IT",
+        "is_it_purchase": True,
+        "product_description": "APC Smart-UPS battery backup unit including on-site installation",
+        "estimated_value": "12000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_noaalink()
+    assert out is not None and out.exists()
+    states = _noaalink_category_states(out)
+    assert states["Hardware"] is True
+    assert states["Services"] is True
+    assert states["Software"] is False
+
+
+def test_noaalink_explicit_categories_override_inference(filler_factory) -> None:
+    """An explicit noaalink_categories list wins over keyword inference."""
+    intake = {
+        "requisition_number": "PR-AOML-NL-EXPLICIT",
+        "procurement_name": "UPS Replacement",
+        "product_description": "APC Smart-UPS battery backup unit",  # hardware keywords
+        "noaalink_categories": ["Services"],
+        "estimated_value": "12000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_noaalink()
+    states = _noaalink_category_states(out)
+    assert states["Services"] is True
+    assert states["Hardware"] is False
+    assert states["Software"] is False
+
+
+def test_noaalink_infers_software(filler_factory) -> None:
+    """A software/subscription buy checks Software."""
+    intake = {
+        "requisition_number": "PR-AOML-NL-SW",
+        "procurement_name": "Oracle Linux Support Renewal",
+        "requirement_type": "IT",
+        "product_description": "Annual software subscription license renewal",
+        "estimated_value": "9000",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_noaalink()
+    states = _noaalink_category_states(out)
+    assert states["Software"] is True
+    assert states["Hardware"] is False
+
+
 def test_fill_section_508_uses_per_team_defaults(filler_factory) -> None:
     from pypdf import PdfReader
 

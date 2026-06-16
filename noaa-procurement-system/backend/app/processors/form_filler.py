@@ -1132,6 +1132,66 @@ class NOAAFormFiller:
             logger.error(f"Failed to fill Section 508: {e}")
             return None
 
+    # NOAALink "type of requirement" category keywords. A procurement can span
+    # several (e.g. hardware + installation services), so inference returns all
+    # that match. Used only when the intake has no explicit noaalink_categories.
+    _NOAALINK_SOFTWARE_KW = (
+        "software", "subscription", "license", "licence", "saas", "cloud",
+        "application",
+    )
+    _NOAALINK_HARDWARE_KW = (
+        "hardware", "equipment", "appliance", "device", "server", "storage",
+        "ups", "battery", "workstation", "laptop", "desktop", "monitor",
+        "switch", "router", "cable", "rack", "drive", "chassis", "printer",
+        "scanner",
+    )
+    _NOAALINK_SERVICES_KW = (
+        "service", "installation", "install", "maintenance", "support",
+        "labor", "labour", "warranty", "training", "integration",
+    )
+
+    def _infer_noaalink_categories(self) -> list:
+        """Smart-default NOAALink categories from the procurement data.
+
+        Returns any of "Software", "Hardware", "Services" whose keywords appear
+        in the procurement name / product description / line items, plus a
+        requirement_type signal. Falls back to Software for IT, else Hardware.
+        """
+        parts = [
+            self.data.get("procurement_name") or "",
+            self.data.get("product_name") or "",
+            self.data.get("product_description") or "",
+        ]
+        for item in (self.data.get("line_items") or []):
+            if isinstance(item, dict):
+                parts.append(item.get("description") or "")
+        text = " ".join(parts).lower()
+
+        cats = []
+        if any(k in text for k in self._NOAALINK_SOFTWARE_KW):
+            cats.append("Software")
+        if any(k in text for k in self._NOAALINK_HARDWARE_KW):
+            cats.append("Hardware")
+        if any(k in text for k in self._NOAALINK_SERVICES_KW):
+            cats.append("Services")
+
+        rt = (self.data.get("requirement_type") or "").strip()
+        if rt == "Supplies" and "Hardware" not in cats:
+            cats.append("Hardware")
+        if rt == "Services" and "Services" not in cats:
+            cats.append("Services")
+
+        if not cats:
+            cats.append("Software" if self._is_it_for_508() else "Hardware")
+        return cats
+
+    def _noaalink_categories(self) -> set:
+        """Resolved NOAALink categories (lowercased) — explicit field wins,
+        else inferred smart defaults."""
+        explicit = self.data.get("noaalink_categories")
+        cats = explicit if explicit else self._infer_noaalink_categories()
+        return {str(c).strip().lower() for c in cats if str(c).strip()}
+
     def fill_noaalink(self) -> Optional[Path]:
         """Fill NOAALink worksheet PDF."""
         logger.info(f"Filling NOAALink for {self.req_num}")
@@ -1153,6 +1213,8 @@ class NOAAFormFiller:
             office = defaults.office()
             c = defaults.contacts()
             tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
+
+            noaalink_cats = self._noaalink_categories()
 
             form_data = {
                 "Text2": office.get("line_office", ""),
@@ -1190,7 +1252,15 @@ class NOAAFormFiller:
                 "Text29": estimated_value,
                 "Text59": self.data.get("requisition_number", ""),
                 "Group2": "Choice1",  # New procurement
-                "Check Box15": "Yes" if self._is_it_for_fitara() else "",
+                # Type-of-requirement category checkboxes (page 2):
+                #   Check Box15 = Software, 16 = Hardware, 17 = Services,
+                #   18 = Strategic Management Services (SMS). Driven by the
+                #   explicit noaalink_categories field or smart-default
+                #   inference — a procurement can span multiple categories.
+                "Check Box15": "Yes" if "software" in noaalink_cats else "",
+                "Check Box16": "Yes" if "hardware" in noaalink_cats else "",
+                "Check Box17": "Yes" if "services" in noaalink_cats else "",
+                "Check Box18": "Yes" if "sms" in noaalink_cats else "",
             }
 
             # Fields that have <placeholder> defaults in the template — we

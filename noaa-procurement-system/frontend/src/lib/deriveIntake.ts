@@ -61,5 +61,46 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
     out.itia_number = '';
   }
 
+  // Smart-default the NOAALink categories so the review screen's multi-select
+  // comes pre-checked from the quote. The user can correct it. Mirrors the
+  // backend keyword inference in form_filler._infer_noaalink_categories.
+  const inferred = inferNoaalinkCategories(extracted, title);
+  if (inferred.length > 0) out.noaalink_categories = inferred;
+
   return out;
+}
+
+/** NOAALink "type of requirement" categories shown in the intake forms. */
+export const NOAALINK_CATEGORIES = [
+  { value: 'Software', label: 'Software' },
+  { value: 'Hardware', label: 'Hardware' },
+  { value: 'Services', label: 'Services' },
+  { value: 'SMS', label: 'Strategic Mgmt Services' },
+] as const;
+
+/** Keyword inference for NOAALink Software/Hardware/Services categories.
+ *  Mirrors app/processors/form_filler.py::_infer_noaalink_categories. */
+export function inferNoaalinkCategories(
+  extracted: ExtractedQuoteData | null,
+  title: string,
+): string[] {
+  const parts = [title, extracted?.product_name ?? '', extracted?.product_description ?? ''];
+  for (const li of extracted?.line_items ?? []) parts.push(li?.description ?? '');
+  const text = parts.join(' ').toLowerCase();
+  const has = (kws: string[]) => kws.some((k) => text.includes(k));
+
+  const cats: string[] = [];
+  if (has(['software', 'subscription', 'license', 'licence', 'saas', 'cloud', 'application'])) {
+    cats.push('Software');
+  }
+  if (has(['hardware', 'equipment', 'appliance', 'device', 'server', 'storage', 'ups', 'battery',
+    'workstation', 'laptop', 'desktop', 'monitor', 'switch', 'router', 'cable', 'rack', 'drive',
+    'chassis', 'printer', 'scanner'])) {
+    cats.push('Hardware');
+  }
+  if (has(['service', 'installation', 'install', 'maintenance', 'support', 'labor', 'labour',
+    'warranty', 'training', 'integration'])) {
+    cats.push('Services');
+  }
+  return cats;
 }

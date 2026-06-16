@@ -1104,16 +1104,41 @@ Please use the template PDF and fill in the above information.
                 # Map requirement_type to appropriate checkbox
             }
 
-            # Check the appropriate requirement type checkbox
-            requirement_type = self.data.get('requirement_type', 'IT')
-            if requirement_type == 'IT' or 'software' in self.data.get('procurement_name', '').lower() or 'subscription' in self.data.get('procurement_name', '').lower():
-                form_data["Check Box15"] = "Yes"  # Software
-            elif requirement_type == 'Supplies' or 'hardware' in self.data.get('procurement_name', '').lower():
-                form_data["Check Box16"] = "Yes"  # Hardware
-            elif requirement_type == 'Services':
-                form_data["Check Box17"] = "Yes"  # Services
-            else:
-                form_data["Check Box15"] = "Yes"  # Default to Software
+            # Type-of-requirement category checkboxes (page 2):
+            #   Check Box15 = Software, 16 = Hardware, 17 = Services,
+            #   18 = Strategic Management Services (SMS). A procurement can span
+            #   multiple categories (e.g. hardware + installation services), so
+            #   honor an explicit noaalink_categories list, else infer all that
+            #   match keywords in the name/description/line items.
+            cats = {str(c).strip().lower()
+                    for c in (self.data.get('noaalink_categories') or [])
+                    if str(c).strip()}
+            if not cats:
+                parts = [self.data.get('procurement_name') or '',
+                         self.data.get('product_name') or '',
+                         self.data.get('product_description') or '']
+                for item in (self.data.get('line_items') or []):
+                    if isinstance(item, dict):
+                        parts.append(item.get('description') or '')
+                text = ' '.join(parts).lower()
+                SOFTWARE = ('software', 'subscription', 'license', 'licence', 'saas', 'cloud', 'application')
+                HARDWARE = ('hardware', 'equipment', 'appliance', 'device', 'server', 'storage', 'ups',
+                            'battery', 'workstation', 'laptop', 'desktop', 'monitor', 'switch', 'router',
+                            'cable', 'rack', 'drive', 'chassis', 'printer', 'scanner')
+                SERVICES = ('service', 'installation', 'install', 'maintenance', 'support', 'labor',
+                            'labour', 'warranty', 'training', 'integration')
+                if any(k in text for k in SOFTWARE): cats.add('software')
+                if any(k in text for k in HARDWARE): cats.add('hardware')
+                if any(k in text for k in SERVICES): cats.add('services')
+                rt = (self.data.get('requirement_type') or '').strip()
+                if rt == 'Supplies': cats.add('hardware')
+                if rt == 'Services': cats.add('services')
+                if not cats:
+                    cats.add('software' if rt == 'IT' else 'hardware')
+            if 'software' in cats: form_data["Check Box15"] = "Yes"
+            if 'hardware' in cats: form_data["Check Box16"] = "Yes"
+            if 'services' in cats: form_data["Check Box17"] = "Yes"
+            if 'sms' in cats: form_data["Check Box18"] = "Yes"
 
             # ALWAYS select "New - No previous contract" radio button
             # Group7 is the "What best describes your requirement" field

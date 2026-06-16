@@ -53,6 +53,10 @@ class IntakeUpdate(BaseModel):
     # performance. When True, the start/end dates are not required and the
     # generated forms render the PoP fields as "N/A".
     no_period_of_performance: bool = False
+    # NOAALink "type of requirement" categories — any of "Software",
+    # "Hardware", "Services", "SMS". When empty, the form filler infers smart
+    # defaults from the procurement data. A procurement may span several.
+    noaalink_categories: Optional[List[str]] = None
 
     # Cost information
     estimated_value: Optional[str] = None
