@@ -106,6 +106,7 @@ python3 gov-purchase-packager/scripts/noaa-intake-wizard.py
 ```
 
 The wizard guides you through all required fields with smart defaults:
+
 - Auto-extracts cost, dates, vendor, and line items from quote PDFs
 - Auto-fills ITIA numbers based on procurement value and type
 - Generates AI-powered narrative content (purpose, background, specs, rationale)
@@ -122,6 +123,7 @@ Output is written to `output/procurement/noaa-{PR-NUMBER}/`.
 ### 4. Review and Submit
 
 All generated documents require human review before submission. Check:
+
 - Cost figures and calculations in the IGCE
 - Narrative accuracy in the Statement of Need
 - Section 508 technical standard checkboxes
