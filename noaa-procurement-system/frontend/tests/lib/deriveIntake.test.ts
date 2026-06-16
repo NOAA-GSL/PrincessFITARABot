@@ -176,3 +176,34 @@ describe('deriveIntake — null extraction', () => {
     expect(out.itia_number).toBe('');
   });
 });
+
+describe('inferNoaalinkCategories', () => {
+  it('infers Hardware + Services for a UPS buy with installation, not Software', () => {
+    const out = callDerive({
+      title: 'UPS Replacement',
+      extracted: {
+        ...fullExtraction,
+        product_description: 'APC Smart-UPS battery backup with on-site installation',
+      },
+    });
+    expect(out.noaalink_categories).toContain('Hardware');
+    expect(out.noaalink_categories).toContain('Services');
+    expect(out.noaalink_categories).not.toContain('Software');
+  });
+
+  it('infers Software for a subscription/license buy', () => {
+    const out = callDerive({
+      title: 'Oracle Linux Support Renewal',
+      extracted: { ...fullExtraction, product_description: 'Annual software subscription license' },
+    });
+    expect(out.noaalink_categories).toContain('Software');
+  });
+
+  it('leaves categories unset when nothing matches', () => {
+    const out = callDerive({
+      title: 'Generic procurement',
+      extracted: { ...fullExtraction, product_description: 'Generic procurement item' },
+    });
+    expect(out.noaalink_categories).toBeUndefined();
+  });
+});

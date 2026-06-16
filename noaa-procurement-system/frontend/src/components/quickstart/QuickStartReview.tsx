@@ -9,6 +9,7 @@ import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { toIsoDate } from '@/lib/dates';
+import { NOAALINK_CATEGORIES } from '@/lib/deriveIntake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
 export type ReviewGap =
@@ -155,6 +156,26 @@ export function QuickStartReview({
             <FormField label="Option years" htmlFor="rev-opt">
               <Input id="rev-opt" type="number" min="0" max="4" disabled={liveNoPop ?? false} {...intakeForm.register('option_years', { valueAsNumber: true })} />
             </FormField>
+          </Section>
+
+          <Section title="NOAALink category">
+            <div className="md:col-span-2">
+              <p className="text-sm text-gray-600 mb-2">Type of requirement (check all that apply)</p>
+              <div className="flex flex-wrap gap-4">
+                {NOAALINK_CATEGORIES.map(({ value, label }) => (
+                  <label key={value} htmlFor={`rev-nl-${value}`} className="flex items-center gap-2 text-sm">
+                    <input
+                      id={`rev-nl-${value}`}
+                      type="checkbox"
+                      value={value}
+                      className="h-4 w-4 rounded border-gray-300"
+                      {...intakeForm.register('noaalink_categories')}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
           </Section>
 
           <Section title="Compliance">

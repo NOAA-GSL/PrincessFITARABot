@@ -5,6 +5,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { FormField } from '@/components/ui/FormField';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { WizardNav } from './WizardNav';
+import { NOAALINK_CATEGORIES } from '@/lib/deriveIntake';
 import type { IntakeData, ContractType, RequirementType } from '@/types';
 
 export interface IntakeFormValues {
@@ -21,6 +22,7 @@ export interface IntakeFormValues {
   base_year_start?: string;
   base_year_end?: string;
   no_period_of_performance?: boolean;
+  noaalink_categories?: string[];
   option_years?: number;
   delivery_schedule?: string;
   time_constraint?: string;
@@ -50,6 +52,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       base_year_start: initial?.base_year_start ?? '',
       base_year_end: initial?.base_year_end ?? '',
       no_period_of_performance: initial?.no_period_of_performance ?? false,
+      noaalink_categories: initial?.noaalink_categories ?? [],
       option_years: initial?.option_years ?? 0,
       delivery_schedule: initial?.delivery_schedule ?? '',
       time_constraint: initial?.time_constraint ?? '',
@@ -125,6 +128,18 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
           </div>
           <FormField label="Delivery schedule" htmlFor="delivery_schedule"><Textarea id="delivery_schedule" {...register('delivery_schedule')} /></FormField>
           <FormField label="Time constraint" htmlFor="time_constraint"><Input id="time_constraint" {...register('time_constraint')} /></FormField>
+          <div>
+            <span className="block text-sm font-medium text-gray-700 mb-1">NOAALink category (check all that apply)</span>
+            <div className="flex flex-wrap gap-4">
+              {NOAALINK_CATEGORIES.map(({ value, label }) => (
+                <label key={value} htmlFor={`nl-${value}`} className="flex items-center gap-2 text-sm">
+                  <input id={`nl-${value}`} type="checkbox" value={value} className="h-4 w-4 rounded border-gray-300"
+                    {...register('noaalink_categories')} />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </div>
         </CardBody>
       </Card>
 

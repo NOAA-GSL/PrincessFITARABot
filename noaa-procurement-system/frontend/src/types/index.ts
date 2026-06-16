@@ -33,6 +33,9 @@ export interface IntakeData {
   base_year_end?: string | null;
   option_years?: number | null;
   no_period_of_performance?: boolean | null;
+  // NOAALink "type of requirement" categories: any of "Software", "Hardware",
+  // "Services", "SMS". Empty/unset -> backend infers smart defaults.
+  noaalink_categories?: string[] | null;
 
   // Cost
   estimated_value?: string | null;
