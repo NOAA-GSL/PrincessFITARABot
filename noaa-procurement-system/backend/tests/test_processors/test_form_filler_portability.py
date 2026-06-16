@@ -134,6 +134,73 @@ def test_fill_iaa_attachment_b_replaces_new_placeholders(filler_factory) -> None
     assert "Melissa Petty" not in text
 
 
+def test_fill_iaa_attachment_b_omits_vendor_when_competitive(filler_factory) -> None:
+    """On a competitive (non-sole-source) procurement the reselling vendor's
+    name must not appear anywhere in the IAA Attachment B. The product/brand
+    name is kept."""
+    intake = {
+        "requisition_number": "PR-AOML-VENDOR-COMP",
+        "procurement_name": "Network Switches",
+        "vendor_name": "Acme Reseller Inc",
+        "product_name": "Cisco Catalyst",
+        "estimated_value": "5000",
+        "base_year_start": "06/01/2026",
+        "base_year_end": "05/31/2027",
+        # is_sole_source omitted -> competitive
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_iaa_attachment_b()
+    assert out is not None and out.exists()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+    text = _docx_text(docx_path)
+
+    assert "Acme Reseller Inc" not in text
+    # The <Vendor from Quote> placeholder must still be resolved (to the brand).
+    assert "<Vendor from Quote>" not in text
+    assert "Cisco Catalyst" in text
+
+
+def test_fill_iaa_attachment_b_names_vendor_when_sole_source(filler_factory) -> None:
+    """Sole-source procurements may name the reselling vendor."""
+    intake = {
+        "requisition_number": "PR-AOML-VENDOR-SS",
+        "procurement_name": "Proprietary Widget",
+        "vendor_name": "Acme Reseller Inc",
+        "is_sole_source": True,
+        "estimated_value": "5000",
+        "base_year_start": "06/01/2026",
+        "base_year_end": "05/31/2027",
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_iaa_attachment_b()
+    assert out is not None and out.exists()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+    text = _docx_text(docx_path)
+
+    assert "Acme Reseller Inc" in text
+
+
+def test_fitara_requirements_description_omits_vendor_when_competitive(filler_factory) -> None:
+    """FITARA requirements description must not append the reselling vendor on
+    competitive procurements, but keeps procurement/product detail."""
+    competitive = filler_factory({
+        "requisition_number": "PR-AOML-FITARA-VENDOR",
+        "procurement_name": "Network Switches",
+        "vendor_name": "Acme Reseller Inc",
+    })
+    desc = competitive._generate_fitara_requirements_description()
+    assert "Acme Reseller Inc" not in desc
+    assert "Network Switches" in desc
+
+    sole = filler_factory({
+        "requisition_number": "PR-AOML-FITARA-VENDOR-SS",
+        "procurement_name": "Proprietary Widget",
+        "vendor_name": "Acme Reseller Inc",
+        "is_sole_source": True,
+    })
+    assert "Acme Reseller Inc" in sole._generate_fitara_requirements_description()
+
+
 def test_fill_igce_sets_summary_contact_cells(filler_factory) -> None:
     from openpyxl import load_workbook
 

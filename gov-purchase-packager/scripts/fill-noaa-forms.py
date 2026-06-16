@@ -928,8 +928,18 @@ Please use the template PDF and fill in the above information.
             except (ValueError, AttributeError):
                 pass
 
-            # Get vendor name
-            vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
+            # Get vendor name. Procurement integrity: only name the reselling
+            # vendor on sole-source procurements; otherwise use the product/
+            # brand or procurement title so requirement docs don't bias
+            # competition toward a specific vendor.
+            if self.data.get('is_sole_source'):
+                vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
+            else:
+                vendor = (
+                    self.data.get('product_name')
+                    or self.data.get('procurement_name')
+                    or 'the selected product'
+                )
 
             # Basic replacements
             _iaa_office = _defaults.office()
