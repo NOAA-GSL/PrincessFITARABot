@@ -65,6 +65,9 @@ input/samples/
 .DS_Store
 Thumbs.db
 
+# MS Office lock/temp files
+~$*
+
 # Node
 node_modules/
 npm-debug.log*
