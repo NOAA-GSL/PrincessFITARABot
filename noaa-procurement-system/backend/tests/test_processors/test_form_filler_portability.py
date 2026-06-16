@@ -201,6 +201,79 @@ def test_fitara_requirements_description_omits_vendor_when_competitive(filler_fa
     assert "Acme Reseller Inc" in sole._generate_fitara_requirements_description()
 
 
+def test_competitive_redacts_vendor_from_quote_derived_fields(filler_factory) -> None:
+    """On a competitive procurement the reselling vendor must be scrubbed from
+    the quote-derived free-text fields (product_description, raw_text, line-item
+    descriptions) at the source, so no downstream form — including the LLM
+    narrative — can surface it. The product/brand name is preserved."""
+    intake = {
+        "requisition_number": "PR-AOML-REDACT",
+        "procurement_name": "Network Switches",
+        "vendor_name": "Acme Reseller Inc",
+        "product_name": "Cisco Catalyst",
+        "product_description": "Cisco Catalyst 9300 switches supplied by Acme Reseller Inc",
+        "raw_text": "QUOTE from Acme Reseller Inc\nVendor: Acme Reseller Inc\nCisco Catalyst 9300",
+        "line_items": [{"description": "Cisco Catalyst from Acme Reseller Inc", "quantity": 2}],
+        # competitive (is_sole_source omitted)
+    }
+    f = filler_factory(intake)
+
+    assert "Acme Reseller Inc" not in f.data["product_description"]
+    # Suffix-stripped variant must go too (so "Acme Reseller" alone is caught).
+    assert "Acme Reseller" not in f.data["product_description"]
+    assert "Cisco Catalyst" in f.data["product_description"]  # brand kept
+    assert "Acme Reseller" not in f.data["raw_text"]
+    assert "Acme Reseller" not in f.data["line_items"][0]["description"]
+    assert "Cisco Catalyst" in f.data["line_items"][0]["description"]
+
+
+def test_iaa_llm_prompt_excludes_vendor_when_competitive(filler_factory, monkeypatch) -> None:
+    """The vendor name must never reach the LLM prompt on competitive
+    procurements — instruction-only suppression is unreliable."""
+    import app.llm.factory as factory
+
+    captured: list[str] = []
+
+    class FakeLLM:
+        async def generate_content(self, prompt, ctx, max_tokens=1500):
+            captured.append(prompt)
+            return "Generated narrative grounded only on the product."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: FakeLLM())
+
+    intake = {
+        "requisition_number": "PR-AOML-PROMPT",
+        "procurement_name": "Network Switches",
+        "vendor_name": "Acme Reseller Inc",
+        "product_name": "Cisco Catalyst",
+        "product_description": "Cisco Catalyst 9300 switches supplied by Acme Reseller Inc",
+        "raw_text": "QUOTE from Acme Reseller Inc\nVendor: Acme Reseller Inc",
+        "base_year_start": "06/01/2026",
+        "base_year_end": "05/31/2027",
+        "estimated_value": "5000",
+    }
+    f = filler_factory(intake)
+    f._generate_iaa_ai_content()
+
+    assert captured, "LLM provider was not invoked"
+    for prompt in captured:
+        assert "Acme Reseller Inc" not in prompt
+        assert "Acme Reseller" not in prompt
+
+
+def test_sole_source_keeps_vendor_in_quote_fields(filler_factory) -> None:
+    """Sole-source procurements keep the vendor name in quote-derived fields."""
+    intake = {
+        "requisition_number": "PR-AOML-REDACT-SS",
+        "procurement_name": "Proprietary Widget",
+        "vendor_name": "Acme Reseller Inc",
+        "product_description": "Widget supplied by Acme Reseller Inc",
+        "is_sole_source": True,
+    }
+    f = filler_factory(intake)
+    assert "Acme Reseller Inc" in f.data["product_description"]
+
+
 def test_fill_igce_sets_summary_contact_cells(filler_factory) -> None:
     from openpyxl import load_workbook
 

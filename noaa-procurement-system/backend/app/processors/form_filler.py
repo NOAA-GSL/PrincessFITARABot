@@ -43,6 +43,13 @@ class NOAAFormFiller:
         # Ensure output directory exists
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+        # Scrub the reselling vendor's name from quote-derived free text up
+        # front (competitive procurements only). Every downstream consumer —
+        # the LLM narrative prompt, SON, FITARA, IGCE, NOAALink — reads these
+        # fields, so redacting at the source guarantees the vendor can't leak
+        # through any of them. Sole-source justifications keep the name.
+        self._redact_vendor_from_quote_fields()
+
     # IGCE Base Year section layout (template defaults).
     # Each section: first item row, default last item row, subtotal row, named range.
     _IGCE_SECTIONS = {
@@ -492,6 +499,56 @@ class NOAAFormFiller:
         procurements, where the vendor is inherently named in the justification.
         """
         return bool(self.data.get("is_sole_source"))
+
+    # Common corporate suffixes — stripped so "Acme Reseller Inc" also redacts
+    # the shortened "Acme Reseller".
+    _VENDOR_SUFFIX_RE = re.compile(
+        r"[,.\s]+(inc|inc\.|llc|l\.l\.c\.|corp|corp\.|corporation|co|co\.|"
+        r"ltd|ltd\.|company|gmbh|plc|llp)\s*$",
+        re.IGNORECASE,
+    )
+
+    def _redact_vendor_text(self, text: Optional[str]) -> Optional[str]:
+        """Replace the reselling vendor's name with "the vendor" in free text.
+
+        No-op on sole-source procurements (naming is permitted there) or when
+        no vendor name is known. Matches the full vendor name and a
+        suffix-stripped variant, case-insensitively, using lookarounds so we
+        only redact whole names — never a substring inside another word.
+        """
+        if not text or self._should_name_vendor():
+            return text
+        vendor = (self.data.get("vendor_name") or "").strip()
+        if not vendor:
+            return text
+
+        variants = {vendor}
+        stripped = self._VENDOR_SUFFIX_RE.sub("", vendor).strip()
+        if stripped:
+            variants.add(stripped)
+
+        out = text
+        # Longest first so "Acme Reseller Inc" is consumed before "Acme Reseller".
+        for variant in sorted(variants, key=len, reverse=True):
+            out = re.sub(
+                r"(?<!\w)" + re.escape(variant) + r"(?!\w)",
+                "the vendor",
+                out,
+                flags=re.IGNORECASE,
+            )
+        return out
+
+    def _redact_vendor_from_quote_fields(self) -> None:
+        """Scrub the vendor name from quote-derived free text on competitive
+        procurements. Mutates self.data in place (the per-request intake dict)."""
+        if self._should_name_vendor() or not (self.data.get("vendor_name") or "").strip():
+            return
+        for key in ("product_description", "raw_text"):
+            if self.data.get(key):
+                self.data[key] = self._redact_vendor_text(self.data[key])
+        for item in (self.data.get("line_items") or []):
+            if isinstance(item, dict) and item.get("description"):
+                item["description"] = self._redact_vendor_text(item["description"])
 
     def fill_iaa_attachment_b(self) -> Optional[Path]:
         """Fill IAA Attachment B Word template."""
