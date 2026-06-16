@@ -79,8 +79,11 @@ class NOAAFormFiller:
             self._set_cell(summary, "C9", tm.get("name", ""))
             self._set_cell(summary, "C10", tm.get("phone", ""))
 
-            # Period of performance
-            pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
+            # Period of performance ("N/A" when the procurement has none)
+            if self.data.get("no_period_of_performance"):
+                pop = "N/A"
+            else:
+                pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
             self._set_cell(summary, "C12", pop)
 
             # Basis for estimate
@@ -88,11 +91,14 @@ class NOAAFormFiller:
 
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
-            self._set_cell(
-                base_year,
-                "B2",
-                f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}",
-            )
+            if self.data.get("no_period_of_performance"):
+                base_year_label = "BASE YEAR: N/A"
+            else:
+                base_year_label = (
+                    f"BASE YEAR: {self.data.get('base_year_start', '')} - "
+                    f"{self.data.get('base_year_end', '')}"
+                )
+            self._set_cell(base_year, "B2", base_year_label)
             self._fill_igce_line_items(base_year)
 
             wb.save(output)
@@ -506,8 +512,11 @@ class NOAAFormFiller:
             # --- Build derived values ---
             procurement_name = self.data.get("procurement_name", "")
             requisition_number = self.data.get("requisition_number", "")
-            base_year_start = self.data.get("base_year_start", "")
-            base_year_end = self.data.get("base_year_end", "")
+            # Procurements with no period of performance render PoP fields as
+            # "N/A"; otherwise use the actual base-year dates.
+            no_pop = bool(self.data.get("no_period_of_performance"))
+            base_year_start = "N/A" if no_pop else self.data.get("base_year_start", "")
+            base_year_end = "N/A" if no_pop else self.data.get("base_year_end", "")
 
             # Procurement integrity: the reselling vendor may only be named on
             # sole-source justifications. On competitive procurements we use the
@@ -538,15 +547,17 @@ class NOAAFormFiller:
             except (ValueError, TypeError):
                 amount_str = str(raw_amount) if raw_amount else ""
 
-            # Calculate approval date (2 weeks before start)
-            approval_date = base_year_start
-            for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
-                try:
-                    start_dt = datetime.strptime(base_year_start, fmt)
-                    approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
-                    break
-                except ValueError:
-                    continue
+            # Calculate approval date (2 weeks before start); no start date
+            # means there is nothing to anchor to, so render "N/A".
+            approval_date = "N/A" if no_pop else base_year_start
+            if not no_pop:
+                for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
+                    try:
+                        start_dt = datetime.strptime(base_year_start, fmt)
+                        approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
+                        break
+                    except ValueError:
+                        continue
 
             # Per-team values for portability (PR 2 fixes.md)
             office = defaults.office()
@@ -687,7 +698,10 @@ class NOAAFormFiller:
         office_abbrev = defaults.office().get("abbreviation") or "the organization"
         period_start = self.data.get("base_year_start") or ""
         period_end = self.data.get("base_year_end") or ""
-        period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
+        if self.data.get("no_period_of_performance"):
+            period = "N/A"
+        else:
+            period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
         estimated_value = self.data.get("estimated_value") or ""
         is_renewal = self.data.get("is_renewal")
         renewal_context = "This is a renewal of an existing contract." if is_renewal else "This is a new acquisition."
@@ -1298,10 +1312,14 @@ class NOAAFormFiller:
             is_it = self._is_it_for_fitara()
             estimated_value = self.data.get("estimated_value", "")
 
-            # Build period of performance string
-            pop_start = self.data.get("base_year_start", "")
-            pop_end = self.data.get("base_year_end", "")
-            pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
+            # Build period of performance string. Procurements with no period
+            # of performance (e.g. one-time hardware buys) render "N/A".
+            if self.data.get("no_period_of_performance"):
+                pop = "N/A"
+            else:
+                pop_start = self.data.get("base_year_start", "")
+                pop_end = self.data.get("base_year_end", "")
+                pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
 
             # IT/Non-IT totals — use `or` not `dict.get(default)` because the
             # intake JSON often has these fields as explicit null (which makes

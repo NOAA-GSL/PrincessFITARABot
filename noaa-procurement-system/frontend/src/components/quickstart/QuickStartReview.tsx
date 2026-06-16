@@ -51,6 +51,9 @@ export function QuickStartReview({
   // gapsRemaining and toggles the Generate button.
   const live508 = intakeForm.watch('section_508_applicable');
   const live508Reason = intakeForm.watch('section_508_not_applicable_reason');
+  // When the procurement has no period of performance, the base-year dates are
+  // neither required nor editable.
+  const liveNoPop = intakeForm.watch('no_period_of_performance');
   // When the user picks "No", they must also pick a reason — same blocking
   // pattern as the primary 508 question.
   const reasonRequired = live508 === false && !live508Reason;
@@ -67,6 +70,8 @@ export function QuickStartReview({
       // false is a valid choice; only null/undefined counts as unfilled.
       return live508 === null || live508 === undefined;
     }
+    // Base-year dates don't block when there's no period of performance.
+    if ((g === 'base_year_start' || g === 'base_year_end') && liveNoPop) return false;
     return !intakeForm.watch(g as keyof IntakeData);
   });
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
@@ -74,6 +79,7 @@ export function QuickStartReview({
 
   function flagged(field: ReviewGap) {
     if (!gaps.includes(field)) return undefined;
+    if ((field === 'base_year_start' || field === 'base_year_end') && liveNoPop) return undefined;
     return field === 'section_508_applicable' ? COMPLIANCE_HELPER : GAP_HELPER;
   }
 
@@ -132,17 +138,22 @@ export function QuickStartReview({
             <FormField label="Estimated value" htmlFor="rev-est" error={flagged('estimated_value')}>
               <Input id="rev-est" {...intakeForm.register('estimated_value')} />
             </FormField>
+            <label htmlFor="rev-no-pop" className="flex items-center gap-2 text-sm font-medium text-gray-700 md:col-span-2">
+              <input id="rev-no-pop" type="checkbox" className="h-4 w-4 rounded border-gray-300"
+                {...intakeForm.register('no_period_of_performance')} />
+              No Period of Performance (e.g. one-time purchase)
+            </label>
             <FormField label="Base year start" htmlFor="rev-bys" error={flagged('base_year_start')}>
-              <Input id="rev-bys" type="date" {...intakeForm.register('base_year_start')} />
+              <Input id="rev-bys" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_start')} />
             </FormField>
             <FormField label="Base year end" htmlFor="rev-bye" error={flagged('base_year_end')}>
-              <Input id="rev-bye" type="date" {...intakeForm.register('base_year_end')} />
+              <Input id="rev-bye" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_end')} />
             </FormField>
             <FormField label="Delivery schedule" htmlFor="rev-del">
               <Input id="rev-del" type="date" {...intakeForm.register('delivery_schedule')} />
             </FormField>
             <FormField label="Option years" htmlFor="rev-opt">
-              <Input id="rev-opt" type="number" min="0" max="4" {...intakeForm.register('option_years', { valueAsNumber: true })} />
+              <Input id="rev-opt" type="number" min="0" max="4" disabled={liveNoPop ?? false} {...intakeForm.register('option_years', { valueAsNumber: true })} />
             </FormField>
           </Section>
 

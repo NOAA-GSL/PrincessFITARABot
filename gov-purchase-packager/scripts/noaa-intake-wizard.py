@@ -599,7 +599,16 @@ def main():
     quote_start = quote_data.get('start_date', '')
     quote_end = quote_data.get('end_date', '')
 
-    if quote_start and quote_end:
+    # Some procurements (e.g. one-time hardware buys) have no period of
+    # performance. When so, skip the date prompts; forms render PoP as "N/A".
+    no_pop = get_yes_no("No Period of Performance? (e.g. one-time purchase)", default="n")
+    data['no_period_of_performance'] = no_pop
+    if no_pop:
+        data['base_year_start'] = ''
+        data['base_year_end'] = ''
+        data['option_years'] = 0
+        print(f"{Colors.GREEN}  ✅ No period of performance — dates will show 'N/A'.{Colors.END}")
+    elif quote_start and quote_end:
         # Use dates from quote directly
         data['base_year_start'] = quote_start
         data['base_year_end'] = quote_end
@@ -620,7 +629,8 @@ def main():
         else:
             data['base_year_end'] = get_input("Base Year End Date (MM/DD/YYYY)")
 
-    data['option_years'] = int(get_input("Number of Option Years (0-4)", default="0"))
+    if not no_pop:
+        data['option_years'] = int(get_input("Number of Option Years (0-4)", default="0"))
 
     # Cost Information - use quote data if available
     print_section("5. Cost Information")

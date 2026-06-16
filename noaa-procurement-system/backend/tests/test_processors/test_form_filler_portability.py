@@ -417,6 +417,55 @@ def test_fill_fitara_yesno_dropdown_index_matches_value(filler_factory) -> None:
         doc.close()
 
 
+def test_fill_fitara_no_period_of_performance_shows_na(filler_factory) -> None:
+    """When the procurement has no period of performance, FITARA's PoP field
+    renders 'N/A' instead of a dangling 'to'."""
+    from pypdf import PdfReader
+
+    intake = {
+        "requisition_number": "PR-AOML-NOPOP",
+        "procurement_name": "UPS Replacement",
+        "is_it_purchase": True,
+        "estimated_value": "10000",
+        "no_period_of_performance": True,
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_fitara()
+    assert out is not None and out.exists()
+
+    field_values: dict[str, str] = {}
+    for page in PdfReader(out).pages:
+        for annot_ref in (page.get("/Annots") or []):
+            annot = annot_ref.get_object()
+            if annot.get("/Subtype") == "/Widget":
+                name = annot.get("/T")
+                value = annot.get("/V")
+                if name is not None and value is not None:
+                    field_values.setdefault(str(name), str(value))
+
+    assert field_values.get("Contract Period of Performance") == "N/A"
+
+
+def test_fill_igce_no_period_of_performance_shows_na(filler_factory) -> None:
+    """IGCE Summary PoP cell and Base Year header render 'N/A' when there is
+    no period of performance (no dangling dash)."""
+    from openpyxl import load_workbook
+
+    intake = {
+        "requisition_number": "PR-AOML-NOPOP-IGCE",
+        "procurement_name": "UPS Replacement",
+        "estimated_value": "1000",
+        "requirement_type": "Supplies",
+        "no_period_of_performance": True,
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_igce()
+    assert out is not None and out.exists()
+    wb = load_workbook(out, data_only=False)
+    assert wb["Summary"]["C12"].value == "N/A"
+    assert wb["Base Year"]["B2"].value == "BASE YEAR: N/A"
+
+
 def test_extract_office_abbreviation_helper_removed() -> None:
     """Regression test: the deprecated helper must be gone — callers should
     read defaults.office['abbreviation'] directly (PR 1 guarantees it's set).
