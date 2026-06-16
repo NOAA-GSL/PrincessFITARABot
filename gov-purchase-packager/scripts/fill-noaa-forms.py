@@ -333,24 +333,33 @@ class NOAAFormFiller:
 
         doc = Document(template)
 
-        # Build technical specifications from quote data if available
+        # Technical specifications body. The quote item details (Item/Part
+        # Number, Description, Quantity) are rendered as a table inserted ahead
+        # of this body — see the placeholder pass below — not as a text block.
+        # NOTE: Cost information (unit_price, estimated_value) must NOT appear
+        # in the Statement of Need per procurement policy.
         tech_specs = self.data.get('technical_specifications', '')
 
-        # Add model, description, and quantity from quote if available
-        # NOTE: Cost information (unit_price, estimated_value) must NOT appear
-        # in the Statement of Need per procurement policy
-        quote_details = []
-        if self.data.get('product_name'):
-            quote_details.append(f"**Product/Model:** {self.data.get('product_name')}")
-        if self.data.get('product_description'):
-            quote_details.append(f"**Description:** {self.data.get('product_description')}")
-        if self.data.get('quantity'):
-            quote_details.append(f"**Quantity:** {self.data.get('quantity')}")
-
-        # Prepend quote details to technical specifications
-        if quote_details:
-            quote_section = "**Quote Item Details:**\n" + "\n".join(quote_details) + "\n\n"
-            tech_specs = quote_section + tech_specs
+        # Build (item/part number, description, quantity) rows from line items,
+        # falling back to the scalar product fields.
+        quote_item_rows = []
+        line_items = self.data.get('line_items') or []
+        if line_items:
+            for item in line_items:
+                if not isinstance(item, dict):
+                    continue
+                desc = (item.get('description') or '').strip()
+                part = (item.get('part_number') or '').strip()
+                if not desc and not part:
+                    continue
+                qty = item.get('quantity')
+                quote_item_rows.append((part, desc, '' if qty in (None, '') else str(qty)))
+        else:
+            desc = (self.data.get('product_description') or '').strip()
+            part = (self.data.get('product_name') or '').strip()
+            if desc or part:
+                qty = self.data.get('quantity')
+                quote_item_rows.append((part, desc, '' if qty in (None, '') else str(qty)))
 
         # Per-team POC composite for "[Insert Task Manager Name, Task Manager Title, Organization Name here]"
         # Drop blank segments so we don't render "Alice, , NOAA Lab".
@@ -367,7 +376,8 @@ class NOAAFormFiller:
             '[Insert Requisition Number here]': self.data.get('requisition_number', ''),
             '[Insert purpose of requisition here]': self.data.get('purpose', ''),
             '[Insert justification here]': self.data.get('background', ''),
-            '[Insert technical specifications here]': tech_specs,
+            # '[Insert technical specifications here]' handled separately below
+            # so the quote items render as a table, not text.
             '[Insert delivery date here]': self.data.get('delivery_schedule', ''),
             '[Insert cost here]': '',
             '[Insert Task Manager Name, Task Manager Title, Organization Name here]': poc_composite,
@@ -377,6 +387,34 @@ class NOAAFormFiller:
             for old_text, new_text in replacements.items():
                 if old_text in para.text:
                     para.text = para.text.replace(old_text, new_text)
+
+        # Technical Specifications: replace the placeholder with the body text
+        # and insert the quote-item table (Item/Part Number / Description /
+        # Quantity) ahead of it.
+        for para in doc.paragraphs:
+            if '[Insert technical specifications here]' in para.text:
+                para.text = para.text.replace('[Insert technical specifications here]', tech_specs)
+                if quote_item_rows:
+                    heading = para.insert_paragraph_before('Quote Item Details')
+                    for run in heading.runs:
+                        run.bold = True
+                    table = doc.add_table(rows=1, cols=3)
+                    try:
+                        table.style = 'Table Grid'
+                    except Exception:
+                        pass
+                    for cell, label in zip(table.rows[0].cells, ('Item/Part Number', 'Description', 'Quantity')):
+                        cell.text = label
+                        for cpara in cell.paragraphs:
+                            for run in cpara.runs:
+                                run.bold = True
+                    for part, desc, qty in quote_item_rows:
+                        cells = table.add_row().cells
+                        cells[0].text = part
+                        cells[1].text = desc
+                        cells[2].text = qty
+                    para._p.addprevious(table._tbl)
+                break
 
         # Replace date placeholder in header
         today_date = datetime.now().strftime('%B %d, %Y')

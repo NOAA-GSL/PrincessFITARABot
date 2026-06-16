@@ -76,6 +76,46 @@ def test_fill_statement_of_need_replaces_points_of_contact(filler_factory) -> No
     assert "[Insert Task Manager Name, Task Manager Title, Organization Name here]" not in text
 
 
+def test_fill_statement_of_need_renders_quote_items_as_table(filler_factory) -> None:
+    """The Technical Specifications quote-item details must render as a table
+    (Item/Part Number, Description, Quantity) mirroring the quote line items,
+    not as a text paragraph."""
+    from docx import Document
+
+    intake = {
+        "requisition_number": "PR-AOML-SON-TBL",
+        "procurement_name": "UPS Replacement",
+        "line_items": [
+            {"description": "APC Smart-UPS 3000VA", "quantity": 2, "part_number": "SMT3000", "unit_price": 1500, "total": 3000},
+            {"description": "On-site installation", "quantity": 1, "part_number": "INSTALL-01", "unit_price": 500, "total": 500},
+        ],
+    }
+    filler = filler_factory(intake)
+    out = filler.fill_statement_of_need()
+    assert out is not None and out.exists()
+    docx_path = out if out.suffix == ".docx" else out.with_suffix(".docx")
+
+    doc = Document(docx_path)
+    # Find the quote-items table by its header row.
+    target = None
+    for table in doc.tables:
+        header = [c.text.strip() for c in table.rows[0].cells]
+        if header[:3] == ["Item/Part Number", "Description", "Quantity"]:
+            target = table
+            break
+    assert target is not None, "quote-items table not found in Statement of Need"
+
+    body = "\n".join(
+        c.text for t in doc.tables for row in t.rows for c in row.cells
+    )
+    assert "SMT3000" in body
+    assert "APC Smart-UPS 3000VA" in body
+    assert "INSTALL-01" in body
+    # The placeholder must be consumed.
+    full = _docx_text(docx_path)
+    assert "[Insert technical specifications here]" not in full
+
+
 def test_fill_statement_of_need_drops_empty_title(filler_factory, monkeypatch) -> None:
     """When task_manager.title is empty, no double comma in POINTS OF CONTACT."""
     from app import defaults as defaults_module

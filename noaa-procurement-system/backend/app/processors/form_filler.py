@@ -386,6 +386,77 @@ class NOAAFormFiller:
             "• Proven track record of successful implementation"
         )
 
+    def _quote_item_rows(self) -> list:
+        """Build (item/part number, description, quantity) rows for the SON
+        Technical Specifications table, mirroring the quote.
+
+        Prefers the itemized line_items; falls back to the scalar product
+        fields (product_name as the item/model, product_description, quantity)
+        when no line items are present.
+        """
+        rows = []
+        line_items = self.data.get("line_items") or []
+        if line_items:
+            for item in line_items:
+                if not isinstance(item, dict):
+                    continue
+                desc = (item.get("description") or "").strip()
+                part = (item.get("part_number") or "").strip()
+                if not desc and not part:
+                    continue
+                qty = item.get("quantity")
+                qty_str = "" if qty in (None, "") else str(qty)
+                rows.append((part, desc, qty_str))
+        else:
+            desc = (self.data.get("product_description") or "").strip()
+            part = (self.data.get("product_name") or "").strip()  # Product/Model
+            if desc or part:
+                qty = self.data.get("quantity")
+                qty_str = "" if qty in (None, "") else str(qty)
+                rows.append((part, desc, qty_str))
+        return rows
+
+    def _insert_tech_specs(self, doc, body_text: str, rows: list) -> None:
+        """Replace the Technical Specifications placeholder with the body text,
+        and insert a quote-item table (Item/Part Number / Description /
+        Quantity) immediately ahead of it. No-op for the table when there are
+        no rows.
+        """
+        placeholder = "[Insert technical specifications here]"
+        target = None
+        for para in doc.paragraphs:
+            if placeholder in para.text:
+                para.text = para.text.replace(placeholder, body_text)
+                target = para
+                break
+        if target is None or not rows:
+            return
+
+        # Build the table at the end of the doc, then move it (and a heading)
+        # to just before the body paragraph. Order ends up: heading, table, body.
+        heading = target.insert_paragraph_before("Quote Item Details")
+        for run in heading.runs:
+            run.bold = True
+
+        table = doc.add_table(rows=1, cols=3)
+        try:
+            table.style = "Table Grid"
+        except Exception:
+            pass
+        headers = ("Item/Part Number", "Description", "Quantity")
+        for cell, label in zip(table.rows[0].cells, headers):
+            cell.text = label
+            for para in cell.paragraphs:
+                for run in para.runs:
+                    run.bold = True
+        for part, desc, qty in rows:
+            cells = table.add_row().cells
+            cells[0].text = part
+            cells[1].text = desc
+            cells[2].text = qty
+
+        target._p.addprevious(table._tbl)
+
     def fill_statement_of_need(self) -> Optional[Path]:
         """Fill Statement of Need Word template."""
         logger.info(f"Filling Statement of Need for {self.req_num}")
@@ -404,31 +475,18 @@ class NOAAFormFiller:
             from docx import Document
             doc = Document(output)
 
-            # Build technical specifications: prepend quote-derived item details
-            # ("Quote Item Details: Product/Model / Description / Quantity"),
-            # then either the user's typed-in technical_specifications OR the
-            # CLI-parity templated specs (General Requirements / Quality
-            # Requirements bullet lists for Services/Supplies, or the longer
-            # IT requirements block for IT). NOTE: Cost info (unit_price,
-            # estimated_value) must NOT appear here per procurement policy.
+            # Technical Specifications body: the user's typed-in
+            # technical_specifications OR the CLI-parity templated specs
+            # (General Requirements / Quality Requirements bullet lists for
+            # Services/Supplies, or the longer IT requirements block for IT).
+            # The quote item details that used to be prepended here as a text
+            # block are now rendered as a table (Item/Part Number, Description,
+            # Quantity) inserted ahead of this body — see the placeholder pass
+            # below. NOTE: Cost info (unit_price, estimated_value) must NOT
+            # appear here per procurement policy.
             user_tech_specs = self.data.get("technical_specifications", "") or ""
             tech_specs_body = user_tech_specs or self._templated_technical_specs()
-            quote_details = []
-            if self.data.get("product_name"):
-                quote_details.append(f"**Product/Model:** {self.data['product_name']}")
-            if self.data.get("product_description"):
-                quote_details.append(f"**Description:** {self.data['product_description']}")
-            if self.data.get("quantity"):
-                quote_details.append(f"**Quantity:** {self.data['quantity']}")
-            elif self.data.get("line_items"):
-                # Total quantity across line items if no scalar quantity is set.
-                qty_total = sum((item.get("quantity") or 0) for item in self.data["line_items"])
-                if qty_total:
-                    quote_details.append(f"**Quantity:** {qty_total}")
-            if quote_details:
-                tech_specs = "**Quote Item Details:**\n" + "\n".join(quote_details) + "\n\n" + tech_specs_body
-            else:
-                tech_specs = tech_specs_body
+            quote_item_rows = self._quote_item_rows()
 
             # Purpose / background fall through to CLI-parity templates when
             # the intake doesn't carry user-entered text (typical for quick-start).
@@ -451,7 +509,8 @@ class NOAAFormFiller:
                 "[Insert Requisition Number here]": self.data.get("requisition_number", ""),
                 "[Insert purpose of requisition here]": purpose_text,
                 "[Insert justification here]": background_text,
-                "[Insert technical specifications here]": tech_specs,
+                # "[Insert technical specifications here]" handled separately
+                # below so the quote items can render as a table, not text.
                 "[Insert delivery date here]": self.data.get("delivery_schedule", ""),
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().strftime("%B %d, %Y"),
@@ -463,6 +522,11 @@ class NOAAFormFiller:
                 for key, value in replacements.items():
                     if key in para.text:
                         para.text = para.text.replace(key, str(value))
+
+            # Technical Specifications: replace the placeholder with the body
+            # text and insert the quote-item table (Item/Part Number /
+            # Description / Quantity) ahead of it.
+            self._insert_tech_specs(doc, tech_specs_body, quote_item_rows)
 
             # Header date placeholder
             for section in doc.sections:
