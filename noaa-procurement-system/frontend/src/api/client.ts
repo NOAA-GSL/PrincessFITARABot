@@ -16,7 +16,7 @@ apiClient.interceptors.response.use(
   (error: AxiosError) => {
     if (error.response) {
       // Server responded with error status
-      const message = (error.response.data as any)?.detail || error.message;
+      const message = (error.response.data as { detail?: string })?.detail || error.message;
       console.error('API Error:', message);
     } else if (error.request) {
       // Request made but no response
