@@ -31,7 +31,7 @@ export default function Packages() {
   const deletePackage = useDeletePackage();
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
 
-  const packages: PackageResponse[] = data ?? [];
+  const packages = useMemo<PackageResponse[]>(() => data ?? [], [data]);
   const visible = useMemo(() => {
     const filtered = filter.size === 0 ? packages : packages.filter((p) => filter.has(p.status));
     return [...filtered].sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -40,7 +40,7 @@ export default function Packages() {
   async function handleDownload(pkg: PackageResponse) {
     try {
       await packagesApi.downloadAndSave(pkg.id, `${pkg.requisition_number}.zip`);
-    } catch (e) {
+    } catch {
       toast.error('Download failed');
     }
   }
