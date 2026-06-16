@@ -79,8 +79,11 @@ class NOAAFormFiller:
             self._set_cell(summary, "C9", tm.get("name", ""))
             self._set_cell(summary, "C10", tm.get("phone", ""))
 
-            # Period of performance
-            pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
+            # Period of performance ("N/A" when the procurement has none)
+            if self.data.get("no_period_of_performance"):
+                pop = "N/A"
+            else:
+                pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
             self._set_cell(summary, "C12", pop)
 
             # Basis for estimate
@@ -88,11 +91,14 @@ class NOAAFormFiller:
 
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
-            self._set_cell(
-                base_year,
-                "B2",
-                f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}",
-            )
+            if self.data.get("no_period_of_performance"):
+                base_year_label = "BASE YEAR: N/A"
+            else:
+                base_year_label = (
+                    f"BASE YEAR: {self.data.get('base_year_start', '')} - "
+                    f"{self.data.get('base_year_end', '')}"
+                )
+            self._set_cell(base_year, "B2", base_year_label)
             self._fill_igce_line_items(base_year)
 
             wb.save(output)
@@ -478,6 +484,15 @@ class NOAAFormFiller:
             logger.error(f"Failed to fill Statement of Need: {e}")
             return None
 
+    def _should_name_vendor(self) -> bool:
+        """Whether the reselling vendor may be named in requirement documents.
+
+        Naming a specific vendor on a competitive (non-sole-source) requirement
+        document can bias competition, so it is only permitted on sole-source
+        procurements, where the vendor is inherently named in the justification.
+        """
+        return bool(self.data.get("is_sole_source"))
+
     def fill_iaa_attachment_b(self) -> Optional[Path]:
         """Fill IAA Attachment B Word template."""
         logger.info(f"Filling IAA Attachment B for {self.req_num}")
@@ -497,15 +512,29 @@ class NOAAFormFiller:
             # --- Build derived values ---
             procurement_name = self.data.get("procurement_name", "")
             requisition_number = self.data.get("requisition_number", "")
-            base_year_start = self.data.get("base_year_start", "")
-            base_year_end = self.data.get("base_year_end", "")
+            # Procurements with no period of performance render PoP fields as
+            # "N/A"; otherwise use the actual base-year dates.
+            no_pop = bool(self.data.get("no_period_of_performance"))
+            base_year_start = "N/A" if no_pop else self.data.get("base_year_start", "")
+            base_year_end = "N/A" if no_pop else self.data.get("base_year_end", "")
 
-            vendor_name = (
-                self.data.get("vendor_name")
-                or self.data.get("product_name")
-                or self.data.get("previous_contractor")
-                or "Vendor"
-            )
+            # Procurement integrity: the reselling vendor may only be named on
+            # sole-source justifications. On competitive procurements we use the
+            # product/brand or procurement title instead so the requirement docs
+            # don't bias competition toward a specific vendor.
+            if self._should_name_vendor():
+                vendor_name = (
+                    self.data.get("vendor_name")
+                    or self.data.get("product_name")
+                    or self.data.get("previous_contractor")
+                    or "Vendor"
+                )
+            else:
+                vendor_name = (
+                    self.data.get("product_name")
+                    or procurement_name
+                    or "the selected product"
+                )
 
             # Format currency
             raw_amount = self.data.get("estimated_value", "")
@@ -518,15 +547,17 @@ class NOAAFormFiller:
             except (ValueError, TypeError):
                 amount_str = str(raw_amount) if raw_amount else ""
 
-            # Calculate approval date (2 weeks before start)
-            approval_date = base_year_start
-            for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
-                try:
-                    start_dt = datetime.strptime(base_year_start, fmt)
-                    approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
-                    break
-                except ValueError:
-                    continue
+            # Calculate approval date (2 weeks before start); no start date
+            # means there is nothing to anchor to, so render "N/A".
+            approval_date = "N/A" if no_pop else base_year_start
+            if not no_pop:
+                for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
+                    try:
+                        start_dt = datetime.strptime(base_year_start, fmt)
+                        approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
+                        break
+                    except ValueError:
+                        continue
 
             # Per-team values for portability (PR 2 fixes.md)
             office = defaults.office()
@@ -652,18 +683,25 @@ class NOAAFormFiller:
         if self._ai_content_cache is not None:
             return self._ai_content_cache
         procurement_name = self.data.get("procurement_name", "IT Software/Service")
+        # Only name the reselling vendor on sole-source procurements; on
+        # competitive ones the narrative stays vendor-neutral (the LLM is also
+        # instructed below not to surface a vendor name from the raw quote).
+        name_vendor = self._should_name_vendor()
         vendor = (
             self.data.get("vendor_name")
             or self.data.get("product_name")
             or "the vendor"
-        )
+        ) if name_vendor else None
         product_name = self.data.get("product_name") or procurement_name
         product_description = self.data.get("product_description") or ""
         office = self.data.get("office", "NOAA Global Systems Laboratory")
         office_abbrev = defaults.office().get("abbreviation") or "the organization"
         period_start = self.data.get("base_year_start") or ""
         period_end = self.data.get("base_year_end") or ""
-        period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
+        if self.data.get("no_period_of_performance"):
+            period = "N/A"
+        else:
+            period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
         estimated_value = self.data.get("estimated_value") or ""
         is_renewal = self.data.get("is_renewal")
         renewal_context = "This is a renewal of an existing contract." if is_renewal else "This is a new acquisition."
@@ -689,7 +727,10 @@ class NOAAFormFiller:
         context_block = (
             f"Procurement title: {procurement_name}\n"
             f"Product / model: {product_name}\n"
-            f"Vendor: {vendor}\n"
+        )
+        if name_vendor:
+            context_block += f"Vendor: {vendor}\n"
+        context_block += (
             f"Product description (from quote): {product_description or 'Not separately provided.'}\n"
             f"Period of performance: {period}\n"
             f"Estimated value: ${estimated_value or 'TBD'}\n"
@@ -703,10 +744,11 @@ class NOAAFormFiller:
 
         fallbacks = {
             "description": (
-                f"{office_abbrev} requires {product_name} from {vendor} for the period {period}. "
-                f"This purchase covers the line items detailed in the vendor's quote and provides "
+                f"{office_abbrev} requires {product_name}"
+                f"{f' from {vendor}' if name_vendor else ''} for the period {period}. "
+                f"This purchase covers the line items detailed in the quote and provides "
                 f"the operational capability described above. {renewal_context} "
-                f"The {vendor} solution was selected based on technical fit, vendor specialization, "
+                f"The solution was selected based on technical fit, product capabilities, "
                 f"and best value to the Government. This acquisition enables {office_abbrev} to "
                 f"continue delivering on its research and operational responsibilities."
             ),
@@ -732,8 +774,10 @@ class NOAAFormFiller:
                 "You are writing a section of a U.S. government Inter-Agency Agreement (IAA) "
                 "Attachment B for a NOAA procurement. Produce 4 to 5 sentences answering "
                 "\"Provide details of what this contract is for.\"\n\n"
-                "Use the concrete facts below. Name the actual product, vendor, and quantity. "
-                "Do NOT mention cost. Do NOT use generic placeholder phrases like \"mission-"
+                "Use the concrete facts below. Name the actual product and quantity. "
+                + ("Name the vendor. " if name_vendor
+                   else "Do NOT name the vendor, reseller, or supplying company. ")
+                + "Do NOT mention cost. Do NOT use generic placeholder phrases like \"mission-"
                 "critical IT infrastructure\" — be specific to what's actually being procured.\n\n"
                 f"--- FACTS ---\n{context_block}--- END FACTS ---\n\n"
                 "Return ONLY the 4-5 sentence answer, plain prose, no headings, no commentary."
@@ -1212,8 +1256,9 @@ class NOAAFormFiller:
             return ""
         verb = "Renew" if self.data.get("is_renewal") else "Procure"
         head = f"{verb} {name}"
+        # Name the reselling vendor only on sole-source procurements.
         vendor = self.data.get("vendor_name") or ""
-        if vendor:
+        if vendor and self._should_name_vendor():
             head = f"{head} from {vendor}"
         product_desc = self.data.get("product_description") or ""
         if product_desc:
@@ -1267,10 +1312,14 @@ class NOAAFormFiller:
             is_it = self._is_it_for_fitara()
             estimated_value = self.data.get("estimated_value", "")
 
-            # Build period of performance string
-            pop_start = self.data.get("base_year_start", "")
-            pop_end = self.data.get("base_year_end", "")
-            pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
+            # Build period of performance string. Procurements with no period
+            # of performance (e.g. one-time hardware buys) render "N/A".
+            if self.data.get("no_period_of_performance"):
+                pop = "N/A"
+            else:
+                pop_start = self.data.get("base_year_start", "")
+                pop_end = self.data.get("base_year_end", "")
+                pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
 
             # IT/Non-IT totals — use `or` not `dict.get(default)` because the
             # intake JSON often has these fields as explicit null (which makes

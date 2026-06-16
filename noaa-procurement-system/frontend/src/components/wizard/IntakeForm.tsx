@@ -20,6 +20,7 @@ export interface IntakeFormValues {
   field_delegate?: string;
   base_year_start?: string;
   base_year_end?: string;
+  no_period_of_performance?: boolean;
   option_years?: number;
   delivery_schedule?: string;
   time_constraint?: string;
@@ -34,7 +35,7 @@ interface IntakeFormProps {
 }
 
 export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps) {
-  const { register, handleSubmit, formState: { errors } } = useForm<IntakeFormValues>({
+  const { register, handleSubmit, watch, formState: { errors } } = useForm<IntakeFormValues>({
     defaultValues: {
       requisition_number: initial?.requisition_number ?? '',
       procurement_name: initial?.procurement_name ?? '',
@@ -48,6 +49,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       field_delegate: initial?.field_delegate ?? '',
       base_year_start: initial?.base_year_start ?? '',
       base_year_end: initial?.base_year_end ?? '',
+      no_period_of_performance: initial?.no_period_of_performance ?? false,
       option_years: initial?.option_years ?? 0,
       delivery_schedule: initial?.delivery_schedule ?? '',
       time_constraint: initial?.time_constraint ?? '',
@@ -55,6 +57,8 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       background: initial?.background ?? '',
     },
   });
+
+  const noPop = watch('no_period_of_performance');
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
@@ -109,10 +113,15 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       <Card>
         <CardHeader><CardTitle>Period &amp; schedule</CardTitle></CardHeader>
         <CardBody className="space-y-4">
+          <label htmlFor="no_period_of_performance" className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            <input id="no_period_of_performance" type="checkbox" className="h-4 w-4 rounded border-gray-300"
+              {...register('no_period_of_performance')} />
+            No Period of Performance (e.g. one-time purchase)
+          </label>
           <div className="grid grid-cols-3 gap-4">
-            <FormField label="Base year start" htmlFor="base_year_start"><Input id="base_year_start" type="date" {...register('base_year_start')} /></FormField>
-            <FormField label="Base year end" htmlFor="base_year_end"><Input id="base_year_end" type="date" {...register('base_year_end')} /></FormField>
-            <FormField label="Option years (0–4)" htmlFor="option_years"><Input id="option_years" type="number" min={0} max={4} {...register('option_years', { valueAsNumber: true, min: 0, max: 4 })} /></FormField>
+            <FormField label="Base year start" htmlFor="base_year_start"><Input id="base_year_start" type="date" disabled={noPop} {...register('base_year_start')} /></FormField>
+            <FormField label="Base year end" htmlFor="base_year_end"><Input id="base_year_end" type="date" disabled={noPop} {...register('base_year_end')} /></FormField>
+            <FormField label="Option years (0–4)" htmlFor="option_years"><Input id="option_years" type="number" min={0} max={4} disabled={noPop} {...register('option_years', { valueAsNumber: true, min: 0, max: 4 })} /></FormField>
           </div>
           <FormField label="Delivery schedule" htmlFor="delivery_schedule"><Textarea id="delivery_schedule" {...register('delivery_schedule')} /></FormField>
           <FormField label="Time constraint" htmlFor="time_constraint"><Input id="time_constraint" {...register('time_constraint')} /></FormField>

@@ -137,8 +137,11 @@ class NOAAFormFiller:
         if self.data.get('field_delegate'):
             self._set_cell_value(summary, 'C11', self.data.get('field_delegate'))
 
-        # Period of performance
-        pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
+        # Period of performance ("N/A" when the procurement has none)
+        if self.data.get('no_period_of_performance'):
+            pop = 'N/A'
+        else:
+            pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
         self._set_cell_value(summary, 'C12', pop)
 
         # Basis for estimate
@@ -146,7 +149,11 @@ class NOAAFormFiller:
 
         # Fill Base Year sheet
         base_year = wb['Base Year']
-        self._set_cell_value(base_year, 'B2', f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}")
+        if self.data.get('no_period_of_performance'):
+            base_year_label = "BASE YEAR: N/A"
+        else:
+            base_year_label = f"BASE YEAR: {self.data.get('base_year_start', '')} - {self.data.get('base_year_end', '')}"
+        self._set_cell_value(base_year, 'B2', base_year_label)
 
         # Populate quote line items, expanding the chosen section's rows
         # whenever the quote has more items than the template provides.
@@ -758,10 +765,13 @@ Please use the template PDF and fill in the above information.
             is_it = requirement_type in ('IT', 'Services') or 'software' in self.data.get('procurement_name', '').lower()
             estimated_value = self.data.get('estimated_value', '')
 
-            # Build period of performance string
-            pop_start = self.data.get('base_year_start', '')
-            pop_end = self.data.get('base_year_end', '')
-            pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
+            # Build period of performance string ("N/A" when none)
+            if self.data.get('no_period_of_performance'):
+                pop = 'N/A'
+            else:
+                pop_start = self.data.get('base_year_start', '')
+                pop_end = self.data.get('base_year_end', '')
+                pop = f"{pop_start} to {pop_end}" if pop_start and pop_end else ""
 
             # IT/Non-IT totals
             if is_it:
@@ -906,20 +916,26 @@ Please use the template PDF and fill in the above information.
         try:
             doc = Document(template)
 
-            # Calculate approval date (2 weeks before start)
-            start_date = self.data.get('base_year_start', '')
-            approval_date = start_date
-            try:
-                from datetime import datetime, timedelta
-                for fmt in ['%m/%d/%Y', '%Y-%m-%d']:
-                    try:
-                        dt = datetime.strptime(start_date, fmt)
-                        approval_date = (dt - timedelta(days=14)).strftime('%m/%d/%Y')
-                        break
-                    except ValueError:
-                        continue
-            except Exception:
-                pass
+            # Period of performance ("N/A" when the procurement has none).
+            no_pop = bool(self.data.get('no_period_of_performance'))
+            start_date = 'N/A' if no_pop else self.data.get('base_year_start', '')
+            end_date = 'N/A' if no_pop else self.data.get('base_year_end', '')
+
+            # Calculate approval date (2 weeks before start); no start date means
+            # there is nothing to anchor to, so render "N/A".
+            approval_date = 'N/A' if no_pop else start_date
+            if not no_pop:
+                try:
+                    from datetime import datetime, timedelta
+                    for fmt in ['%m/%d/%Y', '%Y-%m-%d']:
+                        try:
+                            dt = datetime.strptime(start_date, fmt)
+                            approval_date = (dt - timedelta(days=14)).strftime('%m/%d/%Y')
+                            break
+                        except ValueError:
+                            continue
+                except Exception:
+                    pass
 
             # Format amount
             amount = self.data.get('estimated_value', '')
@@ -928,8 +944,18 @@ Please use the template PDF and fill in the above information.
             except (ValueError, AttributeError):
                 pass
 
-            # Get vendor name
-            vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
+            # Get vendor name. Procurement integrity: only name the reselling
+            # vendor on sole-source procurements; otherwise use the product/
+            # brand or procurement title so requirement docs don't bias
+            # competition toward a specific vendor.
+            if self.data.get('is_sole_source'):
+                vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
+            else:
+                vendor = (
+                    self.data.get('product_name')
+                    or self.data.get('procurement_name')
+                    or 'the selected product'
+                )
 
             # Basic replacements
             _iaa_office = _defaults.office()
@@ -942,8 +968,8 @@ Please use the template PDF and fill in the above information.
                 '<2 weeks before start date>': approval_date,
                 '<Start date>': start_date,
                 '<Start Date>': start_date,
-                '<End Date>': self.data.get('base_year_end', ''),
-                '<End date>': self.data.get('base_year_end', ''),
+                '<End Date>': end_date,
+                '<End date>': end_date,
                 # Per-team portability placeholders
                 '<IAA_POC Name>': _iaa.get('poc_name', ''),
                 '<IAA_POC Email>': _iaa.get('poc_email', ''),
@@ -1241,7 +1267,7 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
 **Contact:** {self.data.get('contact_name', '')} ({self.data.get('contact_email', '')})
 **Office:** {self.data.get('office', '')}
 **Estimated Value:** ${self.data.get('estimated_value', '')}
-**Period of Performance:** {self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}
+**Period of Performance:** {'N/A' if self.data.get('no_period_of_performance') else f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"}
 
 **Market Research Quote:** {self.data.get('quote_file', 'N/A')}
 
@@ -1312,9 +1338,13 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
             ('procurement_name', 'Procurement Name'),
             ('contact_name', 'Contact Name'),
             ('estimated_value', 'Estimated Value'),
-            ('base_year_start', 'Period of Performance Start'),
-            ('base_year_end', 'Period of Performance End'),
         ]
+        # Period of performance is only required when the procurement has one.
+        if not self.data.get('no_period_of_performance'):
+            required_fields += [
+                ('base_year_start', 'Period of Performance Start'),
+                ('base_year_end', 'Period of Performance End'),
+            ]
 
         for field, label in required_fields:
             if not self.data.get(field):

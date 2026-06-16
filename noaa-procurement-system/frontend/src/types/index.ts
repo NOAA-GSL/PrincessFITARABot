@@ -32,6 +32,7 @@ export interface IntakeData {
   base_year_start?: string | null;
   base_year_end?: string | null;
   option_years?: number | null;
+  no_period_of_performance?: boolean | null;
 
   // Cost
   estimated_value?: string | null;

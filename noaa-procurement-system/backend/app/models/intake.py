@@ -49,6 +49,10 @@ class IntakeUpdate(BaseModel):
     base_year_start: Optional[str] = None
     base_year_end: Optional[str] = None
     option_years: Optional[int] = Field(default=0, ge=0, le=4)
+    # Some procurements (e.g. one-time hardware buys) have no period of
+    # performance. When True, the start/end dates are not required and the
+    # generated forms render the PoP fields as "N/A".
+    no_period_of_performance: bool = False
 
     # Cost information
     estimated_value: Optional[str] = None
