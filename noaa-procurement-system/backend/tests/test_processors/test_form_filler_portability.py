@@ -220,6 +220,34 @@ def test_fill_iaa_attachment_b_names_vendor_when_sole_source(filler_factory) -> 
     assert "Acme Reseller Inc" in text
 
 
+def test_brand_name_justification_omits_vendor(filler_factory) -> None:
+    """A brand-name justification (sole_source_rationale_type == "1") specifies
+    the brand, not a sole vendor — the reseller name must stay off the docs even
+    though is_sole_source is True. Only genuine sole-source rationales name it."""
+    brand = filler_factory({
+        "requisition_number": "PR-AOML-BRAND",
+        "procurement_name": "UPS Replacement",
+        "vendor_name": "Colorado Uninterruptible Power Service",
+        "is_sole_source": True,
+        "sole_source_rationale_type": "1",  # Brand Name
+        "product_description": "Toshiba UPS supplied by Colorado Uninterruptible Power Service",
+    })
+    assert brand._should_name_vendor() is False
+    # Redaction at source must have scrubbed the reseller from quote text.
+    assert "Colorado Uninterruptible Power Service" not in brand.data["product_description"]
+    assert "Toshiba" in brand.data["product_description"]
+
+    # A genuine sole-source rationale still names the vendor.
+    sole = filler_factory({
+        "requisition_number": "PR-AOML-SS3",
+        "procurement_name": "Proprietary Widget",
+        "vendor_name": "Acme Reseller Inc",
+        "is_sole_source": True,
+        "sole_source_rationale_type": "3",  # Exclusive licensing / authorized reseller
+    })
+    assert sole._should_name_vendor() is True
+
+
 def test_fitara_requirements_description_omits_vendor_when_competitive(filler_factory) -> None:
     """FITARA requirements description must not append the reselling vendor on
     competitive procurements, but keeps procurement/product detail."""

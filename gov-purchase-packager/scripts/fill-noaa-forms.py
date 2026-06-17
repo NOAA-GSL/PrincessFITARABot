@@ -983,10 +983,16 @@ Please use the template PDF and fill in the above information.
                 pass
 
             # Get vendor name. Procurement integrity: only name the reselling
-            # vendor on sole-source procurements; otherwise use the product/
-            # brand or procurement title so requirement docs don't bias
-            # competition toward a specific vendor.
-            if self.data.get('is_sole_source'):
+            # vendor on a genuine sole-source procurement; otherwise use the
+            # product/brand or procurement title so requirement docs don't bias
+            # competition toward a specific vendor. A brand-name justification
+            # (sole_source_rationale_type "1") specifies the brand, not a sole
+            # vendor, so the reseller name stays off the requirement docs.
+            _name_vendor = (
+                self.data.get('is_sole_source')
+                and str(self.data.get('sole_source_rationale_type') or '') != '1'
+            )
+            if _name_vendor:
                 vendor = self.data.get('vendor_name') or self.data.get('product_name') or 'Vendor'
             else:
                 vendor = (

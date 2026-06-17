@@ -558,11 +558,18 @@ class NOAAFormFiller:
     def _should_name_vendor(self) -> bool:
         """Whether the reselling vendor may be named in requirement documents.
 
-        Naming a specific vendor on a competitive (non-sole-source) requirement
-        document can bias competition, so it is only permitted on sole-source
-        procurements, where the vendor is inherently named in the justification.
+        Naming a specific vendor on a competitive requirement document can bias
+        competition, so it is only permitted for a genuine sole-source
+        procurement. A *brand-name* justification (sole_source_rationale_type
+        "1") specifies the brand/manufacturer, not a sole vendor — the buy can
+        still be competed among resellers — so the reseller name stays off the
+        documents in that case (only the brand is named, on the Brand/Sole
+        Source form). Rationales 2 (compatibility) and 3 (exclusive licensing /
+        authorized reseller) are treated as genuine sole-source.
         """
-        return bool(self.data.get("is_sole_source"))
+        if not self.data.get("is_sole_source"):
+            return False
+        return str(self.data.get("sole_source_rationale_type") or "") != "1"
 
     # Common corporate suffixes — stripped so "Acme Reseller Inc" also redacts
     # the shortened "Acme Reseller".
