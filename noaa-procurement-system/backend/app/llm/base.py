@@ -83,7 +83,15 @@ Required fields:
 - quote_date: Date the quote was issued (MM/DD/YYYY format)
 - valid_until: Quote expiration date if provided
 - total_amount: Total cost as a number (no currency symbols)
-- line_items: Array of items with description, quantity, unit_price, and total
+- line_items: Array of items, each with:
+    - part_number: The item/part/SKU/model number for the line. This is often
+      in a column labeled "ITEM", "Item", "Item #", "Item No.", "Part #",
+      "Part No.", "SKU", "Catalog #", or "Model" and is distinct from the
+      description. Use null if the quote has no such identifier for the line.
+    - description: The item description
+    - quantity: Quantity as a number
+    - unit_price: Unit price as a number (no currency symbols)
+    - total: Line total as a number (no currency symbols)
 - period_start: Service/license start date if applicable
 - period_end: Service/license end date if applicable
 
