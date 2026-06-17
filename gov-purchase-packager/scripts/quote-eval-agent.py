@@ -46,6 +46,9 @@ Extract these fields (use null if not found):
 - product_name: Specific product or service name
 - product_description: Full description of what's being quoted
 - line_items: Array of line items, each with:
+  - part_number: The item/part/SKU/model number for the line. Often in a column
+    labeled "ITEM", "Item", "Item #", "Item No.", "Part #", "Part No.", "SKU",
+    "Catalog #", or "Model", distinct from the description. Use null if none.
   - description: Item description
   - quantity: Number of units
   - unit_price: Price per unit (number only, no $)
@@ -70,7 +73,7 @@ Return ONLY valid JSON, no other text. Example format:
   "product_manufacturer": "NETWRIX",
   "product_name": "Netwrix Endpoint Protector",
   "line_items": [
-    {{"description": "License Renewal", "quantity": 575, "unit_price": 31.59, "extended_price": 18164.25}}
+    {{"part_number": "NEP-575", "description": "License Renewal", "quantity": 575, "unit_price": 31.59, "extended_price": 18164.25}}
   ],
   "total": 18164.25,
   "period_start": "09/01/2025",
