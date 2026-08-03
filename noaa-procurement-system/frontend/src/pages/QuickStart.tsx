@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
 import type { QuickStartFormValues } from '@/components/quickstart/QuickStartForm';
