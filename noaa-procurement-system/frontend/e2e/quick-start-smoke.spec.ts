@@ -89,6 +89,11 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   await page.getByRole('button', { name: /^start$/i }).click();
 
   await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible();
+
+  // Section 508 is always reported as a gap on the review step (computeGaps
+  // seeds it unconditionally), and Generate stays disabled until it's answered.
+  await page.locator('#rev-508-yes').check();
+
   await page.getByRole('button', { name: /generate package/i }).click();
 
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
