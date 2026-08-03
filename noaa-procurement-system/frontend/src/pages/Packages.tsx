@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { Package as PackageIcon } from 'lucide-react';
 import { usePackages, useDeletePackage } from '@/hooks/usePackages';
 import { packagesApi } from '@/api/packages';

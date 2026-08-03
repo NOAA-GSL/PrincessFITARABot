@@ -1,4 +1,4 @@
-import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useParams, useLocation } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
 import { StepIndicator } from '@/components/wizard/StepIndicator';

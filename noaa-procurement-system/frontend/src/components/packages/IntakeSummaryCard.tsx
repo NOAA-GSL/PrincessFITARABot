@@ -1,5 +1,5 @@
 // src/components/packages/IntakeSummaryCard.tsx
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { formatCurrency } from '@/lib/format';

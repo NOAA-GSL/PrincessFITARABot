@@ -1,5 +1,5 @@
-import { useNavigate } from 'react-router-dom';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { CloudCog } from 'lucide-react';
 import { SplitButton } from '@/components/ui/SplitButton';
 
