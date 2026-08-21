@@ -1,0 +1,88 @@
+# Dependabot version updates for PrincessFITARABot.
+#
+# Dependabot *alerts* work without this file — the dependency graph scans
+# manifests automatically. This file adds scheduled version-update PRs so
+# transitive dependencies get patched before an advisory lands (the nanoid
+# 3.3.17 -> 3.3.18 fix in the frontend lockfile was a manual cleanup that
+# this config would have raised on its own).
+#
+# Docs: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+version: 2
+
+updates:
+  # ---- Frontend: React/Vite app (npm) ----
+  - package-ecosystem: "npm"
+    directory: "/noaa-procurement-system/frontend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      # Build/test tooling churns the most and is dev-only, so batch it into
+      # a single PR rather than one per package.
+      frontend-dev-tooling:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      # Routine runtime bumps also batch; majors stay separate (see ignore
+      # below) because they need the kind of hands-on migration the
+      # react-router v6 -> v7 -> v8 and React 19 upgrades required.
+      frontend-runtime:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Major runtime upgrades are opened deliberately, not on a schedule.
+      # Security updates ignore this rule and are still raised automatically.
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-router"
+        update-types: ["version-update:semver-major"]
+
+  # ---- Backend: FastAPI service (pip / PEP 621 pyproject.toml) ----
+  - package-ecosystem: "pip"
+    directory: "/noaa-procurement-system/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      backend-dev-tooling:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      backend-runtime:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ---- Container base images ----
+  # Covers node:22-alpine and nginx:1.27-alpine (frontend) and python:3.11-slim
+  # (backend). docker-compose.yml is deliberately not tracked: its only pinned
+  # reference is ollama/ollama:latest, which has no version for Dependabot to bump.
+  - package-ecosystem: "docker"
+    directories:
+      - "/noaa-procurement-system/frontend"
+      - "/noaa-procurement-system/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(docker)"
+    groups:
+      base-images:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
