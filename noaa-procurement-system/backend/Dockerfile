@@ -1,5 +1,5 @@
 # NOAA Procurement Backend Dockerfile
-FROM python:3.11-slim
+FROM python:3.14-slim
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -14,7 +14,7 @@ COPY pyproject.toml requirements.txt ./
 
 # Install pinned dependencies from the lockfile, then the package itself
 # without re-resolving (regenerate with: uv pip compile pyproject.toml
-# -o requirements.txt --python-version 3.11)
+# --universal -o requirements.txt)
 RUN pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir --no-deps -e .
 
