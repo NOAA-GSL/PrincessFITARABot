@@ -1,5 +1,6 @@
 """Tests for defaults models, GET /api/defaults, and PUT /api/defaults."""
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -118,8 +119,6 @@ def test_defaults_root_round_trips_example() -> None:
 
 
 # ---------------- Route tests ----------------
-
-import shutil
 
 
 @pytest.fixture

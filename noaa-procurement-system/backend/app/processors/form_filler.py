@@ -465,7 +465,7 @@ class NOAAFormFiller:
         if not template.exists():
             template = self.templates_dir / "Statement_Of_Need.docx"
         if not template.exists():
-            logger.warning(f"Statement of Need template not found")
+            logger.warning("Statement of Need template not found")
             return None
 
         output = self.output_dir / f"Statement_Of_Need-{self.req_num}.docx"
