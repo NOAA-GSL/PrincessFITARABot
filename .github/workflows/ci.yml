@@ -99,10 +99,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: noaa-procurement-system/backend/pyproject.toml
+          cache-dependency-path: noaa-procurement-system/backend/requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: |
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
 
       - name: Lint (ruff)
         run: ruff check .
