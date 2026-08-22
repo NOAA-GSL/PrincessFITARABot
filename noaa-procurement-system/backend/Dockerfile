@@ -10,10 +10,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Copy dependency files
-COPY pyproject.toml .
+COPY pyproject.toml requirements.txt ./
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -e .
+# Install pinned dependencies from the lockfile, then the package itself
+# without re-resolving (regenerate with: uv pip compile pyproject.toml
+# -o requirements.txt --python-version 3.11)
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir --no-deps -e .
 
 # Copy application code
 COPY app/ ./app/
