@@ -1,5 +1,4 @@
 """Intake data models."""
-from datetime import date
 from typing import Optional, List
 from pydantic import BaseModel, Field
 from enum import Enum

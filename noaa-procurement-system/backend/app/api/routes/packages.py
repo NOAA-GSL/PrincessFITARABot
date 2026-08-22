@@ -5,7 +5,7 @@ import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -16,7 +16,6 @@ from app.models import (
     PackageResponse,
     PackageListResponse,
     PackageStatus,
-    GeneratedDocument,
     SuccessResponse,
 )
 
