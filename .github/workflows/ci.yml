@@ -94,10 +94,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Match the python:3.11-slim base image in backend/Dockerfile
+      # Match the python:3.14-slim base image in backend/Dockerfile
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: noaa-procurement-system/backend/requirements-dev.txt
 
