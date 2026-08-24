@@ -233,7 +233,7 @@ requests==2.34.2
     #   google-cloud-bigquery
     #   google-cloud-storage
     #   google-genai
-ruff==0.15.22
+ruff==0.16.4
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.2
     # via boto3
