@@ -169,7 +169,7 @@ proto-plus==1.28.3
     #   google-api-core
     #   google-cloud-aiplatform
     #   google-cloud-resource-manager
-protobuf==6.33.6
+protobuf==7.36.0
     # via
     #   google-api-core
     #   google-cloud-aiplatform
