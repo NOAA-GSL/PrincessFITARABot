@@ -1,7 +1,7 @@
 """Intake wizard API endpoints."""
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -99,7 +99,7 @@ async def create_intake(
 
     # Use requisition number as ID (sanitized)
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
 
     # Initialize intake data with per-team defaults from defaults.json
     tm = defaults.contacts()["task_manager"]
@@ -174,7 +174,7 @@ async def update_intake(
         if value is not None:
             data[key] = value
 
-    data["updated_at"] = datetime.utcnow().isoformat()
+    data["updated_at"] = datetime.now(UTC).isoformat()
 
     save_intake(intake_id, data, sessions_dir)
 
