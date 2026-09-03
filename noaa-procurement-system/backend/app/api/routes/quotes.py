@@ -1,23 +1,23 @@
 """Quote upload and analysis API endpoints."""
 import json
 import logging
-import uuid
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Depends
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
-from app.config import get_settings, Settings
+
+from app.config import Settings, get_settings
+from app.llm import get_llm_provider
 from app.models import (
-    QuoteUploadResponse,
+    ExtractedQuoteData,
     QuoteAnalysisRequest,
     QuoteAnalysisResponse,
     QuoteListResponse,
-    ExtractedQuoteData,
+    QuoteUploadResponse,
 )
-from app.llm import get_llm_provider
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ router = APIRouter()
 @router.post("/quotes/upload", response_model=QuoteUploadResponse)
 async def upload_quote(
     file: UploadFile = File(...),
-    intake_id: Optional[str] = Form(None),
+    intake_id: str | None = Form(None),
     settings: Settings = Depends(get_settings),
 ) -> QuoteUploadResponse:
     """Upload a vendor quote PDF and persist metadata."""
@@ -75,7 +75,7 @@ async def upload_quote(
 @router.post("/quotes/{quote_id}/analyze", response_model=QuoteAnalysisResponse)
 async def analyze_quote(
     quote_id: str,
-    request: Optional[QuoteAnalysisRequest] = None,
+    request: QuoteAnalysisRequest | None = None,
     settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
     """Analyze an uploaded quote and persist the result."""

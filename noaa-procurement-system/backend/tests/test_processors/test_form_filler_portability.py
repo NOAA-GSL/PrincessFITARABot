@@ -298,7 +298,7 @@ def test_competitive_redacts_vendor_from_quote_derived_fields(filler_factory) ->
 def test_iaa_llm_prompt_excludes_vendor_when_competitive(filler_factory, monkeypatch) -> None:
     """The vendor name must never reach the LLM prompt on competitive
     procurements — instruction-only suppression is unreliable."""
-    import app.llm.factory as factory
+    from app.llm import factory
 
     captured: list[str] = []
 

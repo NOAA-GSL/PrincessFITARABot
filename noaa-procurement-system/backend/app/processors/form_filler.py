@@ -1,10 +1,10 @@
 """NOAA Form Filler - Refactored from fill-noaa-forms.py for API use."""
+import logging
 import re
 import shutil
-import logging
-from pathlib import Path
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
+from pathlib import Path
+from typing import Any
 
 from app import defaults
 
@@ -25,7 +25,7 @@ class NOAAFormFiller:
 
     def __init__(
         self,
-        intake_data: Dict[str, Any],
+        intake_data: dict[str, Any],
         output_dir: Path,
         templates_dir: Path,
     ):
@@ -38,7 +38,7 @@ class NOAAFormFiller:
         # impact) — generated once per package and reused across forms (IAA-B,
         # NOAALink, SON) so we don't make duplicate LLM calls or end up with
         # inconsistent text across documents in the same package.
-        self._ai_content_cache: Optional[Dict[str, str]] = None
+        self._ai_content_cache: dict[str, str] | None = None
 
         # Ensure output directory exists
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ class NOAAFormFiller:
         "other":     (51, 53, 54, "ODC_Other_Subtotal"),
     }
 
-    def fill_igce(self) -> Optional[Path]:
+    def fill_igce(self) -> Path | None:
         """Fill IGCE Excel template."""
         logger.info(f"Filling IGCE for {self.req_num}")
 
@@ -457,7 +457,7 @@ class NOAAFormFiller:
 
         target._p.addprevious(table._tbl)
 
-    def fill_statement_of_need(self) -> Optional[Path]:
+    def fill_statement_of_need(self) -> Path | None:
         """Fill Statement of Need Word template."""
         logger.info(f"Filling Statement of Need for {self.req_num}")
 
@@ -579,7 +579,7 @@ class NOAAFormFiller:
         re.IGNORECASE,
     )
 
-    def _redact_vendor_text(self, text: Optional[str]) -> Optional[str]:
+    def _redact_vendor_text(self, text: str | None) -> str | None:
         """Replace the reselling vendor's name with "the vendor" in free text.
 
         No-op on sole-source procurements (naming is permitted there) or when
@@ -621,7 +621,7 @@ class NOAAFormFiller:
             if isinstance(item, dict) and item.get("description"):
                 item["description"] = self._redact_vendor_text(item["description"])
 
-    def fill_iaa_attachment_b(self) -> Optional[Path]:
+    def fill_iaa_attachment_b(self) -> Path | None:
         """Fill IAA Attachment B Word template."""
         logger.info(f"Filling IAA Attachment B for {self.req_num}")
 
@@ -799,7 +799,7 @@ class NOAAFormFiller:
             logger.error(f"Failed to fill IAA Attachment B: {e}")
             return None
 
-    def _generate_iaa_ai_content(self) -> Dict[str, str]:
+    def _generate_iaa_ai_content(self) -> dict[str, str]:
         """Generate AI content for the three IAA Attachment B narrative sections.
 
         Cached on self after the first call so other fillers (NOAALink, SON)
@@ -937,6 +937,7 @@ class NOAAFormFiller:
             try:
                 import asyncio
                 import concurrent.futures
+
                 from app.llm.factory import get_llm_provider
                 llm = get_llm_provider()
 
@@ -981,7 +982,7 @@ class NOAAFormFiller:
         self._ai_content_cache = result
         return result
 
-    def fill_brand_sole_source(self) -> Optional[Path]:
+    def fill_brand_sole_source(self) -> Path | None:
         """Fill Brand/Sole Source justification form."""
         if not self.data.get("is_sole_source"):
             logger.info("Skipping Brand/Sole Source (not applicable)")
@@ -1047,7 +1048,7 @@ class NOAAFormFiller:
                 text = para.text.strip()
 
                 # Identify the three bullet point options
-                if text.startswith("Brand Name –") or text.startswith("Brand Name -"):
+                if text.startswith(("Brand Name –", "Brand Name -")):
                     if rationale_type != "1":
                         paragraphs_to_delete.extend([idx, idx+1, idx+2])
                 elif text.startswith("Compatibility to existing systems"):
@@ -1122,7 +1123,7 @@ class NOAAFormFiller:
             return True
         return self.data.get("requirement_type") == "Services"
 
-    def fill_section_508(self) -> Optional[Path]:
+    def fill_section_508(self) -> Path | None:
         """Fill Section 508 checklist PDF."""
         if self.data.get("is_it_purchase") is False:
             logger.info("Skipping Section 508 (purchase marked non-IT)")
@@ -1263,7 +1264,7 @@ class NOAAFormFiller:
         cats = explicit if explicit else self._infer_noaalink_categories()
         return {str(c).strip().lower() for c in cats if str(c).strip()}
 
-    def fill_noaalink(self) -> Optional[Path]:
+    def fill_noaalink(self) -> Path | None:
         """Fill NOAALink worksheet PDF."""
         logger.info(f"Filling NOAALink for {self.req_num}")
 
@@ -1488,7 +1489,7 @@ class NOAAFormFiller:
         except (TypeError, ValueError):
             return 0.0
 
-    def fill_fitara(self) -> Optional[Path]:
+    def fill_fitara(self) -> Path | None:
         """Fill OAR FITARA Checklist PDF form."""
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
 
@@ -1696,7 +1697,7 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to clear signature fields in {pdf_path}: {e}")
 
-    def fill_it_compliance_checklist(self) -> Optional[Path]:
+    def fill_it_compliance_checklist(self) -> Path | None:
         """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF form.
 
         CISO_Name/CISO_Phone are populated based solely on the procurement
@@ -1792,7 +1793,7 @@ class NOAAFormFiller:
             logger.error(f"Failed to fill IT Compliance Checklist: {e}")
             return None
 
-    def _set_radio_buttons(self, pdf_path: Path, choices: Dict[str, str]) -> None:
+    def _set_radio_buttons(self, pdf_path: Path, choices: dict[str, str]) -> None:
         """Set radio-button state via raw xref manipulation in PyMuPDF.
 
         Works around a fillpdf bug (silently skips radio updates due to a
@@ -1816,8 +1817,8 @@ class NOAAFormFiller:
             doc = fitz.open(str(pdf_path))
             # Per field, capture each widget's xref + its non-/Off export
             # value (read from /AP/N keys), and the parent xref (/Parent).
-            field_widgets: Dict[str, list] = {}
-            field_parents: Dict[str, int] = {}
+            field_widgets: dict[str, list] = {}
+            field_parents: dict[str, int] = {}
             for page in doc:
                 for w in page.widgets() or []:
                     name = w.field_name
@@ -1870,7 +1871,7 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to set radio buttons in {pdf_path}: {e}")
 
-    def create_package_summary(self) -> Optional[Path]:
+    def create_package_summary(self) -> Path | None:
         """Create package summary markdown file."""
         output = self.output_dir / "PACKAGE_SUMMARY.md"
 
@@ -2014,7 +2015,7 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to add signature fields to PDF: {e}")
 
-    def _convert_to_pdf(self, docx_path: Path) -> Optional[Path]:
+    def _convert_to_pdf(self, docx_path: Path) -> Path | None:
         """Convert DOCX to PDF using LibreOffice."""
         try:
             import subprocess

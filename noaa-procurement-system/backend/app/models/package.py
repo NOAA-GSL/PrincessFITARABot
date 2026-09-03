@@ -1,7 +1,7 @@
 """Package data models."""
-from typing import Optional, List
-from pydantic import BaseModel, Field
 from enum import Enum
+
+from pydantic import BaseModel, Field
 
 
 class PackageStatus(str, Enum):
@@ -36,21 +36,21 @@ class PackageResponse(BaseModel):
     requisition_number: str
     procurement_name: str
     status: PackageStatus
-    documents: List[GeneratedDocument] = Field(default_factory=list)
-    validation_passed: Optional[bool] = None
-    validation_issues: List[str] = Field(default_factory=list)
-    validation_warnings: List[str] = Field(default_factory=list)
+    documents: list[GeneratedDocument] = Field(default_factory=list)
+    validation_passed: bool | None = None
+    validation_issues: list[str] = Field(default_factory=list)
+    validation_warnings: list[str] = Field(default_factory=list)
     created_at: str
-    completed_at: Optional[str] = None
-    download_url: Optional[str] = None  # ZIP download URL
+    completed_at: str | None = None
+    download_url: str | None = None  # ZIP download URL
     # Summary fields populated by the list endpoint from the linked intake's quote
-    vendor_name: Optional[str] = None
-    total_amount: Optional[float] = None
+    vendor_name: str | None = None
+    total_amount: float | None = None
 
 
 class PackageListResponse(BaseModel):
     """Response for listing packages."""
-    packages: List[PackageResponse]
+    packages: list[PackageResponse]
     total: int
     page: int = 1
     per_page: int = 20

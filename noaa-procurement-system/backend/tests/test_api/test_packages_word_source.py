@@ -1,11 +1,11 @@
 """Tests for editable Word-original handling in package generation."""
 from pathlib import Path
 
-from app.config import get_settings
 from app.api.routes.packages import (
     add_document_with_word_source,
     documents_for_zip,
 )
+from app.config import get_settings
 
 
 def _make_pkg_files(output_dir: Path, *names: str) -> Path:

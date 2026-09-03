@@ -1,6 +1,7 @@
 """Abstract base class for LLM providers."""
 from abc import ABC, abstractmethod
-from typing import Dict, Any
+from typing import Any
+
 from app.models import ExtractedQuoteData
 
 
@@ -15,13 +16,11 @@ class LLMProvider(ABC):
     @abstractmethod
     def provider_name(self) -> str:
         """Return the provider name."""
-        pass
 
     @property
     @abstractmethod
     def model_name(self) -> str:
         """Return the model name being used."""
-        pass
 
     @abstractmethod
     async def extract_quote_data(self, pdf_text: str) -> ExtractedQuoteData:
@@ -33,13 +32,12 @@ class LLMProvider(ABC):
         Returns:
             ExtractedQuoteData with fields populated from the quote.
         """
-        pass
 
     @abstractmethod
     async def generate_content(
         self,
         template: str,
-        context: Dict[str, Any],
+        context: dict[str, Any],
         max_tokens: int = 1000
     ) -> str:
         """Generate narrative content for procurement documents.
@@ -52,14 +50,13 @@ class LLMProvider(ABC):
         Returns:
             Generated text content.
         """
-        pass
 
     @abstractmethod
     async def analyze_compliance(
         self,
         document_text: str,
         compliance_type: str
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Analyze document for compliance issues.
 
         Args:
@@ -69,7 +66,6 @@ class LLMProvider(ABC):
         Returns:
             Dictionary with compliance findings.
         """
-        pass
 
     def _get_extraction_prompt(self) -> str:
         """Get the standard prompt for quote data extraction."""

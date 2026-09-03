@@ -11,13 +11,13 @@ section "AWS authentication".
 """
 import json
 import logging
-from typing import Any, Dict
+from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
 
 from app.llm.base import LLMProvider
-from app.llm.bedrock_adapters import resolve_adapter, known_prefixes
+from app.llm.bedrock_adapters import known_prefixes, resolve_adapter
 from app.llm.factory import LLMProviderError
 from app.models import ExtractedQuoteData, LineItem
 
@@ -125,7 +125,7 @@ class BedrockProvider(LLMProvider):
     async def generate_content(
         self,
         template: str,
-        context: Dict[str, Any],
+        context: dict[str, Any],
         max_tokens: int = 1000,
     ) -> str:
         """Generate narrative content for procurement documents."""
@@ -136,7 +136,7 @@ class BedrockProvider(LLMProvider):
         self,
         document_text: str,
         compliance_type: str,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Analyze document for compliance using Bedrock."""
         prompts = {
             "FAR": (
