@@ -1,13 +1,13 @@
 """Ollama local LLM provider implementation."""
 import json
 import logging
-from typing import Dict, Any
+from typing import Any
 
 import httpx
 
+from app.config import get_settings
 from app.llm.base import LLMProvider
 from app.models import ExtractedQuoteData, LineItem
-from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 class OllamaProvider(LLMProvider):
     """Ollama local model provider for air-gapped or cost-sensitive deployments."""
 
-    def __init__(self, base_url: str = None, model: str = None):
+    def __init__(self, base_url: str | None = None, model: str | None = None):
         settings = get_settings()
         self.base_url = base_url or settings.OLLAMA_BASE_URL
         self._model = model or settings.OLLAMA_MODEL
@@ -96,7 +96,7 @@ class OllamaProvider(LLMProvider):
     async def generate_content(
         self,
         template: str,
-        context: Dict[str, Any],
+        context: dict[str, Any],
         max_tokens: int = 1000
     ) -> str:
         """Generate content using Ollama."""
@@ -107,7 +107,7 @@ class OllamaProvider(LLMProvider):
         self,
         document_text: str,
         compliance_type: str
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Analyze document for compliance using Ollama."""
         prompts = {
             "FAR": """Analyze this procurement document for FAR compliance.

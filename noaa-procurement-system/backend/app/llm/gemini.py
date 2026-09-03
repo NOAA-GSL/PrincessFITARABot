@@ -1,11 +1,11 @@
 """Google Gemini LLM provider via Google Cloud Vertex AI (google-genai SDK)."""
 import json
 import logging
-from typing import Dict, Any
+from typing import Any
 
+from app.config import get_settings
 from app.llm.base import LLMProvider
 from app.models import ExtractedQuoteData, LineItem
-from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class GeminiProvider(LLMProvider):
         GEMINI_MODEL      - Model name (default: gemini-2.5-flash)
     """
 
-    def __init__(self, project_id: str = None, location: str = None, model: str = None):
+    def __init__(self, project_id: str | None = None, location: str | None = None, model: str | None = None):
         settings = get_settings()
         self.project_id = project_id or settings.VERTEX_PROJECT_ID
         self.location = location or settings.VERTEX_LOCATION
@@ -118,7 +118,7 @@ class GeminiProvider(LLMProvider):
     async def generate_content(
         self,
         template: str,
-        context: Dict[str, Any],
+        context: dict[str, Any],
         max_tokens: int = 1000,
     ) -> str:
         """Generate procurement document content using Gemini."""
@@ -129,7 +129,7 @@ class GeminiProvider(LLMProvider):
         self,
         document_text: str,
         compliance_type: str,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Analyze a document for FAR or Section 508 compliance."""
         prompts = {
             "FAR": """Analyze this procurement document for FAR compliance.

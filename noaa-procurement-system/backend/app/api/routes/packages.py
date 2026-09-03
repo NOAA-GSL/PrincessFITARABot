@@ -5,16 +5,16 @@ import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
-from app.config import get_settings, Settings
+
+from app.config import Settings, get_settings
 from app.models import (
     PackageGenerateRequest,
-    PackageResponse,
     PackageListResponse,
+    PackageResponse,
     PackageStatus,
     SuccessResponse,
 )
@@ -214,7 +214,7 @@ def create_document_record(file_path: Path, name: str, settings: Settings) -> di
 
 def add_document_with_word_source(
     documents: list,
-    primary_path: Optional[Path],
+    primary_path: Path | None,
     name: str,
     settings: Settings,
 ) -> None:
@@ -261,7 +261,7 @@ def documents_for_zip(documents: list) -> list:
 
 def _quote_summary(
     intake_id: str, sessions_dir: Path, quotes_dir: Path
-) -> tuple[Optional[str], Optional[float]]:
+) -> tuple[str | None, float | None]:
     """Look up vendor_name + total_amount from a package's linked quote."""
     intake_file = sessions_dir / f"intake-{intake_id}.json"
     if not intake_file.exists():
@@ -361,8 +361,8 @@ async def delete_package(
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
     # Read the package's metadata first to find the linked intake (and via it, the quote).
-    intake_id: Optional[str] = None
-    quote_id: Optional[str] = None
+    intake_id: str | None = None
+    quote_id: str | None = None
     package_file = package_dir / "package.json"
     if package_file.exists():
         try:

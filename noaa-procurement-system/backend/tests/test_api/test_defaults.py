@@ -7,7 +7,6 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-
 # ---------------- Model tests ----------------
 
 def test_contact_defaults_accepts_valid() -> None:

@@ -6,8 +6,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes import defaults, files, health, intake, packages, quotes
 from app.config import get_settings
-from app.api.routes import health, intake, quotes, packages, files, defaults
 
 # Configure logging
 logging.basicConfig(

@@ -80,7 +80,7 @@ def _migrate_legacy_keys(blob: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         office["abbreviation"] = derive_abbreviation(office.get("name", ""))
         changed = True
     contacts = blob.setdefault("contacts", {})
-    for role, contact in contacts.items():
+    for contact in contacts.values():
         if isinstance(contact, dict) and "title" not in contact:
             contact["title"] = ""
             changed = True

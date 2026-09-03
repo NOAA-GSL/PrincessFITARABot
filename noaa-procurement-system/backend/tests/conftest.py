@@ -1,7 +1,7 @@
 """Shared pytest fixtures."""
 import shutil
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
 import pytest
 from fastapi.testclient import TestClient
