@@ -10,9 +10,9 @@ anyio==4.14.2
     #   httpx
     #   starlette
     #   watchfiles
-boto3==1.43.78
+boto3==1.43.82
     # via noaa-procurement-backend (pyproject.toml)
-botocore==1.43.78
+botocore==1.43.82
     # via
     #   boto3
     #   s3transfer
@@ -28,11 +28,9 @@ charset-normalizer==3.5.1
     # via
     #   reportlab
     #   requests
-click==8.4.2
+click==8.5.0
     # via uvicorn
-colorama==0.4.6 ; sys_platform == 'win32'
-    # via click
-cryptography==50.0.0
+cryptography==50.0.1
     # via google-auth
 distro==1.9.0
     # via google-genai
@@ -55,7 +53,7 @@ google-api-core==2.34.0
     #   google-cloud-core
     #   google-cloud-resource-manager
     #   google-cloud-storage
-google-auth==2.56.3
+google-auth==2.57.0
     # via
     #   google-api-core
     #   google-cloud-aiplatform
@@ -66,9 +64,9 @@ google-auth==2.56.3
     #   google-genai
 google-cloud-aiplatform==1.165.1
     # via noaa-procurement-backend (pyproject.toml)
-google-cloud-bigquery==3.43.0
+google-cloud-bigquery==3.44.0
     # via google-cloud-aiplatform
-google-cloud-core==2.6.1
+google-cloud-core==2.7.0
     # via
     #   google-cloud-bigquery
     #   google-cloud-storage
@@ -80,29 +78,29 @@ google-crc32c==1.8.0
     # via
     #   google-cloud-storage
     #   google-resumable-media
-google-genai==2.19.0
+google-genai==2.20.0
     # via
     #   noaa-procurement-backend (pyproject.toml)
     #   google-cloud-aiplatform
-google-resumable-media==2.10.1
+google-resumable-media==2.10.2
     # via
     #   google-cloud-bigquery
     #   google-cloud-storage
-googleapis-common-protos==1.75.1
+googleapis-common-protos==1.75.2
     # via
     #   google-api-core
     #   grpc-google-iam-v1
     #   grpcio-status
 grpc-google-iam-v1==0.14.5
     # via google-cloud-resource-manager
-grpcio==1.83.0
+grpcio==1.83.1
     # via
     #   google-api-core
     #   google-cloud-resource-manager
     #   googleapis-common-protos
     #   grpc-google-iam-v1
     #   grpcio-status
-grpcio-status==1.83.0
+grpcio-status==1.83.1
     # via google-api-core
 h11==0.16.0
     # via
@@ -143,7 +141,7 @@ pillow==12.3.0
     #   fillpdf
     #   pdf2image
     #   reportlab
-proto-plus==1.28.3
+proto-plus==1.28.4
     # via
     #   google-api-core
     #   google-cloud-aiplatform
@@ -163,20 +161,20 @@ pyasn1-modules==0.4.2
     # via google-auth
 pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
-pydantic==2.13.4
+pydantic==2.13.5
     # via
     #   noaa-procurement-backend (pyproject.toml)
     #   fastapi
     #   google-cloud-aiplatform
     #   google-genai
     #   pydantic-settings
-pydantic-core==2.46.4
+pydantic-core==2.46.5
     # via pydantic
 pydantic-settings==2.15.0
     # via noaa-procurement-backend (pyproject.toml)
 pymupdf==1.28.2
     # via fillpdf
-pypdf==6.16.1
+pypdf==6.16.2
     # via noaa-procurement-backend (pyproject.toml)
 python-dateutil==2.9.0.post0
     # via
