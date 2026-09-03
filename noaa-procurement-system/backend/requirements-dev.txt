@@ -33,9 +33,7 @@ charset-normalizer==3.5.1
 click==8.5.0
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
-    # via
-    #   click
-    #   pytest
+    # via pytest
 coverage==7.15.4
     # via pytest-cov
 cryptography==50.0.1
@@ -191,7 +189,7 @@ pydantic==2.13.5
     #   google-cloud-aiplatform
     #   google-genai
     #   pydantic-settings
-pydantic-core==2.48.0
+pydantic-core==2.46.5
     # via pydantic
 pydantic-settings==2.15.0
     # via noaa-procurement-backend (pyproject.toml)
