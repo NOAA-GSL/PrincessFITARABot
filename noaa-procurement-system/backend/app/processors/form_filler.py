@@ -4,7 +4,7 @@ import re
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from app import defaults
 
@@ -52,7 +52,7 @@ class NOAAFormFiller:
 
     # IGCE Base Year section layout (template defaults).
     # Each section: first item row, default last item row, subtotal row, named range.
-    _IGCE_SECTIONS = {
+    _IGCE_SECTIONS: ClassVar[dict[str, tuple[int, int, int, str]]] = {
         "equipment": (16, 23, 24, "EP_Subtotal"),
         "software":  (28, 31, 32, "SP_Subtotal"),
         "supplies":  (44, 46, 47, "ODC_MS_Subtotal"),
@@ -442,7 +442,7 @@ class NOAAFormFiller:
         try:
             table.style = "Table Grid"
         except Exception:
-            pass
+            logger.debug("Template has no 'Table Grid' style; leaving table unstyled")
         headers = ("Item/Part Number", "Description", "Quantity")
         for cell, label in zip(table.rows[0].cells, headers):
             cell.text = label
@@ -513,8 +513,8 @@ class NOAAFormFiller:
                 # below so the quote items can render as a table, not text.
                 "[Insert delivery date here]": self.data.get("delivery_schedule", ""),
                 "[Insert cost here]": "",
-                "[Insert date here]": datetime.now().strftime("%B %d, %Y"),
-                "Insert date here": datetime.now().strftime("%B %d, %Y"),
+                "[Insert date here]": datetime.now().astimezone().strftime("%B %d, %Y"),
+                "Insert date here": datetime.now().astimezone().strftime("%B %d, %Y"),
                 "[Insert Task Manager Name, Task Manager Title, Organization Name here]": poc_composite,
             }
 
@@ -681,7 +681,8 @@ class NOAAFormFiller:
             if not no_pop:
                 for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
                     try:
-                        start_dt = datetime.strptime(base_year_start, fmt)
+                        # Calendar-date arithmetic only; no time-of-day or zone involved.
+                        start_dt = datetime.strptime(base_year_start, fmt)  # noqa: DTZ007
                         approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
                         break
                     except ValueError:
@@ -966,7 +967,9 @@ class NOAAFormFiller:
                         raise out["error"]
                     return out.get("result", "")
 
-                content = _run_in_thread(lambda: llm.generate_content(prompt, {}, max_tokens=1500))
+                content = _run_in_thread(
+                    lambda llm=llm, prompt=prompt: llm.generate_content(prompt, {}, max_tokens=1500)
+                )
                 if content and content.strip():
                     result[section] = content.strip()
                     logger.info(f"IAA Attachment B: AI content generated for '{section}'")
@@ -1020,7 +1023,7 @@ class NOAAFormFiller:
                 "[DELIVERY_DATE]": self.data.get("delivery_schedule", ""),
                 "[SOLE_SOURCE_RATIONALE]": self.data.get("sole_source_rationale", ""),
                 "[RATIONALE_JUSTIFICATION]": rationale_justification,
-                "[DATE]": datetime.now().strftime("%m/%d/%Y"),
+                "[DATE]": datetime.now().astimezone().strftime("%m/%d/%Y"),
                 # Legacy placeholder replacements
                 "Insert PR number here": self.data.get("requisition_number", ""),
                 "<Description of the product or service>": self.data.get("product_description", self.data.get("procurement_name", "")),
@@ -1054,9 +1057,8 @@ class NOAAFormFiller:
                 elif text.startswith("Compatibility to existing systems"):
                     if rationale_type != "2":
                         paragraphs_to_delete.extend([idx, idx+1, idx+2])
-                elif text.startswith("Exclusive Licensing Agreement"):
-                    if rationale_type != "3":
-                        paragraphs_to_delete.extend([idx, idx+1, idx+2, idx+3, idx+4])
+                elif text.startswith("Exclusive Licensing Agreement") and rationale_type != "3":
+                    paragraphs_to_delete.extend([idx, idx+1, idx+2, idx+3, idx+4])
 
             # Delete paragraphs in reverse order to maintain indices
             for idx in sorted(set(paragraphs_to_delete), reverse=True):
@@ -1742,7 +1744,7 @@ class NOAAFormFiller:
 
             fisma_id = office.get("fisma_id", "") or self.data.get("fisma_id", "")
             office_name = office.get("name", "")
-            request_date = datetime.now().strftime("%m/%d/%Y")
+            request_date = datetime.now().astimezone().strftime("%m/%d/%Y")
 
             # Text fields — fillpdf handles these correctly.
             text_fields = {
@@ -1879,7 +1881,7 @@ class NOAAFormFiller:
 
 **Requisition Number:** {self.data.get('requisition_number', '')}
 **Procurement Name:** {self.data.get('procurement_name', '')}
-**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+**Generated:** {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S')}
 
 ---
 
@@ -2023,7 +2025,8 @@ class NOAAFormFiller:
                 ["libreoffice", "--headless", "--convert-to", "pdf",
                  "--outdir", str(docx_path.parent), str(docx_path)],
                 capture_output=True,
-                timeout=30
+                timeout=30,
+                check=False,  # returncode is inspected below
             )
             if result.returncode == 0:
                 pdf_path = docx_path.with_suffix(".pdf")

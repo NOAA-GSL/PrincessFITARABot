@@ -3,7 +3,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -44,7 +44,7 @@ async def upload_quote(
     file_path.write_bytes(content)
 
     # Persist metadata
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     metadata = {
         "quote_id": quote_id,
         "status": "uploaded",

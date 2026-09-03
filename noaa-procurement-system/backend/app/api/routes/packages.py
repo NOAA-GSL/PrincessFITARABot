@@ -3,7 +3,7 @@ import json
 import logging
 import shutil
 import zipfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -25,7 +25,7 @@ router = APIRouter()
 
 
 @router.post("/packages/generate", response_model=PackageResponse)
-async def generate_package(
+def generate_package(
     request: PackageGenerateRequest,
     background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_settings)
@@ -58,7 +58,7 @@ async def generate_package(
 
     # Create package ID
     package_id = f"pkg-{request.intake_id}"
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
 
     # Create package output directory
     output_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
@@ -102,7 +102,7 @@ async def generate_package(
     )
 
 
-async def generate_package_documents(
+def generate_package_documents(
     package_id: str,
     intake_data: dict,
     output_dir: Path,
@@ -110,7 +110,12 @@ async def generate_package_documents(
     convert_to_pdf: bool,
     settings: Settings,
 ) -> None:
-    """Background task to generate all package documents."""
+    """Background task to generate all package documents.
+
+    Deliberately synchronous: everything here (form filling, LibreOffice
+    conversion, file I/O) blocks, so Starlette runs it in a worker thread
+    instead of on the event loop.
+    """
     from app.processors.form_filler import NOAAFormFiller
 
     try:
@@ -182,7 +187,7 @@ async def generate_package_documents(
 
         package_data["status"] = PackageStatus.COMPLETED.value
         package_data["documents"] = documents
-        package_data["completed_at"] = datetime.utcnow().isoformat()
+        package_data["completed_at"] = datetime.now(UTC).isoformat()
         package_data["download_url"] = f"/api/packages/{package_id}/download"
 
         with open(package_file, "w") as f:
@@ -208,7 +213,7 @@ def create_document_record(file_path: Path, name: str, settings: Settings) -> di
         "file_type": file_path.suffix[1:],
         "file_size": file_path.stat().st_size if file_path.exists() else 0,
         "download_url": f"/api/files/{file_path.relative_to(settings.OUTPUT_DIR)}",
-        "generated_at": datetime.utcnow().isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
     }
 
 
@@ -319,7 +324,7 @@ async def list_packages(
 
 
 @router.get("/packages/{package_id}", response_model=PackageResponse)
-async def get_package(
+def get_package(
     package_id: str,
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
