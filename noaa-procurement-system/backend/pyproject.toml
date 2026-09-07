@@ -30,7 +30,7 @@ dev = [
     # Capped at the 0.15 series: ruff 0.16 expanded the default rule set
     # (import sorting, pylint rules) and flags ~245 findings here. Raise the
     # cap deliberately alongside fixing what the new defaults surface.
-    "ruff>=0.15,<0.16",
+    "ruff>=0.15,<0.17",
     "mypy>=1.8.0",
 ]
 
