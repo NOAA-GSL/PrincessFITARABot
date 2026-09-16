@@ -1,19 +1,20 @@
 """Intake wizard API endpoints."""
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
+
 from app import defaults
-from app.config import get_settings, Settings
+from app.config import Settings, get_settings
 from app.models import (
     IntakeCreate,
-    IntakeListResponse,
-    IntakeUpdate,
-    IntakeResponse,
     IntakeData,
+    IntakeListResponse,
+    IntakeResponse,
+    IntakeUpdate,
     SuccessResponse,
 )
 
@@ -98,7 +99,7 @@ async def create_intake(
 
     # Use requisition number as ID (sanitized)
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
 
     # Initialize intake data with per-team defaults from defaults.json
     tm = defaults.contacts()["task_manager"]
@@ -173,7 +174,7 @@ async def update_intake(
         if value is not None:
             data[key] = value
 
-    data["updated_at"] = datetime.utcnow().isoformat()
+    data["updated_at"] = datetime.now(UTC).isoformat()
 
     save_intake(intake_id, data, sessions_dir)
 

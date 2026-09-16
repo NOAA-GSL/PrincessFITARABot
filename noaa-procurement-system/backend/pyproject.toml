@@ -27,10 +27,11 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=4.1.0",
     "httpx>=0.26.0",
-    # Capped at the 0.15 series: ruff 0.16 expanded the default rule set
-    # (import sorting, pylint rules) and flags ~245 findings here. Raise the
-    # cap deliberately alongside fixing what the new defaults surface.
-    "ruff>=0.15,<0.16",
+    # Capped at the 0.16 series. Ruff's default rule set changes between
+    # minor versions (0.16 added import sorting, pyupgrade, pylint, datetime
+    # and async rules), so the cap is what keeps CI lint stable. Raise it
+    # deliberately and fix or ignore whatever the new defaults surface.
+    "ruff>=0.16,<0.17",
     "mypy>=1.8.0",
 ]
 
@@ -44,6 +45,16 @@ build-backend = "hatchling.build"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+ignore = [
+    # FastAPI's dependency injection idiom is `param: T = Depends(...)`;
+    # the rule against calls in default arguments fights it by design.
+    "B008",
+    # Blind `except Exception` is used deliberately at LLM/PDF boundaries to
+    # degrade gracefully. Narrowing these is tracked separately.
+    "BLE001",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

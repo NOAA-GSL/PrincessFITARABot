@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-
 NON_GSL_DEFAULTS: dict[str, Any] = {
     "office": {
         "name": "NOAA Atlantic Oceanographic and Meteorological Laboratory",

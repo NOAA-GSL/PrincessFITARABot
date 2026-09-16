@@ -6,7 +6,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-
 _PHONE_RE = re.compile(r"^\d{3}-\d{3}-\d{4}$")
 YesNo = Literal["Yes", "No"]
 SolicitationProcedures = Literal["SIMPLIFIED ACQUISITION", "FAR PART 12", "FAR PART 15"]

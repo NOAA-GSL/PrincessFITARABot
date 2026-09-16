@@ -1,7 +1,7 @@
 """Intake data models."""
-from typing import Optional, List
-from pydantic import BaseModel, Field
 from enum import Enum
+
+from pydantic import BaseModel, Field
 
 
 class ContractType(str, Enum):
@@ -26,28 +26,28 @@ class IntakeCreate(BaseModel):
 
 class IntakeUpdate(BaseModel):
     """Request model for updating intake data."""
-    procurement_name: Optional[str] = None
-    contract_type: Optional[ContractType] = None
-    requirement_type: Optional[RequirementType] = None
+    procurement_name: str | None = None
+    contract_type: ContractType | None = None
+    requirement_type: RequirementType | None = None
 
     # Contact information
-    contact_name: Optional[str] = None
-    contact_phone: Optional[str] = None
-    contact_email: Optional[str] = None
-    office: Optional[str] = None
-    field_delegate: Optional[str] = None
+    contact_name: str | None = None
+    contact_phone: str | None = None
+    contact_email: str | None = None
+    office: str | None = None
+    field_delegate: str | None = None
 
     # Wizard progress (1..4)
-    current_step: Optional[int] = Field(default=None, ge=1, le=4)
+    current_step: int | None = Field(default=None, ge=1, le=4)
 
     # Quote reference
-    quote_file: Optional[str] = None
-    quote_id: Optional[str] = None
+    quote_file: str | None = None
+    quote_id: str | None = None
 
     # Period of performance
-    base_year_start: Optional[str] = None
-    base_year_end: Optional[str] = None
-    option_years: Optional[int] = Field(default=0, ge=0, le=4)
+    base_year_start: str | None = None
+    base_year_end: str | None = None
+    option_years: int | None = Field(default=0, ge=0, le=4)
     # Some procurements (e.g. one-time hardware buys) have no period of
     # performance. When True, the start/end dates are not required and the
     # generated forms render the PoP fields as "N/A".
@@ -55,62 +55,62 @@ class IntakeUpdate(BaseModel):
     # NOAALink "type of requirement" categories — any of "Software",
     # "Hardware", "Services", "SMS". When empty, the form filler infers smart
     # defaults from the procurement data. A procurement may span several.
-    noaalink_categories: Optional[List[str]] = None
+    noaalink_categories: list[str] | None = None
 
     # Cost information
-    estimated_value: Optional[str] = None
-    delivery_schedule: Optional[str] = None
+    estimated_value: str | None = None
+    delivery_schedule: str | None = None
 
     # IT classification (drives Section 508 + FITARA routing)
     # Per FITARA policy, support/service contracts are treated as IT for FITARA
     # even when the user marks the purchase as non-IT for Section 508.
-    is_it_purchase: Optional[bool] = None
+    is_it_purchase: bool | None = None
 
     # Compliance
-    section_508_applicable: Optional[bool] = None
+    section_508_applicable: bool | None = None
     # When section_508_applicable is False, the user must indicate why:
     # "1" = component/internal replacement part with no user controls
     # "2" = no controls that fall under Section 508 technical standards
-    section_508_not_applicable_reason: Optional[str] = None
-    ict_item_name: Optional[str] = None
-    system_name: Optional[str] = None
-    faaps_number: Optional[str] = None
-    itia_number: Optional[str] = None
-    fisma_id: Optional[str] = None
+    section_508_not_applicable_reason: str | None = None
+    ict_item_name: str | None = None
+    system_name: str | None = None
+    faaps_number: str | None = None
+    itia_number: str | None = None
+    fisma_id: str | None = None
 
     # Time constraint
-    time_constraint: Optional[str] = None
+    time_constraint: str | None = None
 
     # Renewal/Sole source
-    is_renewal: Optional[bool] = False
-    is_sole_source: Optional[bool] = False
-    sole_source_rationale_type: Optional[str] = None
+    is_renewal: bool | None = False
+    is_sole_source: bool | None = False
+    sole_source_rationale_type: str | None = None
 
     # Generated content
-    purpose: Optional[str] = None
-    background: Optional[str] = None
-    technical_specifications: Optional[str] = None
-    special_requirements: Optional[str] = None
-    basis_of_estimate: Optional[str] = None
-    sole_source_rationale: Optional[str] = None
+    purpose: str | None = None
+    background: str | None = None
+    technical_specifications: str | None = None
+    special_requirements: str | None = None
+    basis_of_estimate: str | None = None
+    sole_source_rationale: str | None = None
 
     # FITARA-specific fields
-    existing_itia_number: Optional[str] = None
-    itia_expiration_date: Optional[str] = None
-    itia_approved_limit: Optional[str] = None
-    federal_acquisition_cert: Optional[str] = Field(default="FAC-COR-3")
-    ecpic_business_case: Optional[str] = None
-    non_it_description: Optional[str] = None
-    it_description: Optional[str] = None
-    mission_purpose: Optional[str] = None
-    life_cycle_it_total: Optional[str] = None
-    life_cycle_non_it_total: Optional[str] = Field(default="0")
-    acquisition_strategy: Optional[str] = None
-    requires_new_fisma: Optional[bool] = Field(default=False)
-    it_cost_breakdown: Optional[str] = Field(default="100% IT")
-    shared_service: Optional[str] = Field(default="Not offered.")
-    fitara_comment: Optional[str] = None
-    ird_number: Optional[str] = None
+    existing_itia_number: str | None = None
+    itia_expiration_date: str | None = None
+    itia_approved_limit: str | None = None
+    federal_acquisition_cert: str | None = Field(default="FAC-COR-3")
+    ecpic_business_case: str | None = None
+    non_it_description: str | None = None
+    it_description: str | None = None
+    mission_purpose: str | None = None
+    life_cycle_it_total: str | None = None
+    life_cycle_non_it_total: str | None = Field(default="0")
+    acquisition_strategy: str | None = None
+    requires_new_fisma: bool | None = Field(default=False)
+    it_cost_breakdown: str | None = Field(default="100% IT")
+    shared_service: str | None = Field(default="Not offered.")
+    fitara_comment: str | None = None
+    ird_number: str | None = None
 
 
 class IntakeData(IntakeUpdate):
@@ -138,7 +138,7 @@ class IntakeResponse(BaseModel):
 
 class IntakeListResponse(BaseModel):
     """Response model for listing intakes."""
-    intakes: List[IntakeResponse]
+    intakes: list[IntakeResponse]
     total: int
     page: int = 1
     per_page: int = 20

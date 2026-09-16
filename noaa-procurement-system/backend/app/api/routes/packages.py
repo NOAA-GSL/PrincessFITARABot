@@ -3,18 +3,18 @@ import json
 import logging
 import shutil
 import zipfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
-from app.config import get_settings, Settings
+
+from app.config import Settings, get_settings
 from app.models import (
     PackageGenerateRequest,
-    PackageResponse,
     PackageListResponse,
+    PackageResponse,
     PackageStatus,
     SuccessResponse,
 )
@@ -25,7 +25,7 @@ router = APIRouter()
 
 
 @router.post("/packages/generate", response_model=PackageResponse)
-async def generate_package(
+def generate_package(
     request: PackageGenerateRequest,
     background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_settings)
@@ -58,7 +58,7 @@ async def generate_package(
 
     # Create package ID
     package_id = f"pkg-{request.intake_id}"
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
 
     # Create package output directory
     output_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
@@ -102,7 +102,7 @@ async def generate_package(
     )
 
 
-async def generate_package_documents(
+def generate_package_documents(
     package_id: str,
     intake_data: dict,
     output_dir: Path,
@@ -110,7 +110,12 @@ async def generate_package_documents(
     convert_to_pdf: bool,
     settings: Settings,
 ) -> None:
-    """Background task to generate all package documents."""
+    """Background task to generate all package documents.
+
+    Deliberately synchronous: everything here (form filling, LibreOffice
+    conversion, file I/O) blocks, so Starlette runs it in a worker thread
+    instead of on the event loop.
+    """
     from app.processors.form_filler import NOAAFormFiller
 
     try:
@@ -182,7 +187,7 @@ async def generate_package_documents(
 
         package_data["status"] = PackageStatus.COMPLETED.value
         package_data["documents"] = documents
-        package_data["completed_at"] = datetime.utcnow().isoformat()
+        package_data["completed_at"] = datetime.now(UTC).isoformat()
         package_data["download_url"] = f"/api/packages/{package_id}/download"
 
         with open(package_file, "w") as f:
@@ -208,13 +213,13 @@ def create_document_record(file_path: Path, name: str, settings: Settings) -> di
         "file_type": file_path.suffix[1:],
         "file_size": file_path.stat().st_size if file_path.exists() else 0,
         "download_url": f"/api/files/{file_path.relative_to(settings.OUTPUT_DIR)}",
-        "generated_at": datetime.utcnow().isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
     }
 
 
 def add_document_with_word_source(
     documents: list,
-    primary_path: Optional[Path],
+    primary_path: Path | None,
     name: str,
     settings: Settings,
 ) -> None:
@@ -261,7 +266,7 @@ def documents_for_zip(documents: list) -> list:
 
 def _quote_summary(
     intake_id: str, sessions_dir: Path, quotes_dir: Path
-) -> tuple[Optional[str], Optional[float]]:
+) -> tuple[str | None, float | None]:
     """Look up vendor_name + total_amount from a package's linked quote."""
     intake_file = sessions_dir / f"intake-{intake_id}.json"
     if not intake_file.exists():
@@ -319,7 +324,7 @@ async def list_packages(
 
 
 @router.get("/packages/{package_id}", response_model=PackageResponse)
-async def get_package(
+def get_package(
     package_id: str,
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
@@ -361,8 +366,8 @@ async def delete_package(
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
     # Read the package's metadata first to find the linked intake (and via it, the quote).
-    intake_id: Optional[str] = None
-    quote_id: Optional[str] = None
+    intake_id: str | None = None
+    quote_id: str | None = None
     package_file = package_dir / "package.json"
     if package_file.exists():
         try:

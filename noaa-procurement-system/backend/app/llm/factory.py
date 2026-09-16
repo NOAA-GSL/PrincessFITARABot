@@ -1,20 +1,18 @@
 """LLM Provider factory for runtime provider selection."""
 import logging
 from functools import lru_cache
-from typing import Optional
 
-from app.llm.base import LLMProvider
 from app.config import get_settings
+from app.llm.base import LLMProvider
 
 logger = logging.getLogger(__name__)
 
 
 class LLMProviderError(Exception):
     """Raised when LLM provider cannot be initialized."""
-    pass
 
 
-def get_llm_provider(provider: Optional[str] = None) -> LLMProvider:
+def get_llm_provider(provider: str | None = None) -> LLMProvider:
     """Get LLM provider instance based on configuration.
 
     Args:

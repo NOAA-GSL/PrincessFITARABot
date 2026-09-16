@@ -1,5 +1,6 @@
 """Common response models."""
-from typing import Optional, Any, Dict
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -7,15 +8,15 @@ class SuccessResponse(BaseModel):
     """Generic success response."""
     success: bool = True
     message: str = "Operation completed successfully"
-    data: Optional[Dict[str, Any]] = None
+    data: dict[str, Any] | None = None
 
 
 class ErrorResponse(BaseModel):
     """Generic error response."""
     success: bool = False
     error: str
-    detail: Optional[str] = None
-    code: Optional[str] = None
+    detail: str | None = None
+    code: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -23,5 +24,5 @@ class HealthResponse(BaseModel):
     status: str = Field(..., description="healthy, degraded, unhealthy")
     version: str
     environment: str
-    checks: Dict[str, bool] = Field(default_factory=dict)
+    checks: dict[str, bool] = Field(default_factory=dict)
     llm_provider: str = Field(default="gemini", description="gemini | bedrock | ollama")

@@ -7,9 +7,7 @@ Adapters are pure data transforms with no I/O. Each one exposes:
 Tests pin the per-family JSON shapes so that an SDK upgrade or model-side
 schema change breaks loudly here, before reaching a manual quote upload.
 """
-from app.llm.bedrock_adapters import resolve_adapter
-from app.llm.bedrock_adapters import claude, nova, llama
-
+from app.llm.bedrock_adapters import claude, llama, nova, resolve_adapter
 
 # ----- Claude (anthropic.* on Bedrock) -----
 

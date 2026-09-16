@@ -1,6 +1,6 @@
 """Application configuration using Pydantic Settings."""
 from functools import lru_cache
-from typing import List, Optional
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,18 +21,18 @@ class Settings(BaseSettings):
 
     # API
     API_V1_PREFIX: str = "/api"
-    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:5173"]
+    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:5173"]
 
     # LLM Provider Configuration
     LLM_PROVIDER: str = "gemini"  # gemini | bedrock | ollama
     # AWS Bedrock Configuration (used when LLM_PROVIDER=bedrock)
-    BEDROCK_MODEL_ID: Optional[str] = None
+    BEDROCK_MODEL_ID: str | None = None
     AWS_REGION: str = "us-east-1"
     # Google Vertex AI Configuration
-    VERTEX_PROJECT_ID: Optional[str] = None
+    VERTEX_PROJECT_ID: str | None = None
     VERTEX_LOCATION: str = "us-central1"
     GEMINI_MODEL: str = "gemini-2.5-flash"
-    GOOGLE_APPLICATION_CREDENTIALS: Optional[str] = None
+    GOOGLE_APPLICATION_CREDENTIALS: str | None = None
     OLLAMA_BASE_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "llama3.2"
 

@@ -1,5 +1,5 @@
 """Quote data models."""
-from typing import Optional, List
+
 from pydantic import BaseModel, Field
 
 
@@ -9,25 +9,25 @@ class LineItem(BaseModel):
     quantity: int = 1
     unit_price: float
     total: float
-    part_number: Optional[str] = None
+    part_number: str | None = None
 
 
 class ExtractedQuoteData(BaseModel):
     """Data extracted from a vendor quote."""
-    quote_number: Optional[str] = None
-    vendor_name: Optional[str] = None
-    product_name: Optional[str] = None
-    product_description: Optional[str] = None
-    quote_date: Optional[str] = None
-    valid_until: Optional[str] = None
-    total_amount: Optional[float] = None
+    quote_number: str | None = None
+    vendor_name: str | None = None
+    product_name: str | None = None
+    product_description: str | None = None
+    quote_date: str | None = None
+    valid_until: str | None = None
+    total_amount: float | None = None
     currency: str = "USD"
-    line_items: List[LineItem] = Field(default_factory=list)
-    period_start: Optional[str] = None
-    period_end: Optional[str] = None
-    terms_and_conditions: Optional[str] = None
+    line_items: list[LineItem] = Field(default_factory=list)
+    period_start: str | None = None
+    period_end: str | None = None
+    terms_and_conditions: str | None = None
     confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
-    raw_text: Optional[str] = None
+    raw_text: str | None = None
 
 
 class QuoteUploadResponse(BaseModel):
@@ -50,19 +50,19 @@ class QuoteAnalysisResponse(BaseModel):
     """Response from quote analysis."""
     quote_id: str
     status: str = Field(..., description="Status: uploaded, analyzing, completed, failed")
-    extracted_data: Optional[ExtractedQuoteData] = None
-    llm_provider: Optional[str] = None
-    processing_time_ms: Optional[int] = None
-    error_message: Optional[str] = None
+    extracted_data: ExtractedQuoteData | None = None
+    llm_provider: str | None = None
+    processing_time_ms: int | None = None
+    error_message: str | None = None
 
     # Persistence + listing fields (added in PR 2)
-    intake_id: Optional[str] = None
-    filename: Optional[str] = None
-    file_size: Optional[int] = None
-    uploaded_at: Optional[str] = None
+    intake_id: str | None = None
+    filename: str | None = None
+    file_size: int | None = None
+    uploaded_at: str | None = None
 
 
 class QuoteListResponse(BaseModel):
     """Response for listing quotes by intake."""
-    quotes: List[QuoteAnalysisResponse]
+    quotes: list[QuoteAnalysisResponse]
     total: int
