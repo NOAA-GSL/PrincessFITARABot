@@ -20,7 +20,6 @@ botocore==1.43.92
     #   s3transfer
 certifi==2026.7.22
     # via
-    #   google-cloud-aiplatform
     #   httpcore
     #   httpx
     #   requests
@@ -42,8 +41,6 @@ distro==1.9.0
     # via google-genai
 dnspython==2.8.0
     # via email-validator
-docstring-parser==0.18.0
-    # via google-cloud-aiplatform
 email-validator==2.3.0
     # via noaa-procurement-backend (pyproject.toml)
 et-xmlfile==2.0.0
@@ -52,62 +49,10 @@ fastapi==0.141.1
     # via noaa-procurement-backend (pyproject.toml)
 fillpdf==0.7.3
     # via noaa-procurement-backend (pyproject.toml)
-google-api-core==2.36.0
-    # via
-    #   google-cloud-aiplatform
-    #   google-cloud-bigquery
-    #   google-cloud-core
-    #   google-cloud-resource-manager
-    #   google-cloud-storage
 google-auth==2.58.0
-    # via
-    #   google-api-core
-    #   google-cloud-aiplatform
-    #   google-cloud-bigquery
-    #   google-cloud-core
-    #   google-cloud-resource-manager
-    #   google-cloud-storage
-    #   google-genai
-google-cloud-aiplatform==1.165.1
-    # via noaa-procurement-backend (pyproject.toml)
-google-cloud-bigquery==3.45.0
-    # via google-cloud-aiplatform
-google-cloud-core==2.7.0
-    # via
-    #   google-cloud-bigquery
-    #   google-cloud-storage
-google-cloud-resource-manager==1.18.0
-    # via google-cloud-aiplatform
-google-cloud-storage==3.14.1
-    # via google-cloud-aiplatform
-google-crc32c==1.8.0
-    # via
-    #   google-cloud-storage
-    #   google-resumable-media
+    # via google-genai
 google-genai==2.23.0
-    # via
-    #   noaa-procurement-backend (pyproject.toml)
-    #   google-cloud-aiplatform
-google-resumable-media==2.10.2
-    # via
-    #   google-cloud-bigquery
-    #   google-cloud-storage
-googleapis-common-protos==1.75.3
-    # via
-    #   google-api-core
-    #   grpc-google-iam-v1
-    #   grpcio-status
-grpc-google-iam-v1==0.14.5
-    # via google-cloud-resource-manager
-grpcio==1.83.1
-    # via
-    #   google-api-core
-    #   google-cloud-resource-manager
-    #   googleapis-common-protos
-    #   grpc-google-iam-v1
-    #   grpcio-status
-grpcio-status==1.83.1
-    # via google-api-core
+    # via noaa-procurement-backend (pyproject.toml)
 h11==0.16.0
     # via
     #   httpcore
@@ -142,13 +87,8 @@ mypy-extensions==1.1.0
     # via mypy
 openpyxl==3.1.5
     # via noaa-procurement-backend (pyproject.toml)
-opentelemetry-api==1.44.0
-    # via google-api-core
 packaging==26.3
-    # via
-    #   google-cloud-aiplatform
-    #   google-cloud-bigquery
-    #   pytest
+    # via pytest
 pathspec==1.1.1
     # via mypy
 pdf2image==1.17.0
@@ -164,20 +104,6 @@ pluggy==1.6.0
     # via
     #   pytest
     #   pytest-cov
-proto-plus==1.28.4
-    # via
-    #   google-api-core
-    #   google-cloud-aiplatform
-    #   google-cloud-resource-manager
-protobuf==6.33.6
-    # via
-    #   google-api-core
-    #   google-cloud-aiplatform
-    #   google-cloud-resource-manager
-    #   googleapis-common-protos
-    #   grpc-google-iam-v1
-    #   grpcio-status
-    #   proto-plus
 pyasn1==0.6.4
     # via pyasn1-modules
 pyasn1-modules==0.4.2
@@ -188,7 +114,6 @@ pydantic==2.13.5
     # via
     #   noaa-procurement-backend (pyproject.toml)
     #   fastapi
-    #   google-cloud-aiplatform
     #   google-genai
     #   pydantic-settings
 pydantic-core==2.46.5
@@ -211,9 +136,7 @@ pytest-asyncio==1.4.0
 pytest-cov==7.1.0
     # via noaa-procurement-backend (pyproject.toml)
 python-dateutil==2.9.0.post0
-    # via
-    #   botocore
-    #   google-cloud-bigquery
+    # via botocore
 python-docx==1.2.0
     # via noaa-procurement-backend (pyproject.toml)
 python-dotenv==1.2.3
@@ -228,10 +151,7 @@ reportlab==5.0.1
     # via noaa-procurement-backend (pyproject.toml)
 requests==2.34.2
     # via
-    #   google-api-core
     #   google-auth
-    #   google-cloud-bigquery
-    #   google-cloud-storage
     #   google-genai
 ruff==0.16.6
     # via noaa-procurement-backend (pyproject.toml)
@@ -249,11 +169,8 @@ typing-extensions==4.16.0
     # via
     #   anyio
     #   fastapi
-    #   google-cloud-aiplatform
     #   google-genai
-    #   grpcio
     #   mypy
-    #   opentelemetry-api
     #   pydantic
     #   pydantic-core
     #   pytest-asyncio
