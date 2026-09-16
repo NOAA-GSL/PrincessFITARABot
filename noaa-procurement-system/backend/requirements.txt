@@ -62,7 +62,7 @@ google-auth==2.58.0
     #   google-cloud-resource-manager
     #   google-cloud-storage
     #   google-genai
-google-cloud-aiplatform==1.165.1
+google-cloud-aiplatform==2.1.0
     # via noaa-procurement-backend (pyproject.toml)
 google-cloud-bigquery==3.45.0
     # via google-cloud-aiplatform
