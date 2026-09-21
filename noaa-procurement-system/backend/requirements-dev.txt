@@ -10,7 +10,7 @@ anyio==4.15.1
     #   httpx
     #   starlette
     #   watchfiles
-ast-serialize==0.9.0
+ast-serialize==0.11.2
     # via mypy
 boto3==1.43.92
     # via noaa-procurement-backend (pyproject.toml)
@@ -33,7 +33,7 @@ click==8.5.0
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-coverage==7.16.0
+coverage==7.16.1
     # via pytest-cov
 cryptography==50.0.1
     # via google-auth
@@ -153,7 +153,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.16.6
+ruff==0.16.8
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.2
     # via boto3
