@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
+import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
 import QuickStart from '@/pages/QuickStart';
 
 const API = '*/api';
@@ -56,12 +57,25 @@ function withProviders(initialPath = '/quick-start') {
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route path="/quick-start" element={<QuickStart />} />
-          <Route path="/new/:intakeId/quotes" element={<div>WIZARD QUOTES</div>} />
+          <Route path="/new/:intakeId/items" element={<div>WIZARD ITEMS</div>} />
           <Route path="/packages/:id" element={<div>PACKAGE DETAILS</div>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+// Estimate handlers: the orchestrator seeds from the quote, then the review
+// screen reads the estimate. `ready` controls whether Generate can enable.
+function estimateHandlers(ready: boolean) {
+  const estimate = makeEstimate({
+    lines: [ready ? makePricedLine() : makeLine()],
+    seeded_from_quote_id: 'q-qs-1',
+  });
+  return [
+    http.post(`${API}/estimates/PR-QS-1/seed`, () => HttpResponse.json(estimate)),
+    http.get(`${API}/estimates/PR-QS-1`, () => HttpResponse.json(estimate)),
+  ];
 }
 
 function pdfFile() {
@@ -81,6 +95,7 @@ describe('QuickStart page — happy path', () => {
       http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
         quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
       })),
+      ...estimateHandlers(true),
     );
 
     withProviders();
@@ -90,16 +105,52 @@ describe('QuickStart page — happy path', () => {
     await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
 
     expect(await screen.findByRole('heading', { name: /review and generate/i })).toBeVisible();
+    // The estimate seeded from the quote is shown on the review screen.
+    expect(await screen.findByText('Rack server')).toBeVisible();
     // 508 is a required user choice — Generate stays disabled until set.
     expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
     // Picking "No" requires a follow-up reason; pick Yes to enable directly.
     await userEvent.click(document.getElementById("rev-508-yes") as HTMLInputElement);
-    expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled());
+  });
+
+  it('seeds the estimate from the uploaded quote, replacing any earlier one', async () => {
+    let seeded: unknown = null;
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.put(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      // Listed before the shared handlers so it wins for the seed request.
+      http.post(`${API}/estimates/PR-QS-1/seed`, async ({ request }) => {
+        seeded = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [makeLine()], seeded_from_quote_id: 'q-qs-1' }));
+      }),
+      ...estimateHandlers(false),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    await screen.findByRole('heading', { name: /review and generate/i });
+    expect(seeded).toEqual({ quote_id: 'q-qs-1', replace: true });
+    // An unpriced estimate keeps Generate disabled even after the 508 answer.
+    await userEvent.click(document.getElementById("rev-508-yes") as HTMLInputElement);
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
   });
 });
 
 describe('QuickStart page — failed analysis', () => {
-  it("redirects to /new/:intakeId/quotes when analyze returns status 'failed'", async () => {
+  it("redirects to /new/:intakeId/items when analyze returns status 'failed'", async () => {
     server.use(
       http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
       http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
@@ -114,13 +165,13 @@ describe('QuickStart page — failed analysis', () => {
     await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
     await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
 
-    expect(await screen.findByText(/wizard quotes/i)).toBeVisible();
+    expect(await screen.findByText(/wizard items/i)).toBeVisible();
   });
 });
 
 describe('QuickStart page — sparse extraction', () => {
   it('lands on review with gap markers and Generate disabled', async () => {
-    const sparseExtraction = { ...fullExtraction, total_amount: null };
+    const sparseExtraction = { ...fullExtraction, vendor_name: null };
     server.use(
       http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
       http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
@@ -128,13 +179,11 @@ describe('QuickStart page — sparse extraction', () => {
         quote_id: 'q-qs-1', status: 'completed', extracted_data: sparseExtraction,
       })),
       http.put(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
-      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json({
-        ...intakeResp,
-        data: { ...intakeResp.data, estimated_value: '' },  // sparse: no value
-      })),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
       http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
         quote_id: 'q-qs-1', status: 'completed', extracted_data: sparseExtraction,
       })),
+      ...estimateHandlers(true),
     );
 
     withProviders();
@@ -164,19 +213,20 @@ describe('QuickStart page — generate', () => {
         ...intakeResp,
         data: {
           ...intakeResp.data,
-          estimated_value: '45000',
+          estimated_value: '200.00',
           base_year_start: '2026-06-01',
           base_year_end: '2027-05-31',
           delivery_schedule: '2026-06-01',
-          itia_number: 'ITIA-0-26-0001',
+          itia_number: '',
           ict_item_name: 'Widgets',
           system_name: 'Widgets',
           section_508_applicable: true,
           is_renewal: false,
           option_years: 0,
-          current_step: 4,
+          current_step: 5,
         },
       })),
+      ...estimateHandlers(true),
       http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
         quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
       })),
@@ -209,15 +259,18 @@ describe('QuickStart page — generate', () => {
     await screen.findByRole('heading', { name: /review and generate/i });
     // 508 is a required choice; pick one before generate.
     await userEvent.click(document.getElementById("rev-508-yes") as HTMLInputElement);
+    await waitFor(() => expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled());
     await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
 
     await waitFor(() => expect(postedGenerate).toBe(true));
     expect(putIntakeBody).toMatchObject({
+      // ITIA default follows the estimate total ($200.00 is under the threshold).
       itia_number: 'ITIA-0-26-0001',
-      estimated_value: '45000',
-      current_step: 4,
+      current_step: 5,
       quote_id: 'q-qs-1',
     });
+    // The estimated value is derived by the backend and never sent by the client.
+    expect(putIntakeBody).not.toHaveProperty('estimated_value');
     expect(await screen.findByText(/package details/i)).toBeVisible();
   });
 });

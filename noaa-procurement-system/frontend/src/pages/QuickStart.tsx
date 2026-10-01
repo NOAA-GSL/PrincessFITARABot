@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isAxiosError } from 'axios';
 import { Link, useNavigate } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
@@ -11,7 +12,6 @@ import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestra
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
-import { useDefaults } from '@/hooks/useDefaults';
 import { intakeApi } from '@/api/intake';
 import { packagesApi } from '@/api/packages';
 import { Spinner } from '@/components/ui/Spinner';
@@ -31,7 +31,6 @@ export default function QuickStart() {
   const intakeQuery = useIntake(result?.intakeId);
   const quoteQuery = useQuote(result?.quoteId);
   const updateQuote = useUpdateQuote(result?.intakeId ?? '');
-  const defaultsQuery = useDefaults();
 
   async function handleStart(values: QuickStartFormValues) {
     setIsStarting(true);
@@ -45,21 +44,15 @@ export default function QuickStart() {
 
       if (r.severity === 'failed') {
         toast.error("Couldn't analyze the quote. You can retry or upload a different file.");
-        navigate(`/new/${r.intakeId}/quotes`);
+        navigate(`/new/${r.intakeId}/items`);
         return;
       }
 
-      // Fall back to built-in values if /api/defaults hasn't loaded yet —
-      // unlikely in practice (the query starts on mount with staleTime:Infinity)
-      // but keeps quick-start from blocking on a slow defaults fetch.
-      const itia = defaultsQuery.data?.itia;
       const derived = deriveIntake({
         pr: values.pr,
         ird: values.ird,
         title: values.title,
         extracted: r.extracted,
-        defaultItiaNumber: itia?.default_number ?? 'ITIA-0-26-0001',
-        itiaThresholdUsd: itia?.threshold_usd ?? 150_000,
       });
       await intakeApi.update(r.intakeId, derived);
 
@@ -68,9 +61,9 @@ export default function QuickStart() {
     } catch (err) {
       console.error('Quick-start failed:', err);
       if (r?.intakeId) {
-        // Intake was created; recover via the wizard's quote step rather than dropping the user on a fresh form.
+        // Intake was created; recover via the wizard's Items step rather than dropping the user on a fresh form.
         toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
-        navigate(`/new/${r.intakeId}/quotes`);
+        navigate(`/new/${r.intakeId}/items`);
       } else {
         // POST /intake failed before anything was created.
         toast.error('Failed to create the intake. Please try again.');
@@ -101,7 +94,12 @@ export default function QuickStart() {
       navigate(`/packages/${pkg.id}`);
     } catch (err) {
       console.error('Quick-start generate failed:', err);
-      toast.error('Generation failed. Try again, or use the full wizard.');
+      // 409 means the estimate is missing or not ready; say so instead of a generic failure.
+      if (isAxiosError(err) && err.response?.status === 409) {
+        toast.error(err.response.data?.detail ?? 'The cost estimate is not ready.');
+      } else {
+        toast.error('Generation failed. Try again, or use the full wizard.');
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -161,9 +159,8 @@ function computeGaps(extracted: ExtractedQuoteData | null | undefined): ReviewGa
   // we never default it because the call depends on what's being procured.
   const gaps: ReviewGap[] = ['section_508_applicable'];
   if (!extracted) {
-    return [...gaps, 'estimated_value', 'base_year_start', 'base_year_end', 'vendor_name'];
+    return [...gaps, 'base_year_start', 'base_year_end', 'vendor_name'];
   }
-  if (!extracted.total_amount) gaps.push('estimated_value');
   if (!extracted.period_start && !extracted.period_end) {
     gaps.push('base_year_start', 'base_year_end');
   }
