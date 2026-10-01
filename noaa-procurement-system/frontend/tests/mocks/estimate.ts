@@ -1,0 +1,59 @@
+import type { EstimateLine, EstimateResponse, PriceSource } from '@/types';
+
+export function makeSource(overrides: Partial<PriceSource> = {}): PriceSource {
+  return {
+    id: 's1',
+    source_type: 'gsa_advantage',
+    name: 'GSA Advantage',
+    reference: 'https://www.gsaadvantage.gov/item/123',
+    unit_price: 100,
+    as_of_date: '2026-09-30',
+    note: null,
+    found_by: 'user',
+    ...overrides,
+  };
+}
+
+export function makeLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
+  return {
+    id: 'l1',
+    description: 'Rack server',
+    part_number: 'RS-900',
+    manufacturer: null,
+    quantity: 2,
+    sources: [],
+    manual_unit_price: null,
+    manual_note: null,
+    selected_unit_price: null,
+    price_basis: null,
+    extended_price: null,
+    priced: false,
+    ...overrides,
+  };
+}
+
+/** A line priced from one source at $100 each. */
+export function makePricedLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
+  return makeLine({
+    sources: [makeSource()],
+    selected_unit_price: 100,
+    price_basis: 'median',
+    extended_price: 200,
+    priced: true,
+    ...overrides,
+  });
+}
+
+export function makeEstimate(overrides: Partial<EstimateResponse> = {}): EstimateResponse {
+  const lines = overrides.lines ?? [makeLine()];
+  return {
+    intake_id: 'PR-1',
+    lines,
+    seeded_from_quote_id: null,
+    created_at: '2026-10-01T00:00:00+00:00',
+    updated_at: '2026-10-01T00:00:00+00:00',
+    base_year_total: lines.reduce((sum, l) => sum + (l.extended_price ?? 0), 0),
+    ready: lines.length > 0 && lines.every((l) => l.priced),
+    ...overrides,
+  };
+}

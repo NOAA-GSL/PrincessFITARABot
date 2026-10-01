@@ -14,7 +14,7 @@ export interface IntakeData {
   contract_type: ContractType;
   requirement_type: RequirementType;
 
-  // Wizard progress (added by PR 2)
+  // Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
   current_step?: number;
 
   // Contact information
@@ -37,7 +37,7 @@ export interface IntakeData {
   // "Services", "SMS". Empty/unset -> backend infers smart defaults.
   noaalink_categories?: string[] | null;
 
-  // Cost
+  // Cost. Derived from the intake's estimate by the backend when one exists.
   estimated_value?: string | null;
   delivery_schedule?: string | null;
 
@@ -158,6 +158,72 @@ export interface QuoteListResponse {
   total: number;
 }
 
+// Estimate types -------------------------------------------------------------
+// Mirrors backend/app/models/estimate.py.
+
+export type SourceType =
+  | 'gsa_advantage'
+  | 'manufacturer_list'
+  | 'manufacturer_quote'
+  | 'commercial_catalog'
+  | 'prior_purchase'
+  | 'other';
+
+export type PriceBasis = 'median' | 'override' | 'unsourced';
+
+export interface PriceSourceInput {
+  source_type: SourceType;
+  name: string;
+  reference: string;
+  unit_price: number;
+  as_of_date: string; // ISO date
+  note?: string | null;
+}
+
+export interface PriceSource extends PriceSourceInput {
+  id: string;
+  found_by: 'user' | 'agent';
+}
+
+export interface EstimateLineInput {
+  description: string;
+  part_number?: string | null;
+  manufacturer?: string | null;
+  quantity: number;
+}
+
+export interface EstimateLineUpdate extends Partial<EstimateLineInput> {
+  manual_unit_price?: number | null;
+  manual_note?: string | null;
+}
+
+export interface EstimateLine extends EstimateLineInput {
+  id: string;
+  sources: PriceSource[];
+  manual_unit_price?: number | null;
+  manual_note?: string | null;
+  // Computed by the backend
+  selected_unit_price: number | null;
+  price_basis: PriceBasis | null;
+  extended_price: number | null;
+  priced: boolean;
+}
+
+export interface EstimateResponse {
+  intake_id: string;
+  lines: EstimateLine[];
+  seeded_from_quote_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  base_year_total: number;
+  ready: boolean;
+}
+
+export interface EstimateSeedRequest {
+  quote_id?: string | null;
+  replace?: boolean;
+}
+
 // Package types --------------------------------------------------------------
 
 export type PackageStatus =
@@ -196,7 +262,8 @@ export interface PackageResponse {
   completed_at?: string | null;
   download_url?: string | null;
 
-  // Summary fields populated by GET /packages from the linked quote
+  // Summary fields populated by GET /packages: vendor from the linked quote,
+  // total from the intake's estimate.
   vendor_name?: string | null;
   total_amount?: number | null;
 }
