@@ -1,0 +1,237 @@
+import { useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { FormField } from '@/components/ui/FormField';
+import { SourceForm } from './SourceForm';
+import { ManualPriceForm } from './ManualPriceForm';
+import { BASIS_LABELS, sourceTypeLabel } from '@/lib/estimate';
+import { formatCurrency } from '@/lib/format';
+import type { EstimateMutations } from '@/hooks/useEstimate';
+import type { EstimateLine, EstimateLineInput } from '@/types';
+
+interface EstimateLineRowProps {
+  line: EstimateLine;
+  mutations: EstimateMutations;
+}
+
+const BASIS_CLASSES: Record<string, string> = {
+  median: 'bg-green-100 text-green-800',
+  override: 'bg-amber-100 text-amber-800',
+  unsourced: 'bg-amber-100 text-amber-800',
+};
+
+export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [addingSource, setAddingSource] = useState(false);
+  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
+
+  const item = useForm<EstimateLineInput>({
+    defaultValues: {
+      description: line.description,
+      part_number: line.part_number ?? '',
+      manufacturer: line.manufacturer ?? '',
+      quantity: line.quantity,
+    },
+  });
+
+  const busy =
+    mutations.updateLine.isPending || mutations.addSource.isPending ||
+    mutations.updateSource.isPending || mutations.deleteSource.isPending ||
+    mutations.deleteLine.isPending;
+
+  return (
+    <li className="border border-gray-200 rounded-md">
+      <div className="flex items-center gap-4 px-4 py-3">
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-medium text-gray-900 truncate">{line.description}</p>
+          <p className="text-xs text-gray-500">
+            {line.part_number ? `Part # ${line.part_number} · ` : ''}Qty {line.quantity}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="text-sm text-gray-900">
+            {line.priced ? `${formatCurrency(line.selected_unit_price)} each` : 'Not priced'}
+          </p>
+          {line.price_basis && (
+            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${BASIS_CLASSES[line.price_basis]}`}>
+              {BASIS_LABELS[line.price_basis]}
+            </span>
+          )}
+        </div>
+        <Button
+          variant="ghost" size="sm"
+          aria-expanded={expanded}
+          aria-label={`${expanded ? 'Hide' : 'Show'} details for ${line.description}`}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </Button>
+      </div>
+
+      {expanded && (
+        <div className="border-t border-gray-200 px-4 py-4 space-y-6">
+          {/* Item details */}
+          <form
+            className="space-y-3"
+            onSubmit={item.handleSubmit((values) =>
+              mutations.updateLine.mutateAsync({
+                lineId: line.id,
+                data: {
+                  description: values.description,
+                  part_number: values.part_number?.trim() || null,
+                  manufacturer: values.manufacturer?.trim() || null,
+                  quantity: values.quantity,
+                },
+              }).catch(() => { /* toast handled globally */ }),
+            )}
+          >
+            <h5 className="text-sm font-semibold text-gray-700">Item</h5>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div className="md:col-span-2">
+                <FormField label="Description" htmlFor={`desc-${line.id}`} required error={item.formState.errors.description?.message}>
+                  <Input id={`desc-${line.id}`}
+                    {...item.register('description', { validate: (v) => !!v?.trim() || 'Description is required' })} />
+                </FormField>
+              </div>
+              <FormField label="Part number" htmlFor={`part-${line.id}`}>
+                <Input id={`part-${line.id}`} {...item.register('part_number')} />
+              </FormField>
+              <FormField label="Quantity" htmlFor={`qty-${line.id}`} required error={item.formState.errors.quantity?.message}>
+                <Input id={`qty-${line.id}`} type="number" min="1" step="1"
+                  {...item.register('quantity', {
+                    valueAsNumber: true,
+                    validate: (v) => (Number.isInteger(v) && v >= 1) || 'Quantity must be a whole number of at least 1',
+                  })} />
+              </FormField>
+              <div className="md:col-span-2">
+                <FormField label="Manufacturer" htmlFor={`mfr-${line.id}`}>
+                  <Input id={`mfr-${line.id}`} {...item.register('manufacturer')} />
+                </FormField>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" variant="secondary" size="sm" disabled={busy}>Save item</Button>
+            </div>
+          </form>
+
+          {/* Sources */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h5 className="text-sm font-semibold text-gray-700">Price sources</h5>
+              {!addingSource && (
+                <Button variant="secondary" size="sm" onClick={() => setAddingSource(true)}>Add source</Button>
+              )}
+            </div>
+            {line.sources.length === 0 && !addingSource && (
+              <p className="text-sm text-gray-500">No sources yet. Add at least one independent source for this item.</p>
+            )}
+            <ul className="space-y-2">
+              {line.sources.map((source) => (
+                <li key={source.id} className="text-sm">
+                  {editingSourceId === source.id ? (
+                    <SourceForm
+                      idPrefix={`src-${source.id}`}
+                      initial={source}
+                      isSubmitting={mutations.updateSource.isPending}
+                      onCancel={() => setEditingSourceId(null)}
+                      onSubmit={async (data) => {
+                        try {
+                          await mutations.updateSource.mutateAsync({ lineId: line.id, sourceId: source.id, data });
+                          setEditingSourceId(null);
+                        } catch { /* toast handled globally */ }
+                      }}
+                    />
+                  ) : (
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-gray-900">
+                          {source.name} · {formatCurrency(source.unit_price)}
+                        </p>
+                        <p className="text-xs text-gray-500 break-all">
+                          {sourceTypeLabel(source.source_type)} · as of {source.as_of_date} ·{' '}
+                          {/^https?:\/\//.test(source.reference)
+                            ? <a href={source.reference} target="_blank" rel="noreferrer" className="text-noaa-blue underline">{source.reference}</a>
+                            : source.reference}
+                        </p>
+                        {source.note && <p className="text-xs text-gray-500">{source.note}</p>}
+                      </div>
+                      <div className="flex gap-1 shrink-0">
+                        <Button variant="ghost" size="sm" onClick={() => setEditingSourceId(source.id)}>Edit</Button>
+                        <Button
+                          variant="ghost" size="sm" disabled={busy}
+                          aria-label={`Remove source ${source.name}`}
+                          onClick={() => mutations.deleteSource.mutate({ lineId: line.id, sourceId: source.id })}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {addingSource && (
+              <SourceForm
+                idPrefix={`new-src-${line.id}`}
+                isSubmitting={mutations.addSource.isPending}
+                onCancel={() => setAddingSource(false)}
+                onSubmit={async (source) => {
+                  try {
+                    await mutations.addSource.mutateAsync({ lineId: line.id, source });
+                    setAddingSource(false);
+                  } catch { /* toast handled globally */ }
+                }}
+              />
+            )}
+          </div>
+
+          {/* Price */}
+          <div className="space-y-3">
+            {line.sources.length > 0 && (
+              <p className="text-sm text-gray-700">
+                Suggested price (median of {line.sources.length === 1 ? '1 source' : `${line.sources.length} sources`}):{' '}
+                <span className="font-medium">{formatCurrency(medianOf(line))}</span>
+              </p>
+            )}
+            <ManualPriceForm
+              // Remount when the stored manual values change so the inputs reset.
+              key={`${line.manual_unit_price ?? ''}|${line.manual_note ?? ''}|${line.sources.length > 0}`}
+              line={line}
+              isSubmitting={mutations.updateLine.isPending}
+              onSave={(values) =>
+                mutations.updateLine.mutateAsync({ lineId: line.id, data: values })
+                  .then(() => undefined, () => { /* toast handled globally */ })}
+              onClear={() =>
+                mutations.updateLine.mutateAsync({
+                  lineId: line.id, data: { manual_unit_price: null, manual_note: null },
+                }).then(() => undefined, () => { /* toast handled globally */ })}
+            />
+          </div>
+
+          <div className="flex justify-end border-t border-gray-100 pt-3">
+            <Button
+              variant="ghost" size="sm" disabled={busy}
+              className="text-red-700"
+              onClick={() => {
+                if (!window.confirm(`Remove "${line.description}" from the estimate?`)) return;
+                mutations.deleteLine.mutate(line.id);
+              }}
+            >
+              <Trash2 className="h-4 w-4 mr-1" /> Remove line
+            </Button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Median of the line's source prices, mirroring the backend's suggestion. */
+function medianOf(line: EstimateLine): number {
+  const prices = line.sources.map((s) => s.unit_price).sort((a, b) => a - b);
+  const mid = Math.floor(prices.length / 2);
+  const median = prices.length % 2 === 1 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2;
+  return Math.round(median * 100) / 100;
+}
