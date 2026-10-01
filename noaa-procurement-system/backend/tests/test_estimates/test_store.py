@@ -1,0 +1,112 @@
+"""Tests for the file-backed estimate store."""
+import threading
+from pathlib import Path
+
+import pytest
+
+from app.estimates import store
+from app.models.estimate import Estimate, EstimateLine, PriceSource
+
+
+def _new(intake_id: str = "PR-1") -> Estimate:
+    return Estimate(
+        intake_id=intake_id,
+        created_at="2026-10-01T00:00:00+00:00",
+        updated_at="2026-10-01T00:00:00+00:00",
+    )
+
+
+def _source(price: float) -> PriceSource:
+    return PriceSource(
+        id="s1", source_type="gsa_advantage", name="GSA Advantage",
+        reference="https://www.gsaadvantage.gov/item/123",
+        unit_price=price, as_of_date="2026-09-30",
+    )
+
+
+def test_load_returns_none_when_missing(tmp_path: Path) -> None:
+    assert store.load(tmp_path, "PR-1") is None
+
+
+def test_mutate_creates_and_load_round_trips(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+    loaded = store.load(tmp_path, "PR-1")
+    assert loaded is not None
+    assert loaded.intake_id == "PR-1"
+    assert (tmp_path / "estimates" / "estimate-PR-1.json").exists()
+
+
+def test_mutate_passes_current_estimate_and_bumps_updated_at(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+
+    def add_line(current: Estimate | None) -> Estimate:
+        assert current is not None
+        current.lines.append(EstimateLine(id="l1", description="Widget"))
+        return current
+
+    updated = store.mutate(tmp_path, "PR-1", add_line)
+    assert [ln.id for ln in updated.lines] == ["l1"]
+    assert updated.updated_at != "2026-10-01T00:00:00+00:00"
+
+
+def test_mutate_writes_nothing_when_fn_raises(tmp_path: Path) -> None:
+    def boom(current: Estimate | None) -> Estimate:
+        raise RuntimeError("abort")
+
+    with pytest.raises(RuntimeError):
+        store.mutate(tmp_path, "PR-1", boom)
+    assert store.load(tmp_path, "PR-1") is None
+
+
+def test_concurrent_mutations_do_not_lose_updates(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+
+    def add(line_id: str) -> None:
+        def apply(current: Estimate | None) -> Estimate:
+            assert current is not None
+            current.lines.append(EstimateLine(id=line_id, description=line_id))
+            return current
+        store.mutate(tmp_path, "PR-1", apply)
+
+    threads = [threading.Thread(target=add, args=(f"l{i}",)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    loaded = store.load(tmp_path, "PR-1")
+    assert loaded is not None
+    assert sorted(ln.id for ln in loaded.lines) == sorted(f"l{i}" for i in range(20))
+
+
+def test_delete_removes_estimate_and_is_idempotent(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+    store.delete(tmp_path, "PR-1")
+    assert store.load(tmp_path, "PR-1") is None
+    store.delete(tmp_path, "PR-1")
+
+
+def test_derived_estimated_value_without_estimate(tmp_path: Path) -> None:
+    assert store.derived_estimated_value(tmp_path, "PR-1") == (False, None)
+
+
+def test_derived_estimated_value_is_none_until_ready(tmp_path: Path) -> None:
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _new()
+        estimate.lines.append(EstimateLine(id="l1", description="Widget"))
+        return estimate
+
+    store.mutate(tmp_path, "PR-1", apply)
+    assert store.derived_estimated_value(tmp_path, "PR-1") == (True, None)
+
+
+def test_derived_estimated_value_is_base_year_total_when_ready(tmp_path: Path) -> None:
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _new()
+        estimate.lines.append(
+            EstimateLine(id="l1", description="Widget", quantity=3, sources=[_source(1500.5)])
+        )
+        return estimate
+
+    store.mutate(tmp_path, "PR-1", apply)
+    assert store.derived_estimated_value(tmp_path, "PR-1") == (True, "4501.50")
