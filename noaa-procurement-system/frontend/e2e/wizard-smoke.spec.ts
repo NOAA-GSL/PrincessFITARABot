@@ -52,6 +52,37 @@ const INTAKE_WITH_QUOTE = {
   data: { ...INTAKE_NO_QUOTE.data, quote_id: QUOTE_ID },
 };
 
+// Estimate seeded from the quote: one unpriced line.
+const ESTIMATE_SEEDED = {
+  intake_id: INTAKE_ID,
+  lines: [{
+    id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
+    sources: [], manual_unit_price: null, manual_note: null,
+    selected_unit_price: null, price_basis: null, extended_price: null, priced: false,
+  }],
+  seeded_from_quote_id: QUOTE_ID,
+  created_at: '2026-05-03T00:00:00',
+  updated_at: '2026-05-03T00:00:00',
+  base_year_total: 0,
+  ready: false,
+};
+
+// The same estimate after the user adds one independent source.
+const ESTIMATE_PRICED = {
+  ...ESTIMATE_SEEDED,
+  lines: [{
+    ...ESTIMATE_SEEDED.lines[0],
+    sources: [{
+      id: 's1', source_type: 'gsa_advantage', name: 'GSA Advantage',
+      reference: 'https://www.gsaadvantage.gov/item/123', unit_price: 6100,
+      as_of_date: '2026-05-01', note: null, found_by: 'user',
+    }],
+    selected_unit_price: 6100, price_basis: 'median', extended_price: 12200, priced: true,
+  }],
+  base_year_total: 12200,
+  ready: true,
+};
+
 const PACKAGE_RESPONSE = {
   id: PKG_ID,
   intake_id: INTAKE_ID,
@@ -68,6 +99,8 @@ const PACKAGE_RESPONSE = {
 test('full wizard flow lands on PackageDetails', async ({ page }) => {
   // Track whether the quote has been selected so GET /intake/:id returns the right state
   let quoteSelected = false;
+  // null until seeded; then the seeded estimate; then the priced one
+  let estimate: typeof ESTIMATE_SEEDED | null = null;
 
   // ----- Mock backend -----
   await page.route('**/api/intake', async (route, req) => {
@@ -86,6 +119,19 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
       return;
     }
     await route.fulfill({ status: 200, json: quoteSelected ? INTAKE_WITH_QUOTE : INTAKE_NO_QUOTE });
+  });
+
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    if (estimate) await route.fulfill({ status: 200, json: estimate });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    estimate = ESTIMATE_SEEDED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/lines/l1/sources`, async (route) => {
+    estimate = ESTIMATE_PRICED;
+    await route.fulfill({ status: 200, json: estimate });
   });
 
   await page.route(`**/api/quotes?intake_id=${INTAKE_ID}`, async (route) => {
@@ -114,15 +160,27 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   await page.getByLabel(/procurement name/i).fill('E2E Procurement');
   await page.getByRole('button', { name: /next/i }).click();
 
-  // Step 2 (Compliance) — defaults are valid; just continue.
-  await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/compliance`));
-  await page.getByRole('button', { name: /next/i }).click();
-
-  // Step 3 (Quotes) — quotes are stubbed via the API; click "Use this quote".
-  await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/quotes`));
+  // Step 2 (Items) — quotes are stubbed via the API; "Use this quote" seeds the estimate.
+  await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/items`));
   await page.getByRole('button', { name: /use this quote/i }).click();
 
-  // Step 4 (Generate)
+  // Step 3 (Estimate) — Next is blocked until the line has an independent source.
+  await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/estimate`));
+  await expect(page.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  await page.getByRole('button', { name: /show details for rack server/i }).click();
+  await page.getByRole('button', { name: /^add source$/i }).click();
+  await page.getByLabel(/source name/i).fill('GSA Advantage');
+  await page.getByLabel(/link or reference/i).fill('https://www.gsaadvantage.gov/item/123');
+  await page.locator('#new-src-l1-price').fill('6100');
+  await page.getByRole('button', { name: /^add source$/i }).last().click();
+  await expect(page.getByText(/estimate is ready/i)).toBeVisible();
+  await page.getByRole('button', { name: /^next$/i }).click();
+
+  // Step 4 (Compliance) — defaults are valid; just continue.
+  await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/compliance`));
+  await page.getByRole('button', { name: /^next$/i }).click();
+
+  // Step 5 (Generate)
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/generate`));
   await page.getByRole('button', { name: /^generate$/i }).click();
 
