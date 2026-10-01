@@ -7,7 +7,7 @@ import type { QuickStartFormValues } from '@/components/quickstart/QuickStartFor
 import { QuickStartProgress } from '@/components/quickstart/QuickStartProgress';
 import { QuickStartReview } from '@/components/quickstart/QuickStartReview';
 import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/QuickStartReview';
-import { quickStartOrchestrator } from '@/lib/quickStartOrchestrator';
+import { quickStartOrchestrator, QuickStartError } from '@/lib/quickStartOrchestrator';
 import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
@@ -54,16 +54,19 @@ export default function QuickStart() {
         title: values.title,
         extracted: r.extracted,
       });
-      await intakeApi.update(r.intakeId, derived);
+      // Link the quote now, not only at Generate, so the wizard and "Reset from
+      // quote" know about it if the user leaves the review screen.
+      await intakeApi.update(r.intakeId, { ...derived, quote_id: r.quoteId });
 
       setResult(r);
       setView('review');
     } catch (err) {
       console.error('Quick-start failed:', err);
-      if (r?.intakeId) {
+      const createdIntakeId = r?.intakeId ?? (err instanceof QuickStartError ? err.intakeId : undefined);
+      if (createdIntakeId) {
         // Intake was created; recover via the wizard's Items step rather than dropping the user on a fresh form.
         toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
-        navigate(`/new/${r.intakeId}/items`);
+        navigate(`/new/${createdIntakeId}/items`);
       } else {
         // POST /intake failed before anything was created.
         toast.error('Failed to create the intake. Please try again.');

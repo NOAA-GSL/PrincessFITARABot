@@ -20,7 +20,8 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
     ird_number: ird,
     ict_item_name: title,
     system_name: title,
-    current_step: 5,
+    // Resume on Estimate: the lines seeded from the quote still need pricing.
+    current_step: 3,
     // Filled on the review screen once the estimate has a total (see deriveItiaNumber).
     itia_number: '',
     // section_508_applicable and is_sole_source intentionally left unset —

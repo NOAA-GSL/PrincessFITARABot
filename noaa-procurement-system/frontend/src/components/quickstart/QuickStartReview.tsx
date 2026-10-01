@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { EstimateEditor } from '@/components/estimate/EstimateEditor';
-import { useEstimate } from '@/hooks/useEstimate';
+import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
 import { toIsoDate } from '@/lib/dates';
 import { formatCurrency } from '@/lib/format';
@@ -52,6 +52,8 @@ export function QuickStartReview({
   const estimateQuery = useEstimate(intakeId);
   const estimateTotal = estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
   const estimateReady = estimateTotal !== null;
+  // The total describes the last saved state; wait for edits in flight to land.
+  const estimateSaving = useEstimateIsSaving(intakeId);
 
   // ITIA auto-fill follows the estimate total until the user types their own.
   const itiaDefaults = useDefaults().data?.itia;
@@ -95,7 +97,7 @@ export function QuickStartReview({
     return !intakeForm.watch(g as keyof IntakeData);
   });
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
-  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired || !estimateReady;
+  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired || !estimateReady || estimateSaving;
 
   function flagged(field: ReviewGap) {
     if (!gaps.includes(field)) return undefined;

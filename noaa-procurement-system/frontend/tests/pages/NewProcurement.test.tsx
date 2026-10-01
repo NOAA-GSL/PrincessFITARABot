@@ -89,7 +89,66 @@ describe('NewProcurement routing', () => {
   );
 });
 
+describe('NewProcurement — estimate that cannot be loaded', () => {
+  it('shows an error with a retry, and does not fall back to Items', async () => {
+    let calls = 0;
+    server.use(
+      intakeHandler(),
+      http.get(`${API}/estimates/PR-1`, () => {
+        calls += 1;
+        return calls === 1
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json(makeEstimate());
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+
+    expect(await screen.findByText(/couldn't load the cost estimate/i)).toBeInTheDocument();
+    // Offering "Use this quote" here could seed over an estimate that exists.
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('applies on the Items step too', async () => {
+    server.use(
+      intakeHandler(), noQuotes,
+      http.get(`${API}/estimates/PR-1`, () => new HttpResponse(null, { status: 500 })),
+    );
+    renderRoute('/new/PR-1/items');
+    expect(await screen.findByText(/couldn't load the cost estimate/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+  });
+});
+
 describe('NewProcurement — Items step', () => {
+  it('lets a draft saved before estimates existed reuse its chosen quote', async () => {
+    let seeded: unknown = null;
+    server.use(
+      intakeHandler({ quote_id: 'q1', current_step: 4 }), noEstimate,
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1 },
+        }],
+        total: 1,
+      })),
+      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
+        seeded = await request.json();
+        return HttpResponse.json(makeEstimate({ seeded_from_quote_id: 'q1' }));
+      }),
+      http.put(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ quote_id: 'q1', current_step: 3 }))),
+    );
+    // The old step-4 URL was Generate; the draft is sent to Items.
+    renderRoute('/new/PR-1/generate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /use this quote/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(seeded).toEqual({ quote_id: 'q1', replace: true });
+  });
+
   it('"Enter items by hand" seeds an empty estimate and moves to Estimate', async () => {
     let seeded: unknown = null;
     let put: any = null;

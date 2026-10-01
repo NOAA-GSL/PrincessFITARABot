@@ -82,7 +82,10 @@ export function ItemsStep({
               quote={q}
               isAnalyzing={analyzingId === q.quote_id}
               isSaving={savingId === q.quote_id}
-              isSelected={selectedQuoteId === q.quote_id}
+              // A quote only counts as chosen once the estimate exists. A draft
+              // saved before estimates existed still has to pick it again.
+              isSelected={hasEstimate && selectedQuoteId === q.quote_id}
+              disabled={isSubmitting}
               onAnalyze={() => handleAnalyze(q.quote_id)}
               onSave={async (data) => {
                 setSavingId(q.quote_id);

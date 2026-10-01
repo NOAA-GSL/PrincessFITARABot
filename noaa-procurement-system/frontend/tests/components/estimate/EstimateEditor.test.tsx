@@ -9,8 +9,11 @@ import { EstimateEditor } from '@/components/estimate/EstimateEditor';
 
 const API = '*/api';
 
+// The client of the most recent render, for tests that wait on in-flight saves.
+let qc: QueryClient;
+
 function renderEditor(props: Partial<React.ComponentProps<typeof EstimateEditor>> = {}) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <EstimateEditor intakeId="PR-1" {...props} />
@@ -133,15 +136,206 @@ describe('EstimateEditor', () => {
 
   it('labels the manual price as an override when the line has sources', async () => {
     server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
-      lines: [makePricedLine({ sources: [makeSource(), makeSource({ id: 's2', unit_price: 120 })] })],
+      lines: [makePricedLine({
+        sources: [makeSource(), makeSource({ id: 's2', unit_price: 120 })],
+        suggested_unit_price: 110, selected_unit_price: 110, extended_price: 220,
+      })],
     }))));
     renderEditor();
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    // The suggestion is the backend's figure, not a client-side recomputation.
     expect(screen.getByText(/suggested price \(median of 2 sources\)/i)).toHaveTextContent('$110.00');
     expect(screen.getByLabelText(/override unit price/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/override note/i)).toBeInTheDocument();
+  });
+
+  it('requires a note before applying an override', async () => {
+    let patched: unknown = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+      http.patch(`${API}/estimates/PR-1/lines/l1`, async ({ request }) => {
+        patched = await request.json();
+        return HttpResponse.json(makeEstimate({
+          lines: [makePricedLine({
+            manual_unit_price: 90, manual_note: 'Excludes rack kit',
+            selected_unit_price: 90, price_basis: 'override', extended_price: 180,
+          })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.type(screen.getByLabelText(/override unit price/i), '90');
+    await user.click(screen.getByRole('button', { name: /apply override/i }));
+    expect(await screen.findByText(/an override needs a note/i)).toBeInTheDocument();
+    expect(patched).toBeNull();
+
+    await user.type(screen.getByLabelText(/override note/i), 'Excludes rack kit');
+    await user.click(screen.getByRole('button', { name: /apply override/i }));
+    await waitFor(() => expect(patched).toEqual({ manual_unit_price: 90, manual_note: 'Excludes rack kit' }));
+    expect(await screen.findByText('Override')).toBeInTheDocument();
+  });
+
+  it('clears an override', async () => {
+    let patched: unknown = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makePricedLine({
+          manual_unit_price: 90, manual_note: 'Excludes rack kit',
+          selected_unit_price: 90, price_basis: 'override', extended_price: 180,
+        })],
+      }))),
+      http.patch(`${API}/estimates/PR-1/lines/l1`, async ({ request }) => {
+        patched = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /clear override/i }));
+    await waitFor(() => expect(patched).toEqual({ manual_unit_price: null, manual_note: null }));
+    expect(await screen.findByText('Median of sources')).toBeInTheDocument();
+  });
+
+  it('edits a source', async () => {
+    let patched: any = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+      http.patch(`${API}/estimates/PR-1/lines/l1/sources/s1`, async ({ request }) => {
+        patched = await request.json();
+        return HttpResponse.json(makeEstimate({
+          lines: [makePricedLine({
+            sources: [makeSource({ unit_price: 95 })],
+            suggested_unit_price: 95, selected_unit_price: 95, extended_price: 190,
+          })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /edit source gsa advantage/i }));
+    const price = screen.getByLabelText(/^unit price/i, { selector: '#src-s1-price' });
+    await user.clear(price);
+    await user.type(price, '95');
+    await user.click(screen.getByRole('button', { name: /save source/i }));
+
+    await waitFor(() => expect(patched).toMatchObject({ name: 'GSA Advantage', unit_price: 95 }));
+    expect(await screen.findByText('$95.00 each')).toBeInTheDocument();
+  });
+
+  it('edits a line and blocks a blank description', async () => {
+    let patched: unknown = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.patch(`${API}/estimates/PR-1/lines/l1`, async ({ request }) => {
+        patched = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [makeLine({ description: 'Rack server 2U', quantity: 3 })] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    const description = screen.getByLabelText(/^description/i, { selector: '#desc-l1' });
+    await user.clear(description);
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    expect(await screen.findByText(/description is required/i)).toBeInTheDocument();
+    expect(patched).toBeNull();
+
+    await user.type(description, 'Rack server 2U');
+    const quantity = screen.getByLabelText(/^quantity/i, { selector: '#qty-l1' });
+    await user.clear(quantity);
+    await user.type(quantity, '3');
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    await waitFor(() => expect(patched).toEqual({
+      description: 'Rack server 2U', part_number: 'RS-900', manufacturer: null, quantity: 3,
+    }));
+    expect(await screen.findByText('Rack server 2U')).toBeInTheDocument();
+  });
+
+  it('removes a line after confirmation', async () => {
+    let deleted = false;
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.delete(`${API}/estimates/PR-1/lines/l1`, () => {
+        deleted = true;
+        return HttpResponse.json(makeEstimate({ lines: [] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /remove line/i }));
+    await waitFor(() => expect(deleted).toBe(true));
+    expect(await screen.findByText(/no lines yet/i)).toBeInTheDocument();
+  });
+
+  it('offers a retry when the estimate cannot be loaded', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return calls === 1
+        ? new HttpResponse(null, { status: 500 })
+        : HttpResponse.json(makeEstimate());
+    }));
+    renderEditor();
+    await userEvent.click(await screen.findByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('keeps the newer estimate when responses arrive out of order', async () => {
+    // The second request's response (newer updated_at) lands first; the first
+    // request's older response must not overwrite it.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine(), makeLine({ id: 'l2', description: 'Rail kit' })],
+      }))),
+      http.delete(`${API}/estimates/PR-1/lines/l1`, async () => {
+        await held;
+        return HttpResponse.json(makeEstimate({
+          lines: [makeLine({ id: 'l2', description: 'Rail kit' })],
+          updated_at: '2026-10-01T00:00:01+00:00',
+        }));
+      }),
+      http.post(`${API}/estimates/PR-1/lines`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine({ id: 'l2', description: 'Rail kit' }), makeLine({ id: 'l3', description: 'Patch cable' })],
+        updated_at: '2026-10-01T00:00:02+00:00',
+      }))),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /remove line/i }));
+    await user.type(screen.getByLabelText(/^description/i, { selector: '#new-line-description' }), 'Patch cable');
+    await user.click(screen.getByRole('button', { name: /add line/i }));
+    expect(await screen.findByText('Patch cable')).toBeInTheDocument();
+    expect(qc.isMutating()).toBe(1); // the delete is still in flight
+
+    release();
+    await waitFor(() => expect(qc.isMutating()).toBe(0));
+    // The delete's older response has now been processed and was ignored.
+    expect(screen.getByText('Patch cable')).toBeInTheDocument();
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
   });
 
   it('removes a source', async () => {

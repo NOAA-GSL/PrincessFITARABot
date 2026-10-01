@@ -1,5 +1,6 @@
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { EstimateEditor } from '@/components/estimate/EstimateEditor';
+import { useEstimateIsSaving } from '@/hooks/useEstimate';
 import { WizardNav } from './WizardNav';
 
 interface EstimateStepProps {
@@ -13,6 +14,8 @@ interface EstimateStepProps {
 }
 
 export function EstimateStep({ intakeId, quoteId, ready, onNext, onBack, isSubmitting }: EstimateStepProps) {
+  // `ready` describes the last saved state; wait for edits in flight to land.
+  const isSaving = useEstimateIsSaving(intakeId);
   return (
     <div className="space-y-4">
       <Card>
@@ -23,7 +26,7 @@ export function EstimateStep({ intakeId, quoteId, ready, onNext, onBack, isSubmi
           <EstimateEditor intakeId={intakeId} quoteId={quoteId} />
         </CardBody>
       </Card>
-      <WizardNav onBack={onBack} onNext={onNext} nextDisabled={!ready} isSubmitting={isSubmitting} />
+      <WizardNav onBack={onBack} onNext={onNext} nextDisabled={!ready || isSaving} isSubmitting={isSubmitting} />
     </div>
   );
 }

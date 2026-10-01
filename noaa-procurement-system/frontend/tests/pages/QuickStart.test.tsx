@@ -149,6 +149,58 @@ describe('QuickStart page — happy path', () => {
   });
 });
 
+describe('QuickStart page — after analysis', () => {
+  it('links the quote to the intake straight away, not only at Generate', async () => {
+    let firstPut: any = null;
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.put(`${API}/intake/PR-QS-1`, async ({ request }) => {
+        firstPut ??= await request.json();
+        return HttpResponse.json(intakeResp);
+      }),
+      http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+      http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      ...estimateHandlers(false),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    await screen.findByRole('heading', { name: /review and generate/i });
+    expect(firstPut).toMatchObject({ quote_id: 'q-qs-1', current_step: 3 });
+    expect(firstPut).not.toHaveProperty('estimated_value');
+  });
+
+  it('continues in the wizard when the estimate cannot be prepared', async () => {
+    server.use(
+      http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+      http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+      http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+        quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+      })),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => new HttpResponse(null, { status: 500 })),
+    );
+
+    withProviders();
+    await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+    await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+    await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+    await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+
+    // The intake exists, so the user is not dropped back on an empty form.
+    expect(await screen.findByText(/wizard items/i)).toBeVisible();
+  });
+});
+
 describe('QuickStart page — failed analysis', () => {
   it("redirects to /new/:intakeId/items when analyze returns status 'failed'", async () => {
     server.use(
@@ -223,7 +275,7 @@ describe('QuickStart page — generate', () => {
           section_508_applicable: true,
           is_renewal: false,
           option_years: 0,
-          current_step: 5,
+          current_step: 3,
         },
       })),
       ...estimateHandlers(true),
@@ -266,7 +318,7 @@ describe('QuickStart page — generate', () => {
     expect(putIntakeBody).toMatchObject({
       // ITIA default follows the estimate total ($200.00 is under the threshold).
       itia_number: 'ITIA-0-26-0001',
-      current_step: 5,
+      current_step: 3,
       quote_id: 'q-qs-1',
     });
     // The estimated value is derived by the backend and never sent by the client.

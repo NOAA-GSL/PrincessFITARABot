@@ -24,6 +24,7 @@ export function makeLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
     sources: [],
     manual_unit_price: null,
     manual_note: null,
+    suggested_unit_price: null,
     selected_unit_price: null,
     price_basis: null,
     extended_price: null,
@@ -36,6 +37,7 @@ export function makeLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
 export function makePricedLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
   return makeLine({
     sources: [makeSource()],
+    suggested_unit_price: 100,
     selected_unit_price: 100,
     price_basis: 'median',
     extended_price: 200,

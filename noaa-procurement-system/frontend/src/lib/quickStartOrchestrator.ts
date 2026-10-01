@@ -23,6 +23,17 @@ export interface OrchestratorInput {
   onProgress: (step: ProgressStep) => void;
 }
 
+/** A failure after the intake was created; carries its ID so the UI can recover. */
+export class QuickStartError extends Error {
+  readonly intakeId: string;
+
+  constructor(message: string, intakeId: string) {
+    super(message);
+    this.name = 'QuickStartError';
+    this.intakeId = intakeId;
+  }
+}
+
 export function classifySeverity(quoteAnalysis: QuoteAnalysisResponse): Severity {
   if (quoteAnalysis.status === 'failed') return 'failed';
   const extracted = quoteAnalysis.extracted_data;
@@ -54,7 +65,11 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   // Seed the estimate with the quote's items. Prices are not copied; the user
   // prices each line from independent sources on the review screen.
   if (severity !== 'failed') {
-    await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+    try {
+      await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+    } catch {
+      throw new QuickStartError('Could not prepare the estimate from the quote.', intake.id);
+    }
   }
 
   return {

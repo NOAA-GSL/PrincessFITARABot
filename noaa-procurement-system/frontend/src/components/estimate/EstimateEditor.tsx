@@ -35,8 +35,13 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
       </div>
     );
   }
-  if (estimateQuery.error) {
-    return <p className="text-sm text-red-700">Couldn't load the estimate. Refresh to retry.</p>;
+  if (estimateQuery.data === undefined) {
+    return (
+      <div className="flex items-center gap-3 text-sm text-red-700" role="alert">
+        Couldn't load the estimate.
+        <Button variant="secondary" size="sm" onClick={() => estimateQuery.refetch()}>Retry</Button>
+      </div>
+    );
   }
   const estimate = estimateQuery.data;
   if (!estimate) {
@@ -84,12 +89,12 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
           </div>
         </dl>
         {estimate.ready ? (
-          <p className="flex items-center gap-2 text-sm text-green-700">
-            <CheckCircle2 className="h-4 w-4" /> Estimate is ready.
+          <p className="flex items-center gap-2 text-sm text-green-700" role="status">
+            <CheckCircle2 className="h-4 w-4" aria-hidden /> Estimate is ready.
           </p>
         ) : (
-          <p className="flex items-center gap-2 text-sm text-amber-700">
-            <AlertTriangle className="h-4 w-4" />
+          <p className="flex items-center gap-2 text-sm text-amber-700" role="status">
+            <AlertTriangle className="h-4 w-4" aria-hidden />
             {estimate.lines.length === 0
               ? 'Add at least one line.'
               : 'Every line needs a cited source, or a price with a reason.'}

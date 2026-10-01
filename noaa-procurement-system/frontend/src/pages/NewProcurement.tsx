@@ -10,6 +10,7 @@ import { ItemsStep } from '@/components/wizard/ItemsStep';
 import { EstimateStep } from '@/components/wizard/EstimateStep';
 import { GenerateStep } from '@/components/wizard/GenerateStep';
 import { Spinner } from '@/components/ui/Spinner';
+import { Button } from '@/components/ui/Button';
 import { packagesApi } from '@/api/packages';
 import { intakeApi } from '@/api/intake';
 import { toast } from '@/lib/toast';
@@ -37,11 +38,24 @@ export default function NewProcurement() {
   const updateIntake = useUpdateIntake(intakeId ?? '');
   const estimateMutations = useEstimateMutations(intakeId ?? '');
 
-  if (intakeId && (intakeQuery.isLoading || estimateQuery.isLoading)) {
+  if (intakeId && (intakeQuery.isPending || estimateQuery.isPending)) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
   }
-  if (intakeId && intakeQuery.error) {
+  // Only a failed first load blocks the page. A failed background refetch keeps
+  // showing what is already loaded rather than discarding the user's work.
+  if (intakeId && intakeQuery.error && !intakeQuery.data) {
     return <div className="text-sm text-red-700">Couldn't load intake. Refresh to retry.</div>;
+  }
+  // `null` means the intake has no estimate; `undefined` means we could not find
+  // out. Never treat the second as the first: the Items step would then offer to
+  // seed a new estimate over one that exists.
+  if (intakeId && step > 1 && estimateQuery.data === undefined) {
+    return (
+      <div className="flex items-center gap-3 text-sm text-red-700" role="alert">
+        Couldn't load the cost estimate.
+        <Button variant="secondary" size="sm" onClick={() => estimateQuery.refetch()}>Retry</Button>
+      </div>
+    );
   }
 
   const intake = intakeQuery.data;
@@ -106,16 +120,32 @@ export default function NewProcurement() {
     }
   }
 
+  async function handleItemsNext() {
+    try {
+      await goToEstimate();
+    } catch {
+      // mutation onError handles toast
+    }
+  }
+
   async function handleEstimateNext() {
     if (!intakeId) return;
-    await updateIntake.mutateAsync({ current_step: 4 });
-    navigate(currentStepToUrl(intakeId, 4));
+    try {
+      await updateIntake.mutateAsync({ current_step: 4 });
+      navigate(currentStepToUrl(intakeId, 4));
+    } catch {
+      // mutation onError handles toast
+    }
   }
 
   async function handleComplianceSubmit(values: ComplianceFormValues) {
     if (!intakeId) return;
-    await updateIntake.mutateAsync({ ...values, current_step: 5 });
-    navigate(currentStepToUrl(intakeId, 5));
+    try {
+      await updateIntake.mutateAsync({ ...values, current_step: 5 });
+      navigate(currentStepToUrl(intakeId, 5));
+    } catch {
+      // mutation onError handles toast
+    }
   }
 
   async function handleGenerate(flags: { include_sole_source: boolean; convert_to_pdf: boolean }) {
@@ -128,6 +158,8 @@ export default function NewProcurement() {
       // 409 means the estimate is missing or not ready.
       if (isAxiosError(err) && err.response?.status === 409) {
         toast.error(err.response.data?.detail ?? 'The cost estimate is not ready.');
+        // What we have cached said otherwise, so reload it.
+        estimateQuery.refetch();
         navigate(currentStepToUrl(intakeId, 3));
       } else {
         toast.error('Generation failed. Please try again.');
@@ -158,7 +190,7 @@ export default function NewProcurement() {
           hasEstimate={!!estimate}
           onQuoteSelected={handleQuoteSelected}
           onEnterByHand={handleEnterByHand}
-          onNext={() => goToEstimate()}
+          onNext={handleItemsNext}
           onBack={() => navigate(currentStepToUrl(intakeId!, 1))}
           isSubmitting={stepBusy}
         />

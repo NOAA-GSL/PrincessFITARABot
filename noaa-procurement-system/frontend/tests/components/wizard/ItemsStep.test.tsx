@@ -76,6 +76,20 @@ describe('ItemsStep', () => {
     expect(onSelected).toHaveBeenCalledWith('q1');
   });
 
+  it('lets a draft with a quote already chosen, but no estimate yet, use that quote', async () => {
+    const onSelected = vi.fn();
+    server.use(completedQuote);
+    renderStep({ selectedQuoteId: 'q1', hasEstimate: false, onQuoteSelected: onSelected });
+    await userEvent.click(await screen.findByRole('button', { name: /use this quote/i }));
+    expect(onSelected).toHaveBeenCalledWith('q1');
+  });
+
+  it('shows the chosen quote as selected once the estimate exists', async () => {
+    server.use(completedQuote);
+    renderStep({ selectedQuoteId: 'q1', hasEstimate: true });
+    expect(await screen.findByRole('button', { name: /^selected$/i })).toBeDisabled();
+  });
+
   it('explains that quote prices are not used in the estimate', async () => {
     server.use(noQuotes);
     renderStep();

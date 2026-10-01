@@ -203,6 +203,8 @@ export interface EstimateLine extends EstimateLineInput {
   manual_unit_price?: number | null;
   manual_note?: string | null;
   // Computed by the backend
+  /** Median of the source prices, whether or not it has been overridden. */
+  suggested_unit_price: number | null;
   selected_unit_price: number | null;
   price_basis: PriceBasis | null;
   extended_price: number | null;
@@ -263,7 +265,7 @@ export interface PackageResponse {
   download_url?: string | null;
 
   // Summary fields populated by GET /packages: vendor from the linked quote,
-  // total from the intake's estimate.
+  // total from the estimate as it stood when the package was generated.
   vendor_name?: string | null;
   total_amount?: number | null;
 }

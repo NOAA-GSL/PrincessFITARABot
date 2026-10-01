@@ -6,6 +6,16 @@ export function formatCurrency(value: number | null | undefined): string {
   }).format(value);
 }
 
+/**
+ * Format an intake's `estimated_value`, which the backend sends as a string
+ * ("12200.00"). Falls back to the raw text for values that are not numeric.
+ */
+export function formatEstimatedValue(value: string | null | undefined): string {
+  if (value === null || value === undefined || value.trim() === '') return '—';
+  const n = Number(value.replace(/,/g, ''));
+  return Number.isFinite(n) ? formatCurrency(n) : `$${value}`;
+}
+
 export function formatDate(value: string | null | undefined): string {
   if (!value) return '—';
   const d = new Date(value);

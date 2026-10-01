@@ -11,12 +11,14 @@ interface QuoteCardProps {
   isAnalyzing: boolean;
   isSaving: boolean;
   isSelected: boolean;
+  /** Disables "Use this quote" while a previous choice is still being saved. */
+  disabled?: boolean;
   onAnalyze: () => void;
   onSave: (data: ExtractedQuoteData) => void;
   onUse: () => void;
 }
 
-export function QuoteCard({ quote, isAnalyzing, isSaving, isSelected, onAnalyze, onSave, onUse }: QuoteCardProps) {
+export function QuoteCard({ quote, isAnalyzing, isSaving, isSelected, disabled, onAnalyze, onSave, onUse }: QuoteCardProps) {
   const [expanded, setExpanded] = useState(false);
   const status = isAnalyzing ? 'analyzing' : quote.status;
 
@@ -44,7 +46,7 @@ export function QuoteCard({ quote, isAnalyzing, isSaving, isSelected, onAnalyze,
                   {expanded ? <ChevronUp className="h-3 w-3 mr-1" /> : <ChevronDown className="h-3 w-3 mr-1" />}
                   {expanded ? 'Collapse' : 'Edit'}
                 </Button>
-                <Button size="sm" onClick={onUse} disabled={isSelected}>{isSelected ? 'Selected' : 'Use this quote'}</Button>
+                <Button size="sm" onClick={onUse} disabled={isSelected || disabled}>{isSelected ? 'Selected' : 'Use this quote'}</Button>
               </>
             )}
           </div>

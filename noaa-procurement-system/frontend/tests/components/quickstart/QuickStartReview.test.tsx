@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -16,7 +16,7 @@ const intakeFull: IntakeData = {
   procurement_name: 'Widgets',
   contract_type: 'FFP',
   requirement_type: 'IT',
-  current_step: 5,
+  current_step: 3,
   ird_number: '',
   ict_item_name: 'Widgets',
   system_name: 'Widgets',
@@ -55,6 +55,8 @@ function renderReview(
 ) {
   server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(estimate)));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Lets a test change the estimate after mount, as an edit in the editor would.
+  setEstimate = (next) => act(() => { qc.setQueryData(['estimate', 'PR-1'], next); });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
@@ -72,6 +74,8 @@ function renderReview(
     </QueryClientProvider>,
   );
 }
+
+let setEstimate: (next: EstimateResponse) => void = () => {};
 
 const generateButton = () => screen.getByRole('button', { name: /generate package/i });
 
@@ -193,10 +197,30 @@ describe('QuickStartReview — ITIA auto-fill', () => {
     expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-9-26-0042');
   });
 
-  it('does not overwrite an ITIA number the user typed', async () => {
+  it('does not overwrite an ITIA number the user typed when the total changes', async () => {
     renderReview({}, unreadyEstimate);
     await screen.findByText('Rack server');
     await userEvent.type(screen.getByLabelText(/itia number/i), 'ITIA-MINE');
+
+    // The estimate becomes ready under the threshold; an untouched field would
+    // now be filled with the default.
+    setEstimate(readyEstimate);
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200.00'));
     expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-MINE');
+  });
+
+  it('follows the total as it changes: default below the threshold, empty above it', async () => {
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
+
+    setEstimate(readyEstimate);
+    await waitFor(() => expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-0-26-0001'));
+
+    setEstimate(makeEstimate({
+      lines: [makePricedLine({ selected_unit_price: 100_000, extended_price: 200_000 })],
+    }));
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200,000.00'));
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
   });
 });

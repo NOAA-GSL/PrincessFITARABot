@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -8,6 +8,7 @@ import { SourceForm } from './SourceForm';
 import { ManualPriceForm } from './ManualPriceForm';
 import { BASIS_LABELS, sourceTypeLabel } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
+import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
 import type { EstimateLine, EstimateLineInput } from '@/types';
 
@@ -27,14 +28,19 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
   const [addingSource, setAddingSource] = useState(false);
   const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
 
+  // `values` keeps the form in step with the line when it changes from outside
+  // this row (a refetch, another tab) without discarding what the user is typing.
+  const itemValues = useMemo<EstimateLineInput>(() => ({
+    description: line.description,
+    part_number: line.part_number ?? '',
+    manufacturer: line.manufacturer ?? '',
+    quantity: line.quantity,
+  }), [line.description, line.part_number, line.manufacturer, line.quantity]);
   const item = useForm<EstimateLineInput>({
-    defaultValues: {
-      description: line.description,
-      part_number: line.part_number ?? '',
-      manufacturer: line.manufacturer ?? '',
-      quantity: line.quantity,
-    },
+    values: itemValues,
+    resetOptions: { keepDirtyValues: true },
   });
+  const hasManualPrice = line.manual_unit_price != null;
 
   const busy =
     mutations.updateLine.isPending || mutations.addSource.isPending ||
@@ -84,14 +90,17 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
                   manufacturer: values.manufacturer?.trim() || null,
                   quantity: values.quantity,
                 },
-              }).catch(() => { /* toast handled globally */ }),
+              }).then(
+                () => { item.reset(values); toast.success('Item saved'); },
+                () => { /* toast handled globally */ },
+              ),
             )}
           >
             <h5 className="text-sm font-semibold text-gray-700">Item</h5>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="md:col-span-2">
                 <FormField label="Description" htmlFor={`desc-${line.id}`} required error={item.formState.errors.description?.message}>
-                  <Input id={`desc-${line.id}`}
+                  <Input id={`desc-${line.id}`} hasError={!!item.formState.errors.description}
                     {...item.register('description', { validate: (v) => !!v?.trim() || 'Description is required' })} />
                 </FormField>
               </div>
@@ -99,7 +108,7 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
                 <Input id={`part-${line.id}`} {...item.register('part_number')} />
               </FormField>
               <FormField label="Quantity" htmlFor={`qty-${line.id}`} required error={item.formState.errors.quantity?.message}>
-                <Input id={`qty-${line.id}`} type="number" min="1" step="1"
+                <Input id={`qty-${line.id}`} type="number" min="1" step="1" hasError={!!item.formState.errors.quantity}
                   {...item.register('quantity', {
                     valueAsNumber: true,
                     validate: (v) => (Number.isInteger(v) && v >= 1) || 'Quantity must be a whole number of at least 1',
@@ -158,11 +167,27 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
                         {source.note && <p className="text-xs text-gray-500">{source.note}</p>}
                       </div>
                       <div className="flex gap-1 shrink-0">
-                        <Button variant="ghost" size="sm" onClick={() => setEditingSourceId(source.id)}>Edit</Button>
+                        <Button
+                          variant="ghost" size="sm"
+                          aria-label={`Edit source ${source.name}`}
+                          onClick={() => setEditingSourceId(source.id)}
+                        >
+                          Edit
+                        </Button>
                         <Button
                           variant="ghost" size="sm" disabled={busy}
                           aria-label={`Remove source ${source.name}`}
-                          onClick={() => mutations.deleteSource.mutate({ lineId: line.id, sourceId: source.id })}
+                          onClick={() => mutations.deleteSource.mutate(
+                            { lineId: line.id, sourceId: source.id },
+                            {
+                              onSuccess: () => {
+                                // The backend drops an override when its last source goes.
+                                if (hasManualPrice && line.sources.length === 1) {
+                                  toast.info('The override was removed along with its last source. Price this line again.');
+                                }
+                              },
+                            },
+                          )}
                         >
                           Remove
                         </Button>
@@ -181,6 +206,10 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
                   try {
                     await mutations.addSource.mutateAsync({ lineId: line.id, source });
                     setAddingSource(false);
+                    // The backend replaces a price entered for lack of sources.
+                    if (hasManualPrice && line.sources.length === 0) {
+                      toast.info('The hand-entered price was replaced by the new source.');
+                    }
                   } catch { /* toast handled globally */ }
                 }}
               />
@@ -192,7 +221,7 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
             {line.sources.length > 0 && (
               <p className="text-sm text-gray-700">
                 Suggested price (median of {line.sources.length === 1 ? '1 source' : `${line.sources.length} sources`}):{' '}
-                <span className="font-medium">{formatCurrency(medianOf(line))}</span>
+                <span className="font-medium">{formatCurrency(line.suggested_unit_price)}</span>
               </p>
             )}
             <ManualPriceForm
@@ -226,12 +255,4 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
       )}
     </li>
   );
-}
-
-/** Median of the line's source prices, mirroring the backend's suggestion. */
-function medianOf(line: EstimateLine): number {
-  const prices = line.sources.map((s) => s.unit_price).sort((a, b) => a - b);
-  const mid = Math.floor(prices.length / 2);
-  const median = prices.length % 2 === 1 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2;
-  return Math.round(median * 100) / 100;
 }
