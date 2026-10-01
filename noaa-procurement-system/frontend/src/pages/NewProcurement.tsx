@@ -1,10 +1,13 @@
-import { Link, useNavigate, useParams, useLocation } from 'react-router';
+import { isAxiosError } from 'axios';
+import { Link, Navigate, useNavigate, useParams, useLocation } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
+import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
 import { StepIndicator } from '@/components/wizard/StepIndicator';
 import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
 import { ComplianceForm, ComplianceFormValues } from '@/components/wizard/ComplianceForm';
-import { QuotesStep } from '@/components/wizard/QuotesStep';
+import { ItemsStep } from '@/components/wizard/ItemsStep';
+import { EstimateStep } from '@/components/wizard/EstimateStep';
 import { GenerateStep } from '@/components/wizard/GenerateStep';
 import { Spinner } from '@/components/ui/Spinner';
 import { packagesApi } from '@/api/packages';
@@ -12,10 +15,13 @@ import { intakeApi } from '@/api/intake';
 import { toast } from '@/lib/toast';
 import { currentStepToUrl } from '@/lib/resume';
 
-function stepFromPath(pathname: string): 1 | 2 | 3 | 4 {
-  if (pathname.endsWith('/compliance')) return 2;
-  if (pathname.endsWith('/quotes')) return 3;
-  if (pathname.endsWith('/generate')) return 4;
+type Step = 1 | 2 | 3 | 4 | 5;
+
+function stepFromPath(pathname: string): Step {
+  if (pathname.endsWith('/items')) return 2;
+  if (pathname.endsWith('/estimate')) return 3;
+  if (pathname.endsWith('/compliance')) return 4;
+  if (pathname.endsWith('/generate')) return 5;
   return 1;
 }
 
@@ -26,10 +32,12 @@ export default function NewProcurement() {
   const step = stepFromPath(location.pathname);
 
   const intakeQuery = useIntake(intakeId);
+  const estimateQuery = useEstimate(intakeId);
   const createIntake = useCreateIntake();
   const updateIntake = useUpdateIntake(intakeId ?? '');
+  const estimateMutations = useEstimateMutations(intakeId ?? '');
 
-  if (intakeId && intakeQuery.isLoading) {
+  if (intakeId && (intakeQuery.isLoading || estimateQuery.isLoading)) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
   }
   if (intakeId && intakeQuery.error) {
@@ -37,8 +45,15 @@ export default function NewProcurement() {
   }
 
   const intake = intakeQuery.data;
+  const estimate = estimateQuery.data ?? null;
 
-  async function handleStep1Submit(values: IntakeFormValues) {
+  // Every step after Items works from the estimate. Without one (including
+  // drafts saved before estimates existed) send the user back to Items.
+  if (intakeId && step > 2 && !estimate) {
+    return <Navigate to={currentStepToUrl(intakeId, 2)} replace />;
+  }
+
+  async function handleIntakeSubmit(values: IntakeFormValues) {
     const { requisition_number, procurement_name, contract_type, requirement_type, ...rest } = values;
     try {
       let id = intakeId;
@@ -55,34 +70,72 @@ export default function NewProcurement() {
         requisition_number, procurement_name, contract_type, requirement_type,
         current_step: 2,
       });
-      navigate(`/new/${id}/compliance`);
+      navigate(currentStepToUrl(id, 2));
     } catch {
       // mutation onError handles toast
     }
   }
 
-  async function handleStep2Submit(values: ComplianceFormValues) {
+  async function goToEstimate(extra: { quote_id?: string } = {}) {
     if (!intakeId) return;
-    await updateIntake.mutateAsync({ ...values, current_step: 3 });
-    navigate(`/new/${intakeId}/quotes`);
+    await updateIntake.mutateAsync({ ...extra, current_step: 3 });
+    navigate(currentStepToUrl(intakeId, 3));
   }
 
-  async function handleStep3QuoteSelected(quoteId: string) {
-    if (!intakeId) return;
-    await updateIntake.mutateAsync({ quote_id: quoteId, current_step: 4 });
-    navigate(`/new/${intakeId}/generate`);
+  async function handleQuoteSelected(quoteId: string) {
+    const alreadySeeded = estimate?.seeded_from_quote_id === quoteId;
+    if (estimate && !alreadySeeded && estimate.lines.length > 0 && !window.confirm(
+      'Replace the current estimate lines with the items from this quote? Sources already entered will be discarded.',
+    )) return;
+    try {
+      if (!alreadySeeded) {
+        await estimateMutations.seed.mutateAsync({ quote_id: quoteId, replace: true });
+      }
+      await goToEstimate({ quote_id: quoteId });
+    } catch {
+      // mutation onError handles toast
+    }
   }
 
-  async function handleStep4Generate(flags: { include_sole_source: boolean; convert_to_pdf: boolean }) {
+  async function handleEnterByHand() {
+    try {
+      if (!estimate) await estimateMutations.seed.mutateAsync({ replace: false });
+      await goToEstimate();
+    } catch {
+      // mutation onError handles toast
+    }
+  }
+
+  async function handleEstimateNext() {
+    if (!intakeId) return;
+    await updateIntake.mutateAsync({ current_step: 4 });
+    navigate(currentStepToUrl(intakeId, 4));
+  }
+
+  async function handleComplianceSubmit(values: ComplianceFormValues) {
+    if (!intakeId) return;
+    await updateIntake.mutateAsync({ ...values, current_step: 5 });
+    navigate(currentStepToUrl(intakeId, 5));
+  }
+
+  async function handleGenerate(flags: { include_sole_source: boolean; convert_to_pdf: boolean }) {
     if (!intakeId) return;
     try {
       const pkg = await packagesApi.generate({ intake_id: intakeId, ...flags });
       toast.success('Generation started');
       navigate(`/packages/${pkg.id}`);
-    } catch {
-      // toast already
+    } catch (err) {
+      // 409 means the estimate is missing or not ready.
+      if (isAxiosError(err) && err.response?.status === 409) {
+        toast.error(err.response.data?.detail ?? 'The cost estimate is not ready.');
+        navigate(currentStepToUrl(intakeId, 3));
+      } else {
+        toast.error('Generation failed. Please try again.');
+      }
     }
   }
+
+  const stepBusy = updateIntake.isPending || estimateMutations.seed.isPending;
 
   return (
     <div className="space-y-6">
@@ -93,32 +146,46 @@ export default function NewProcurement() {
 
       {step === 1 && (
         <IntakeForm
-          onSubmit={handleStep1Submit}
+          onSubmit={handleIntakeSubmit}
           initial={intake?.data}
           isSubmitting={createIntake.isPending || updateIntake.isPending}
         />
       )}
       {step === 2 && (
-        <ComplianceForm
-          onSubmit={handleStep2Submit}
+        <ItemsStep
+          intakeId={intakeId!}
+          selectedQuoteId={intake?.data.quote_id ?? null}
+          hasEstimate={!!estimate}
+          onQuoteSelected={handleQuoteSelected}
+          onEnterByHand={handleEnterByHand}
+          onNext={() => goToEstimate()}
           onBack={() => navigate(currentStepToUrl(intakeId!, 1))}
+          isSubmitting={stepBusy}
+        />
+      )}
+      {step === 3 && estimate && (
+        <EstimateStep
+          intakeId={intakeId!}
+          quoteId={intake?.data.quote_id ?? null}
+          ready={estimate.ready}
+          onNext={handleEstimateNext}
+          onBack={() => navigate(currentStepToUrl(intakeId!, 2))}
+          isSubmitting={updateIntake.isPending}
+        />
+      )}
+      {step === 4 && (
+        <ComplianceForm
+          onSubmit={handleComplianceSubmit}
+          onBack={() => navigate(currentStepToUrl(intakeId!, 3))}
           initial={intake?.data}
           isSubmitting={updateIntake.isPending}
         />
       )}
-      {step === 3 && (
-        <QuotesStep
-          intakeId={intakeId!}
-          selectedQuoteId={intake?.data.quote_id ?? null}
-          onQuoteSelected={handleStep3QuoteSelected}
-          onBack={() => navigate(currentStepToUrl(intakeId!, 2))}
-        />
-      )}
-      {step === 4 && intake && (
+      {step === 5 && intake && (
         <GenerateStep
           intake={intake.data}
-          onBack={() => navigate(currentStepToUrl(intakeId!, 3))}
-          onGenerate={handleStep4Generate}
+          onBack={() => navigate(currentStepToUrl(intakeId!, 4))}
+          onGenerate={handleGenerate}
           isSubmitting={false}
         />
       )}

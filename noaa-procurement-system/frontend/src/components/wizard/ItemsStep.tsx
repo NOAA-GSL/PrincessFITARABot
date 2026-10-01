@@ -1,19 +1,32 @@
 import { useState } from 'react';
 import { useQuotesByIntake, useUploadQuote, useAnalyzeQuote, useUpdateQuote } from '@/hooks/useQuotes';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { Button } from '@/components/ui/Button';
 import { QuoteUploadZone } from './QuoteUploadZone';
 import { QuoteCard } from './QuoteCard';
 import { WizardNav } from './WizardNav';
 import { toast } from '@/lib/toast';
 
-interface QuotesStepProps {
+interface ItemsStepProps {
   intakeId: string;
   selectedQuoteId: string | null;
+  /** True once the intake has an estimate (seeded from a quote or by hand). */
+  hasEstimate: boolean;
   onQuoteSelected: (quoteId: string) => void;
+  onEnterByHand: () => void;
+  onNext: () => void;
   onBack: () => void;
+  isSubmitting?: boolean;
 }
 
-export function QuotesStep({ intakeId, selectedQuoteId, onQuoteSelected, onBack }: QuotesStepProps) {
+/**
+ * Establishes what is being bought. A quote supplies the items (description,
+ * part number, quantity); its prices are kept on the quote and never used in
+ * the estimate. Items can also be entered by hand with no quote at all.
+ */
+export function ItemsStep({
+  intakeId, selectedQuoteId, hasEstimate, onQuoteSelected, onEnterByHand, onNext, onBack, isSubmitting,
+}: ItemsStepProps) {
   const quotesQuery = useQuotesByIntake(intakeId);
   const upload = useUploadQuote(intakeId);
   const analyze = useAnalyzeQuote(intakeId);
@@ -47,6 +60,11 @@ export function QuotesStep({ intakeId, selectedQuoteId, onQuoteSelected, onBack 
 
   return (
     <div className="space-y-4">
+      <p className="text-sm text-gray-600">
+        Upload a quote to pull in the items being procured, or enter them by hand. Quote prices are
+        kept for reference only: the cost estimate is built from independent sources in the next step.
+      </p>
+
       <QuoteUploadZone onFiles={handleFiles} disabled={upload.isPending} />
 
       {quotesQuery.isLoading ? (
@@ -81,7 +99,14 @@ export function QuotesStep({ intakeId, selectedQuoteId, onQuoteSelected, onBack 
         </div>
       )}
 
-      <WizardNav onBack={onBack} onNext={() => { /* parent handles navigation when selectedQuoteId is set */ }} nextDisabled={!selectedQuoteId} />
+      <div className="flex items-center justify-between rounded-md border border-dashed border-gray-300 px-4 py-3">
+        <p className="text-sm text-gray-600">No quote? List the items yourself in the next step.</p>
+        <Button variant="secondary" size="sm" onClick={onEnterByHand} disabled={isSubmitting}>
+          Enter items by hand
+        </Button>
+      </div>
+
+      <WizardNav onBack={onBack} onNext={onNext} nextDisabled={!hasEstimate} isSubmitting={isSubmitting} />
     </div>
   );
 }
