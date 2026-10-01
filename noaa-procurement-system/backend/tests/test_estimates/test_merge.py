@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.estimates import store
-from app.estimates.merge import EstimateNotReadyError, build_generation_data
+from app.estimates.merge import EstimateNotReadyError, build_generation_data, strip_prices
 from app.models.estimate import Estimate, EstimateLine, PriceSource
 
 INTAKE = {
@@ -26,10 +26,14 @@ def _write_quote(output_dir: Path) -> None:
         "extracted_data": {
             "vendor_name": "Acme Reseller",
             "product_name": "RS-900",
-            "product_description": "Rack server",
+            "product_description": "Rack server, $7,777.77 each",
             "quote_number": "Q-77",
             "total_amount": 15555.54,
             "valid_until": "2026-12-31",
+            "raw_text": (
+                "Acme Reseller Quote Q-77\nRS-900 Rack server 2U, 64GB\n"
+                "QTY 2 UNIT $7,777.77 EXT 15,555.54\nTOTAL DUE: USD 15555.54"
+            ),
             "line_items": [
                 {"description": "Rack server", "part_number": "RS-900", "quantity": 2,
                  "unit_price": 7777.77, "total": 15555.54},
@@ -93,8 +97,12 @@ def test_quote_contributes_descriptive_fields_only(tmp_path: Path) -> None:
     assert data["product_name"] == "RS-900"
     assert data["quote_number"] == "Q-77"
     assert "valid_until" not in data
-    assert "7777.77" not in json.dumps(data)
-    assert "15555.54" not in json.dumps(data)
+    # The quote's free text is kept for narrative context, minus its prices.
+    assert "RS-900 Rack server 2U, 64GB" in data["raw_text"]
+    assert data["product_description"].startswith("Rack server")
+    dumped = json.dumps(data)
+    for price in ("7777.77", "7,777.77", "15555.54", "15,555.54"):
+        assert price not in dumped
 
 
 def test_intake_values_win_over_quote_values(tmp_path: Path) -> None:
@@ -102,6 +110,26 @@ def test_intake_values_win_over_quote_values(tmp_path: Path) -> None:
     _save_estimate(tmp_path, [_priced_line()])
     intake = {**INTAKE, "vendor_name": "Typed by user"}
     assert build_generation_data("PR-1", intake, tmp_path)["vendor_name"] == "Typed by user"
+
+
+def test_a_quote_id_that_points_outside_the_quote_directory_is_ignored(tmp_path: Path) -> None:
+    (tmp_path / "secret.json").write_text(json.dumps({"extracted_data": {"vendor_name": "SECRET"}}))
+    _save_estimate(tmp_path, [_priced_line()])
+    intake = {**INTAKE, "quote_id": "../secret"}
+    assert build_generation_data("PR-1", intake, tmp_path)["vendor_name"] is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("UNIT $7,777.77 EXT", "UNIT  EXT"),
+        ("TOTAL USD 15555.54 due", "TOTAL USD  due"),
+        ("cost 15,555 or $ 12 flat", "cost  or  flat"),
+        ("Model RS-900 v12.50 qty 2, 64GB, 2026", "Model RS-900 v12.50 qty 2, 64GB, 2026"),
+    ],
+)
+def test_strip_prices(text: str, expected: str) -> None:
+    assert strip_prices(text) == expected
 
 
 def test_works_without_a_quote(tmp_path: Path) -> None:

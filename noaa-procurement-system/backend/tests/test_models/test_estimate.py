@@ -43,10 +43,25 @@ def test_median_of_odd_number_of_sources() -> None:
 def test_median_of_even_number_of_sources_is_mean_of_middle_two() -> None:
     line = EstimateLine(
         id="l1", description="Widget",
-        sources=[_source(100, "a"), _source(110.01, "b")],
+        sources=[_source(100, "a"), _source(120, "b")],
     )
-    # (100 + 110.01) / 2 = 105.005, rounded to cents
-    assert line.resolve_unit_price() == pytest.approx(105.0, abs=0.01)
+    assert line.resolve_unit_price() == 110.0
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [
+        (100, 110.01, 105.01),  # 105.005 rounds half up
+        (1.10, 1.15, 1.13),     # 1.125 rounds half up
+        (0.01, 0.02, 0.02),     # 0.015 rounds half up
+        (0.03, 0.04, 0.04),     # 0.035 rounds half up
+    ],
+)
+def test_median_rounds_half_up_to_cents(low: float, high: float, expected: float) -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(low, "a"), _source(high, "b")],
+    )
+    assert line.resolve_unit_price() == expected
 
 
 def test_single_source_is_its_own_median() -> None:
@@ -102,6 +117,9 @@ def test_extended_price_multiplies_quantity() -> None:
         {"reference": ""},
         {"unit_price": 0},
         {"unit_price": -5},
+        {"unit_price": 0.004},
+        {"unit_price": float("inf")},
+        {"unit_price": float("nan")},
         {"as_of_date": "09/30/2026"},
     ],
 )
@@ -116,6 +134,29 @@ def test_source_input_rejects_bad_values(overrides: dict) -> None:
     }
     with pytest.raises(ValidationError):
         PriceSourceInput(**payload)
+
+
+def test_source_date_is_stored_in_canonical_iso_form() -> None:
+    source = PriceSourceInput(
+        source_type="gsa_advantage", name="GSA Advantage",
+        reference="https://www.gsaadvantage.gov/item/123",
+        unit_price=10.0, as_of_date="20260930",
+    )
+    assert source.as_of_date == "2026-09-30"
+
+
+@pytest.mark.parametrize("price", [0.004, float("inf"), float("nan")])
+def test_manual_price_rejects_sub_cent_and_non_finite_values(price: float) -> None:
+    with pytest.raises(ValidationError):
+        EstimateLine(id="l1", description="Widget", manual_unit_price=price, manual_note="why")
+
+
+def test_totals_do_not_accumulate_float_error() -> None:
+    estimate = _estimate([
+        EstimateLine(id=f"l{i}", description="Widget", quantity=3, sources=[_source(0.1, f"s{i}")])
+        for i in range(10)
+    ])
+    assert EstimateResponse.from_estimate(estimate).base_year_total == 3.0
 
 
 def test_response_totals_and_readiness() -> None:

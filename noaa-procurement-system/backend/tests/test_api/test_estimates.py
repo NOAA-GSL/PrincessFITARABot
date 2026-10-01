@@ -124,6 +124,41 @@ def test_seed_returns_404_for_unknown_quote(client: TestClient, temp_output_dir:
     assert client.post("/api/estimates/PR-1/seed", json={"quote_id": "nope"}).status_code == 404
 
 
+def test_seed_rejects_quote_ids_that_escape_the_quote_directory(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    (temp_output_dir / "secret.json").write_text(json.dumps({
+        "extracted_data": {"line_items": [{"description": "SECRET", "quantity": 1}]},
+    }))
+    for quote_id in ("../secret", str(temp_output_dir / "secret")):
+        response = client.post("/api/estimates/PR-1/seed", json={"quote_id": quote_id})
+        assert response.status_code == 404
+    assert client.get("/api/estimates/PR-1").status_code == 404
+
+
+def test_seed_from_a_quote_that_has_not_been_analysed_is_404(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    (temp_output_dir / "quote-analysis" / "q-raw.json").write_text(json.dumps({
+        "quote_id": "q-raw", "status": "uploaded", "extracted_data": None,
+    }))
+    assert client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-raw"}).status_code == 404
+    assert client.get("/api/estimates/PR-1").status_code == 404
+
+
+def test_seed_tolerates_odd_quote_line_values(client: TestClient, temp_output_dir: Path) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir, line_items=[
+        {"description": "", "part_number": 4471, "quantity": 0, "unit_price": 1, "total": 1},
+    ])
+    line = client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"}).json()["lines"][0]
+    assert line["description"] == "Item 1"
+    assert line["part_number"] == "4471"
+    assert line["quantity"] == 1
+
+
 def test_seed_twice_without_replace_is_409(client: TestClient, temp_output_dir: Path) -> None:
     _write_intake(temp_output_dir)
     _seed_empty(client)
@@ -149,6 +184,10 @@ def test_add_line_returns_404_without_estimate(client: TestClient, temp_output_d
     _write_intake(temp_output_dir)
     response = client.post("/api/estimates/PR-1/lines", json={"description": "Widget"})
     assert response.status_code == 404
+    # A request for an estimate that does not exist leaves nothing behind.
+    assert not (temp_output_dir / "estimates").exists() or not any(
+        (temp_output_dir / "estimates").iterdir()
+    )
 
 
 def test_add_update_and_delete_line(client: TestClient, temp_output_dir: Path) -> None:

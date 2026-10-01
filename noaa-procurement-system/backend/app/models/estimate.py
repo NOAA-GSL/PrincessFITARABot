@@ -5,6 +5,7 @@ vendor quote: a quote may supply the items (description, part number,
 quantity) but never the prices.
 """
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from statistics import median
 from typing import Annotated, Literal
@@ -13,6 +14,21 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PriceBasis = Literal["median", "override", "unsourced"]
+# A price is at least one cent and finite. Anything smaller would round to
+# $0.00 and still count as "priced".
+Price = Annotated[float, Field(ge=0.01, allow_inf_nan=False)]
+
+_CENT = Decimal("0.01")
+
+
+def _dec(value: float) -> Decimal:
+    """Exact decimal for a price as written (0.1 stays 0.1, not 0.1000000000000000055)."""
+    return Decimal(str(value))
+
+
+def _cents(value: Decimal) -> float:
+    """Round half up to whole cents."""
+    return float(value.quantize(_CENT, rounding=ROUND_HALF_UP))
 
 
 class SourceType(str, Enum):
@@ -29,15 +45,14 @@ class PriceSourceInput(BaseModel):
     source_type: SourceType
     name: NonEmptyStr
     reference: NonEmptyStr = Field(..., description="URL or document reference")
-    unit_price: float = Field(..., gt=0)
+    unit_price: Price
     as_of_date: str = Field(..., description="ISO date the price was observed")
     note: str | None = None
 
     @field_validator("as_of_date")
     @classmethod
     def _iso_date(cls, v: str) -> str:
-        date.fromisoformat(v)
-        return v
+        return date.fromisoformat(v).isoformat()
 
 
 class PriceSourceUpdate(BaseModel):
@@ -86,7 +101,7 @@ class EstimateLine(BaseModel):
     # With sources present this is an override of the median; with none it is
     # the price for a line where no independent pricing could be found. Either
     # way it must be explained in manual_note.
-    manual_unit_price: float | None = Field(default=None, gt=0)
+    manual_unit_price: Price | None = None
     manual_note: str | None = None
 
     @model_validator(mode="after")
@@ -102,14 +117,14 @@ class EstimateLine(BaseModel):
 
     def resolve_unit_price(self) -> float | None:
         if self.manual_unit_price is not None:
-            return round(self.manual_unit_price, 2)
+            return _cents(_dec(self.manual_unit_price))
         if self.sources:
-            return round(median(s.unit_price for s in self.sources), 2)
+            return _cents(median(_dec(s.unit_price) for s in self.sources))
         return None
 
     def resolve_extended_price(self) -> float | None:
         unit = self.resolve_unit_price()
-        return None if unit is None else round(unit * self.quantity, 2)
+        return None if unit is None else _cents(_dec(unit) * self.quantity)
 
 
 class Estimate(BaseModel):
@@ -163,6 +178,6 @@ class EstimateResponse(BaseModel):
             seeded_from_quote_id=estimate.seeded_from_quote_id,
             created_at=estimate.created_at,
             updated_at=estimate.updated_at,
-            base_year_total=round(sum(ln.extended_price or 0.0 for ln in lines), 2),
+            base_year_total=_cents(sum((_dec(ln.extended_price or 0.0) for ln in lines), Decimal(0))),
             ready=bool(lines) and all(ln.priced for ln in lines),
         )

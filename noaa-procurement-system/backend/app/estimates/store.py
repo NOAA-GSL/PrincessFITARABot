@@ -7,13 +7,18 @@ than one replica, so an in-process lock would not be enough.
 """
 import fcntl
 import json
+import logging
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from app.models.estimate import Estimate, EstimateResponse
+
+logger = logging.getLogger(__name__)
 
 
 def _estimates_dir(output_dir: Path) -> Path:
@@ -40,12 +45,18 @@ def _locked(output_dir: Path, intake_id: str) -> Iterator[None]:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+def exists(output_dir: Path, intake_id: str) -> bool:
+    """True when the intake has a stored estimate."""
+    return estimate_path(output_dir, intake_id).exists()
+
+
 def load(output_dir: Path, intake_id: str) -> Estimate | None:
     """Return the stored estimate, or None when the intake has none."""
-    path = estimate_path(output_dir, intake_id)
-    if not path.exists():
+    try:
+        text = estimate_path(output_dir, intake_id).read_text()
+    except FileNotFoundError:
         return None
-    return Estimate.model_validate_json(path.read_text())
+    return Estimate.model_validate_json(text)
 
 
 def mutate(
@@ -62,15 +73,24 @@ def mutate(
         updated.updated_at = datetime.now(UTC).isoformat()
         path = estimate_path(output_dir, intake_id)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(updated.model_dump(mode="json"), indent=2))
+        # allow_nan=False: never write Infinity/NaN, which is not valid JSON.
+        tmp.write_text(json.dumps(updated.model_dump(mode="json"), indent=2, allow_nan=False))
         os.replace(tmp, path)
         return updated
 
 
 def delete(output_dir: Path, intake_id: str) -> None:
-    """Remove an intake's estimate, if any."""
-    estimate_path(output_dir, intake_id).unlink(missing_ok=True)
-    _lock_path(output_dir, intake_id).unlink(missing_ok=True)
+    """Remove an intake's estimate, if any.
+
+    Takes the same lock as :func:`mutate`, so a write in flight finishes first
+    and cannot resurrect the file afterwards. The lock file itself is left in
+    place: unlinking it while another process holds it would let a third
+    process lock a fresh inode and write concurrently.
+    """
+    if not exists(output_dir, intake_id):
+        return
+    with _locked(output_dir, intake_id):
+        estimate_path(output_dir, intake_id).unlink(missing_ok=True)
 
 
 def derived_estimated_value(output_dir: Path, intake_id: str) -> tuple[bool, str | None]:
@@ -80,7 +100,13 @@ def derived_estimated_value(output_dir: Path, intake_id: str) -> tuple[bool, str
     base-year total once every line is priced, otherwise None. When there is no
     estimate the caller keeps whatever the intake already stores.
     """
-    estimate = load(output_dir, intake_id)
+    try:
+        estimate = load(output_dir, intake_id)
+    except (ValidationError, ValueError) as e:
+        # An unreadable estimate must not hide its intake from lists. Report it
+        # as present but not ready so nothing can be generated from it.
+        logger.warning("Unreadable estimate for intake %s: %s", intake_id, e)
+        return True, None
     if estimate is None:
         return False, None
     response = EstimateResponse.from_estimate(estimate)

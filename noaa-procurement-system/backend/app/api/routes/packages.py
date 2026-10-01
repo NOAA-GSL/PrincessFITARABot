@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
 from app.estimates.merge import EstimateNotReadyError, build_generation_data
+from app.estimates.quote_data import load_quote_extracted
 from app.models import (
     PackageGenerateRequest,
     PackageListResponse,
@@ -69,6 +70,9 @@ def generate_package(
         "status": PackageStatus.GENERATING.value,
         "documents": [],
         "created_at": now,
+        # Snapshot of the estimate total these documents are generated from.
+        # Later edits to the estimate must not relabel an existing package.
+        "total_amount": intake_data["total_amount"],
     }
 
     # Save package metadata
@@ -260,29 +264,22 @@ def documents_for_zip(documents: list) -> list:
     return included
 
 
-def _package_summary(intake_id: str, output_dir: Path) -> tuple[str | None, float | None]:
-    """Look up the vendor name and estimated total for a package.
+def _package_summary(pkg_data: dict, output_dir: Path) -> tuple[str | None, float | None]:
+    """Look up the vendor name and total for a package.
 
-    The vendor comes from the linked quote. The total comes from the intake's
-    estimate; packages generated before estimates existed fall back to the
-    quote total they were built from.
+    The vendor comes from the linked quote. The total is the estimate total
+    recorded when the package was generated; packages generated before
+    estimates existed have none recorded and fall back to the quote total they
+    were built from.
     """
-    vendor: str | None = None
-    total: float | None = None
-
-    intake_file = output_dir / "sessions" / f"intake-{intake_id}.json"
+    extracted: dict = {}
+    intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
     if intake_file.exists():
         quote_id = json.loads(intake_file.read_text()).get("quote_id")
-        quote_file = output_dir / "quote-analysis" / f"{quote_id}.json"
-        if quote_id and quote_file.exists():
-            extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
-            vendor = extracted.get("vendor_name")
-            total = extracted.get("total_amount")
+        extracted = load_quote_extracted(output_dir, quote_id) or {}
 
-    has_estimate, value = estimate_store.derived_estimated_value(output_dir, intake_id)
-    if has_estimate:
-        total = float(value) if value is not None else None
-    return vendor, total
+    total = pkg_data["total_amount"] if "total_amount" in pkg_data else extracted.get("total_amount")
+    return extracted.get("vendor_name"), total
 
 
 @router.get("/packages", response_model=PackageListResponse)
@@ -305,7 +302,7 @@ async def list_packages(
             continue
         try:
             pkg_data = json.loads(package_file.read_text())
-            vendor, total = _package_summary(pkg_data["intake_id"], base)
+            vendor, total = _package_summary(pkg_data, base)
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
             packages.append(PackageResponse(**pkg_data))
@@ -339,7 +336,7 @@ def get_package(
     with open(package_file, "r") as f:
         pkg_data = json.load(f)
 
-    vendor, total = _package_summary(pkg_data["intake_id"], Path(settings.OUTPUT_DIR))
+    vendor, total = _package_summary(pkg_data, Path(settings.OUTPUT_DIR))
     pkg_data["vendor_name"] = vendor
     pkg_data["total_amount"] = total
 

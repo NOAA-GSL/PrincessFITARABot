@@ -136,6 +136,9 @@ async def create_intake(
     }
 
     save_intake(intake_id, session_data, sessions_dir)
+    # The ID is the requisition number, so this may replace an earlier intake.
+    # A new intake starts with no estimate rather than inheriting the old one.
+    estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return IntakeResponse(
         id=intake_id,

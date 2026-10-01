@@ -25,7 +25,8 @@ def _priced_estimate(client: TestClient, pr: str = "PR-1") -> None:
         f"/api/estimates/{pr}/lines", json={"description": "Widget", "quantity": 3}
     ).json()
     line_id = body["lines"][0]["id"]
-    client.post(f"/api/estimates/{pr}/lines/{line_id}/sources", json=SOURCE)
+    response = client.post(f"/api/estimates/{pr}/lines/{line_id}/sources", json=SOURCE)
+    assert response.status_code == 200 and response.json()["ready"] is True
 
 
 def test_stored_estimated_value_is_returned_when_there_is_no_estimate(
@@ -73,6 +74,17 @@ def test_current_step_accepts_the_fifth_wizard_step(
     assert response.status_code == 200
     assert response.json()["data"]["current_step"] == 5
     assert client.put("/api/intake/PR-1", json={"current_step": 6}).status_code == 422
+
+
+def test_recreating_an_intake_does_not_inherit_the_old_estimate(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _create_intake(client)
+    _priced_estimate(client)
+    # Creating an intake with the same requisition number replaces the old one.
+    _create_intake(client)
+    assert client.get("/api/estimates/PR-1").status_code == 404
+    assert client.get("/api/intake/PR-1").json()["data"]["estimated_value"] is None
 
 
 def test_deleting_an_intake_deletes_its_estimate(

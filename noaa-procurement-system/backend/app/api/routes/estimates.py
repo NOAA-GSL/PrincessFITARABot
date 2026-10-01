@@ -1,6 +1,5 @@
 """Independent cost estimate API endpoints."""
-import json
-import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -10,6 +9,7 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.estimates import store
+from app.estimates.quote_data import load_quote_extracted
 from app.models.estimate import (
     Estimate,
     EstimateLine,
@@ -23,7 +23,6 @@ from app.models.estimate import (
 )
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
 
 
 def _new_id() -> str:
@@ -39,6 +38,20 @@ def _require_estimate(estimate: Estimate | None, intake_id: str) -> Estimate:
     if estimate is None:
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
     return estimate
+
+
+def _mutate_existing(
+    settings: Settings, intake_id: str, apply: Callable[[Estimate | None], Estimate]
+) -> EstimateResponse:
+    """Apply a change to an estimate that must already exist.
+
+    Checks existence before taking the lock so a request for an unknown intake
+    is a plain 404 and leaves no lock file behind.
+    """
+    output_dir = Path(settings.OUTPUT_DIR)
+    if not store.exists(output_dir, intake_id):
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    return EstimateResponse.from_estimate(store.mutate(output_dir, intake_id, apply))
 
 
 def _find_line(estimate: Estimate, line_id: str) -> EstimateLine:
@@ -61,28 +74,30 @@ def _validation_detail(error: ValidationError) -> str:
 
 def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
     """Build estimate lines from a quote's items. Prices are never copied."""
-    quote_file = output_dir / "quote-analysis" / f"{quote_id}.json"
-    if not quote_file.exists():
-        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
-    extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+    extracted = load_quote_extracted(output_dir, quote_id)
+    if extracted is None:
+        raise HTTPException(
+            status_code=404, detail=f"Quote not found or not yet analyzed: {quote_id}"
+        )
 
     lines: list[EstimateLine] = []
     for index, item in enumerate(extracted.get("line_items") or [], start=1):
-        description = (item.get("description") or "").strip() or f"Item {index}"
+        description = str(item.get("description") or "").strip() or f"Item {index}"
         try:
             quantity = max(1, int(item.get("quantity") or 1))
         except (TypeError, ValueError):
             quantity = 1
+        part_number = item.get("part_number")
         lines.append(EstimateLine(
             id=_new_id(),
             description=description,
-            part_number=item.get("part_number") or None,
+            part_number=str(part_number) if part_number not in (None, "") else None,
             quantity=quantity,
         ))
 
     # A quote with no itemized list still names what is being bought.
     if not lines:
-        description = (
+        description = str(
             extracted.get("product_description") or extracted.get("product_name") or ""
         ).strip()
         if description:
@@ -141,9 +156,7 @@ def add_line(
         estimate.lines.append(EstimateLine(id=_new_id(), **request.model_dump()))
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.patch("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
@@ -165,9 +178,7 @@ def update_line(
         estimate.lines[estimate.lines.index(line)] = updated
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.delete("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
@@ -182,9 +193,7 @@ def delete_line(
         estimate.lines.remove(_find_line(estimate, line_id))
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.post(
@@ -203,9 +212,7 @@ def add_source(
         line.sources.append(PriceSource(id=_new_id(), found_by="user", **request.model_dump()))
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.patch(
@@ -232,9 +239,7 @@ def update_source(
         line.sources[line.sources.index(source)] = updated
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.delete(
@@ -254,6 +259,4 @@ def delete_source(
         line.sources.remove(_find_source(line, source_id))
         return estimate
 
-    return EstimateResponse.from_estimate(
-        store.mutate(Path(settings.OUTPUT_DIR), intake_id, apply)
-    )
+    return _mutate_existing(settings, intake_id, apply)
