@@ -1,0 +1,168 @@
+"""Independent cost estimate models.
+
+The estimate is the price basis for the IGCE. It is stored separately from the
+vendor quote: a quote may supply the items (description, part number,
+quantity) but never the prices.
+"""
+from datetime import date
+from enum import Enum
+from statistics import median
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+PriceBasis = Literal["median", "override", "unsourced"]
+
+
+class SourceType(str, Enum):
+    GSA_ADVANTAGE = "gsa_advantage"
+    MANUFACTURER_LIST = "manufacturer_list"
+    MANUFACTURER_QUOTE = "manufacturer_quote"
+    COMMERCIAL_CATALOG = "commercial_catalog"
+    PRIOR_PURCHASE = "prior_purchase"
+    OTHER = "other"
+
+
+class PriceSourceInput(BaseModel):
+    """Request model for adding a price source to a line."""
+    source_type: SourceType
+    name: NonEmptyStr
+    reference: NonEmptyStr = Field(..., description="URL or document reference")
+    unit_price: float = Field(..., gt=0)
+    as_of_date: str = Field(..., description="ISO date the price was observed")
+    note: str | None = None
+
+    @field_validator("as_of_date")
+    @classmethod
+    def _iso_date(cls, v: str) -> str:
+        date.fromisoformat(v)
+        return v
+
+
+class PriceSourceUpdate(BaseModel):
+    """Request model for editing a price source. Unset fields are left alone."""
+    source_type: SourceType | None = None
+    name: str | None = None
+    reference: str | None = None
+    unit_price: float | None = None
+    as_of_date: str | None = None
+    note: str | None = None
+
+
+class PriceSource(PriceSourceInput):
+    """A cited, independent price for one line."""
+    id: str
+    found_by: Literal["user", "agent"] = "user"
+
+
+class EstimateLineCreate(BaseModel):
+    """Request model for adding a line by hand."""
+    description: NonEmptyStr
+    part_number: str | None = None
+    manufacturer: str | None = None
+    quantity: int = Field(default=1, ge=1)
+
+
+class EstimateLineUpdate(BaseModel):
+    """Request model for editing a line. Unset fields are left alone; an
+    explicit null clears ``manual_unit_price`` or ``manual_note``."""
+    description: str | None = None
+    part_number: str | None = None
+    manufacturer: str | None = None
+    quantity: int | None = None
+    manual_unit_price: float | None = None
+    manual_note: str | None = None
+
+
+class EstimateLine(BaseModel):
+    """One item being estimated, with its price evidence."""
+    id: str
+    description: NonEmptyStr
+    part_number: str | None = None
+    manufacturer: str | None = None
+    quantity: int = Field(default=1, ge=1)
+    sources: list[PriceSource] = Field(default_factory=list)
+    # With sources present this is an override of the median; with none it is
+    # the price for a line where no independent pricing could be found. Either
+    # way it must be explained in manual_note.
+    manual_unit_price: float | None = Field(default=None, gt=0)
+    manual_note: str | None = None
+
+    @model_validator(mode="after")
+    def _manual_price_needs_note(self) -> "EstimateLine":
+        if self.manual_unit_price is not None and not (self.manual_note or "").strip():
+            raise ValueError("manual_note is required when manual_unit_price is set")
+        return self
+
+    def resolve_basis(self) -> PriceBasis | None:
+        if self.sources:
+            return "override" if self.manual_unit_price is not None else "median"
+        return "unsourced" if self.manual_unit_price is not None else None
+
+    def resolve_unit_price(self) -> float | None:
+        if self.manual_unit_price is not None:
+            return round(self.manual_unit_price, 2)
+        if self.sources:
+            return round(median(s.unit_price for s in self.sources), 2)
+        return None
+
+    def resolve_extended_price(self) -> float | None:
+        unit = self.resolve_unit_price()
+        return None if unit is None else round(unit * self.quantity, 2)
+
+
+class Estimate(BaseModel):
+    """Stored estimate record, one per intake."""
+    intake_id: str
+    lines: list[EstimateLine] = Field(default_factory=list)
+    seeded_from_quote_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class EstimateSeedRequest(BaseModel):
+    """Request model for creating (or re-creating) an estimate."""
+    quote_id: str | None = None
+    replace: bool = False
+
+
+class EstimateLineResponse(EstimateLine):
+    """A line plus its computed pricing."""
+    selected_unit_price: float | None = None
+    price_basis: PriceBasis | None = None
+    extended_price: float | None = None
+    priced: bool = False
+
+
+class EstimateResponse(BaseModel):
+    """An estimate plus computed totals and readiness."""
+    intake_id: str
+    lines: list[EstimateLineResponse]
+    seeded_from_quote_id: str | None = None
+    created_at: str
+    updated_at: str
+    base_year_total: float
+    ready: bool
+
+    @classmethod
+    def from_estimate(cls, estimate: Estimate) -> "EstimateResponse":
+        lines = [
+            EstimateLineResponse(
+                **line.model_dump(),
+                selected_unit_price=line.resolve_unit_price(),
+                price_basis=line.resolve_basis(),
+                extended_price=line.resolve_extended_price(),
+                priced=line.resolve_unit_price() is not None,
+            )
+            for line in estimate.lines
+        ]
+        return cls(
+            intake_id=estimate.intake_id,
+            lines=lines,
+            seeded_from_quote_id=estimate.seeded_from_quote_id,
+            created_at=estimate.created_at,
+            updated_at=estimate.updated_at,
+            base_year_total=round(sum(ln.extended_price or 0.0 for ln in lines), 2),
+            ready=bool(lines) and all(ln.priced for ln in lines),
+        )
