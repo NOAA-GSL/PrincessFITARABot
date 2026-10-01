@@ -1,0 +1,119 @@
+"""Tests for building generation data from the estimate."""
+import json
+from pathlib import Path
+
+import pytest
+
+from app.estimates import store
+from app.estimates.merge import EstimateNotReadyError, build_generation_data
+from app.models.estimate import Estimate, EstimateLine, PriceSource
+
+INTAKE = {
+    "id": "PR-1",
+    "requisition_number": "PR-1",
+    "procurement_name": "Rack servers",
+    "quote_id": "q-1",
+    "vendor_name": None,
+    "estimated_value": "999999",
+}
+
+
+def _write_quote(output_dir: Path) -> None:
+    quote_dir = output_dir / "quote-analysis"
+    quote_dir.mkdir(parents=True, exist_ok=True)
+    (quote_dir / "q-1.json").write_text(json.dumps({
+        "quote_id": "q-1",
+        "extracted_data": {
+            "vendor_name": "Acme Reseller",
+            "product_name": "RS-900",
+            "product_description": "Rack server",
+            "quote_number": "Q-77",
+            "total_amount": 15555.54,
+            "valid_until": "2026-12-31",
+            "line_items": [
+                {"description": "Rack server", "part_number": "RS-900", "quantity": 2,
+                 "unit_price": 7777.77, "total": 15555.54},
+            ],
+        },
+    }))
+
+
+def _save_estimate(output_dir: Path, lines: list[EstimateLine]) -> None:
+    store.mutate(output_dir, "PR-1", lambda current: Estimate(
+        intake_id="PR-1", lines=lines,
+        created_at="2026-10-01T00:00:00+00:00", updated_at="2026-10-01T00:00:00+00:00",
+    ))
+
+
+def _priced_line() -> EstimateLine:
+    return EstimateLine(
+        id="l1", description="Rack server", part_number="RS-900", quantity=2,
+        sources=[PriceSource(
+            id="s1", source_type="gsa_advantage", name="GSA Advantage",
+            reference="https://www.gsaadvantage.gov/item/123",
+            unit_price=6100.0, as_of_date="2026-09-30",
+        )],
+    )
+
+
+def test_raises_when_there_is_no_estimate(tmp_path: Path) -> None:
+    with pytest.raises(EstimateNotReadyError, match="no cost estimate"):
+        build_generation_data("PR-1", dict(INTAKE), tmp_path)
+
+
+def test_raises_when_estimate_is_not_ready(tmp_path: Path) -> None:
+    _save_estimate(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    with pytest.raises(EstimateNotReadyError, match="not ready"):
+        build_generation_data("PR-1", dict(INTAKE), tmp_path)
+
+
+def test_line_items_and_totals_come_from_the_estimate(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [_priced_line()])
+    data = build_generation_data("PR-1", dict(INTAKE), tmp_path)
+
+    assert data["line_items"] == [{
+        "description": "Rack server",
+        "part_number": "RS-900",
+        "quantity": 2,
+        "unit_price": 6100.0,
+        "total": 12200.0,
+        "extended_price": 12200.0,
+    }]
+    assert data["total_amount"] == 12200.0
+    assert data["estimated_value"] == "12200.00"
+
+
+def test_quote_contributes_descriptive_fields_only(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [_priced_line()])
+    data = build_generation_data("PR-1", dict(INTAKE), tmp_path)
+
+    assert data["vendor_name"] == "Acme Reseller"
+    assert data["product_name"] == "RS-900"
+    assert data["quote_number"] == "Q-77"
+    assert "valid_until" not in data
+    assert "7777.77" not in json.dumps(data)
+    assert "15555.54" not in json.dumps(data)
+
+
+def test_intake_values_win_over_quote_values(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [_priced_line()])
+    intake = {**INTAKE, "vendor_name": "Typed by user"}
+    assert build_generation_data("PR-1", intake, tmp_path)["vendor_name"] == "Typed by user"
+
+
+def test_works_without_a_quote(tmp_path: Path) -> None:
+    _save_estimate(tmp_path, [_priced_line()])
+    intake = {**INTAKE, "quote_id": None}
+    data = build_generation_data("PR-1", intake, tmp_path)
+    assert data["total_amount"] == 12200.0
+    assert data["vendor_name"] is None
+
+
+def test_input_dict_is_not_mutated(tmp_path: Path) -> None:
+    _save_estimate(tmp_path, [_priced_line()])
+    intake = dict(INTAKE)
+    build_generation_data("PR-1", intake, tmp_path)
+    assert intake == INTAKE
