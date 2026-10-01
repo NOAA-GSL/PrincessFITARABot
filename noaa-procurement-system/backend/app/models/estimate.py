@@ -115,12 +115,20 @@ class EstimateLine(BaseModel):
             return "override" if self.manual_unit_price is not None else "median"
         return "unsourced" if self.manual_unit_price is not None else None
 
+    def resolve_suggested_price(self) -> float | None:
+        """Median of the source prices, whether or not it has been overridden."""
+        if not self.sources:
+            return None
+        return _cents(median(_dec(s.unit_price) for s in self.sources))
+
     def resolve_unit_price(self) -> float | None:
         if self.manual_unit_price is not None:
             return _cents(_dec(self.manual_unit_price))
-        if self.sources:
-            return _cents(median(_dec(s.unit_price) for s in self.sources))
-        return None
+        return self.resolve_suggested_price()
+
+    def clear_manual_price(self) -> None:
+        self.manual_unit_price = None
+        self.manual_note = None
 
     def resolve_extended_price(self) -> float | None:
         unit = self.resolve_unit_price()
@@ -144,6 +152,7 @@ class EstimateSeedRequest(BaseModel):
 
 class EstimateLineResponse(EstimateLine):
     """A line plus its computed pricing."""
+    suggested_unit_price: float | None = None
     selected_unit_price: float | None = None
     price_basis: PriceBasis | None = None
     extended_price: float | None = None
@@ -165,6 +174,7 @@ class EstimateResponse(BaseModel):
         lines = [
             EstimateLineResponse(
                 **line.model_dump(),
+                suggested_unit_price=line.resolve_suggested_price(),
                 selected_unit_price=line.resolve_unit_price(),
                 price_basis=line.resolve_basis(),
                 extended_price=line.resolve_extended_price(),

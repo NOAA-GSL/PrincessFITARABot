@@ -209,6 +209,10 @@ def add_source(
     def apply(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
+        if not line.sources:
+            # A price entered because no source could be found is superseded by
+            # the first real source; its reason is no longer true.
+            line.clear_manual_price()
         line.sources.append(PriceSource(id=_new_id(), found_by="user", **request.model_dump()))
         return estimate
 
@@ -257,6 +261,10 @@ def delete_source(
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
         line.sources.remove(_find_source(line, source_id))
+        if not line.sources:
+            # An override of a median that no longer exists would otherwise turn
+            # into an "unsourced" price carrying the override's note as its reason.
+            line.clear_manual_price()
         return estimate
 
     return _mutate_existing(settings, intake_id, apply)

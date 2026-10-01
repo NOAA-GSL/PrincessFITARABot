@@ -79,6 +79,22 @@ def test_override_takes_precedence_over_sources() -> None:
     assert line.resolve_basis() == "override"
 
 
+def test_suggested_price_is_the_median_even_when_overridden() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100, "a"), _source(120, "b")],
+        manual_unit_price=90, manual_note="why",
+    )
+    assert line.resolve_suggested_price() == 110.0
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].suggested_unit_price == 110.0
+    assert response.lines[0].selected_unit_price == 90.0
+
+
+def test_suggested_price_is_none_without_sources() -> None:
+    line = EstimateLine(id="l1", description="Widget", manual_unit_price=5, manual_note="why")
+    assert line.resolve_suggested_price() is None
+
+
 def test_unsourced_line_uses_manual_price() -> None:
     line = EstimateLine(
         id="l1", description="Custom bracket",

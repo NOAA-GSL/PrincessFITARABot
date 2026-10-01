@@ -322,6 +322,61 @@ def test_update_and_delete_source(client: TestClient, temp_output_dir: Path) -> 
     assert body["lines"][0]["priced"] is False
 
 
+def test_first_source_replaces_a_price_entered_for_lack_of_sources(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    """The reason "no pricing found" stops being true once a source exists."""
+    _write_intake(temp_output_dir)
+    _seed_empty(client)
+    line_id = _add_line(client)
+    client.patch(
+        f"/api/estimates/PR-1/lines/{line_id}",
+        json={"manual_unit_price": 15.0, "manual_note": "No pricing found"},
+    )
+
+    line = client.post(
+        f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE
+    ).json()["lines"][0]
+    assert line["manual_unit_price"] is None
+    assert line["manual_note"] is None
+    assert line["price_basis"] == "median"
+    assert line["selected_unit_price"] == 100.0
+
+
+def test_a_second_source_does_not_clear_an_override(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    _seed_empty(client)
+    line_id = _add_line(client)
+    url = f"/api/estimates/PR-1/lines/{line_id}"
+    client.post(f"{url}/sources", json=SOURCE)
+    client.patch(url, json={"manual_unit_price": 90.0, "manual_note": "Excludes rack kit"})
+
+    line = client.post(f"{url}/sources", json={**SOURCE, "unit_price": 120.0}).json()["lines"][0]
+    assert line["price_basis"] == "override"
+    assert line["selected_unit_price"] == 90.0
+    assert line["suggested_unit_price"] == 110.0
+
+
+def test_removing_the_last_source_removes_the_override_with_it(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    """An override of a median that no longer exists must not become an unsourced price."""
+    _write_intake(temp_output_dir)
+    _seed_empty(client)
+    line_id = _add_line(client)
+    url = f"/api/estimates/PR-1/lines/{line_id}"
+    body = client.post(f"{url}/sources", json=SOURCE).json()
+    source_id = body["lines"][0]["sources"][0]["id"]
+    client.patch(url, json={"manual_unit_price": 90.0, "manual_note": "Excludes rack kit"})
+
+    line = client.delete(f"{url}/sources/{source_id}").json()["lines"][0]
+    assert line["manual_unit_price"] is None
+    assert line["manual_note"] is None
+    assert line["priced"] is False
+
+
 def test_override_requires_note_and_wins_over_median(
     client: TestClient, temp_output_dir: Path
 ) -> None:
