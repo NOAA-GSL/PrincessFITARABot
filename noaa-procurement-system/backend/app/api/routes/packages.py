@@ -11,6 +11,8 @@ from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
+from app.estimates import store as estimate_store
+from app.estimates.merge import EstimateNotReadyError, build_generation_data
 from app.models import (
     PackageGenerateRequest,
     PackageListResponse,
@@ -41,20 +43,14 @@ def generate_package(
     with open(intake_file, "r") as f:
         intake_data = json.load(f)
 
-    # Merge linked quote's extracted data so form fillers can access
-    # vendor_name, line_items, product fields, etc. — intake fields take
-    # priority on collision, quote fills in what intake doesn't have.
-    quote_id = intake_data.get("quote_id")
-    if quote_id:
-        quote_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
-        if quote_file.exists():
-            extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
-            # `k not in intake_data` is False for fields the intake schema
-            # initializes to None (e.g. product_description, vendor_name), so
-            # check the value too — merge when intake has nothing usable.
-            for k, v in extracted.items():
-                if v is not None and intake_data.get(k) is None:
-                    intake_data[k] = v
+    # Prices come from the independent estimate; the linked quote contributes
+    # descriptive fields only (see app.estimates.merge).
+    try:
+        intake_data = build_generation_data(
+            request.intake_id, intake_data, Path(settings.OUTPUT_DIR)
+        )
+    except EstimateNotReadyError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     # Create package ID
     package_id = f"pkg-{request.intake_id}"
@@ -264,22 +260,29 @@ def documents_for_zip(documents: list) -> list:
     return included
 
 
-def _quote_summary(
-    intake_id: str, sessions_dir: Path, quotes_dir: Path
-) -> tuple[str | None, float | None]:
-    """Look up vendor_name + total_amount from a package's linked quote."""
-    intake_file = sessions_dir / f"intake-{intake_id}.json"
-    if not intake_file.exists():
-        return None, None
-    intake = json.loads(intake_file.read_text())
-    quote_id = intake.get("quote_id")
-    if not quote_id:
-        return None, None
-    quote_file = quotes_dir / f"{quote_id}.json"
-    if not quote_file.exists():
-        return None, None
-    extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
-    return extracted.get("vendor_name"), extracted.get("total_amount")
+def _package_summary(intake_id: str, output_dir: Path) -> tuple[str | None, float | None]:
+    """Look up the vendor name and estimated total for a package.
+
+    The vendor comes from the linked quote. The total comes from the intake's
+    estimate; packages generated before estimates existed fall back to the
+    quote total they were built from.
+    """
+    vendor: str | None = None
+    total: float | None = None
+
+    intake_file = output_dir / "sessions" / f"intake-{intake_id}.json"
+    if intake_file.exists():
+        quote_id = json.loads(intake_file.read_text()).get("quote_id")
+        quote_file = output_dir / "quote-analysis" / f"{quote_id}.json"
+        if quote_id and quote_file.exists():
+            extracted = json.loads(quote_file.read_text()).get("extracted_data") or {}
+            vendor = extracted.get("vendor_name")
+            total = extracted.get("total_amount")
+
+    has_estimate, value = estimate_store.derived_estimated_value(output_dir, intake_id)
+    if has_estimate:
+        total = float(value) if value is not None else None
+    return vendor, total
 
 
 @router.get("/packages", response_model=PackageListResponse)
@@ -288,11 +291,9 @@ async def list_packages(
     per_page: int = 20,
     settings: Settings = Depends(get_settings)
 ) -> PackageListResponse:
-    """List all generated packages with summary fields from linked quotes."""
+    """List all generated packages with vendor and estimated-total summary fields."""
     base = Path(settings.OUTPUT_DIR)
     packages_dir = base / "packages"
-    sessions_dir = base / "sessions"
-    quotes_dir = base / "quote-analysis"
     packages_dir.mkdir(parents=True, exist_ok=True)
 
     packages: list[PackageResponse] = []
@@ -304,7 +305,7 @@ async def list_packages(
             continue
         try:
             pkg_data = json.loads(package_file.read_text())
-            vendor, total = _quote_summary(pkg_data["intake_id"], sessions_dir, quotes_dir)
+            vendor, total = _package_summary(pkg_data["intake_id"], base)
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
             packages.append(PackageResponse(**pkg_data))
@@ -338,10 +339,7 @@ def get_package(
     with open(package_file, "r") as f:
         pkg_data = json.load(f)
 
-    base = Path(settings.OUTPUT_DIR)
-    vendor, total = _quote_summary(
-        pkg_data["intake_id"], base / "sessions", base / "quote-analysis"
-    )
+    vendor, total = _package_summary(pkg_data["intake_id"], Path(settings.OUTPUT_DIR))
     pkg_data["vendor_name"] = vendor
     pkg_data["total_amount"] = total
 
@@ -388,10 +386,11 @@ async def delete_package(
     # Remove package directory.
     shutil.rmtree(package_dir)
 
-    # Remove intake JSON.
+    # Remove intake JSON and its estimate.
     if intake_id:
         intake_file = base / "sessions" / f"intake-{intake_id}.json"
         intake_file.unlink(missing_ok=True)
+        estimate_store.delete(base, intake_id)
 
     # Remove linked quote metadata + the uploaded PDF.
     if quote_id:
