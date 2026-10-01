@@ -3,9 +3,10 @@ import { clsx } from 'clsx';
 
 const STEPS = [
   { num: 1, label: 'Intake' },
-  { num: 2, label: 'Compliance' },
-  { num: 3, label: 'Quotes' },
-  { num: 4, label: 'Generate' },
+  { num: 2, label: 'Items' },
+  { num: 3, label: 'Estimate' },
+  { num: 4, label: 'Compliance' },
+  { num: 5, label: 'Generate' },
 ];
 
 interface StepIndicatorProps {
