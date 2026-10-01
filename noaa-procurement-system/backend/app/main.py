@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import defaults, files, health, intake, packages, quotes
+from app.api.routes import defaults, estimates, files, health, intake, packages, quotes
 from app.config import get_settings
 
 # Configure logging
@@ -62,6 +62,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=settings.API_V1_PREFIX, tags=["Health"])
     app.include_router(intake.router, prefix=settings.API_V1_PREFIX, tags=["Intake"])
     app.include_router(quotes.router, prefix=settings.API_V1_PREFIX, tags=["Quotes"])
+    app.include_router(estimates.router, prefix=settings.API_V1_PREFIX, tags=["Estimates"])
     app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
     app.include_router(files.router, prefix=settings.API_V1_PREFIX, tags=["Files"])
     app.include_router(defaults.router, prefix=settings.API_V1_PREFIX, tags=["Defaults"])
