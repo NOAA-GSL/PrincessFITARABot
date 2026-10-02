@@ -176,6 +176,14 @@ class EstimateSeedRequest(BaseModel):
     replace: bool = False
 
 
+class ResearchRequest(BaseModel):
+    """Request model for starting agent research."""
+    # None means every line that qualifies.
+    line_ids: list[str] | None = None
+    # Research again a line that already has agent-found sources.
+    force: bool = False
+
+
 class EstimateLineResponse(EstimateLine):
     """A line plus its computed pricing."""
     suggested_unit_price: float | None = None

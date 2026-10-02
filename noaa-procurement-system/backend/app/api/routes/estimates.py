@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.estimates import store
 from app.estimates.merge import strip_prices
 from app.estimates.quote_data import load_quote_extracted
+from app.llm.factory import get_cached_llm_provider
 from app.models.estimate import (
     Estimate,
     EstimateLine,
@@ -21,7 +22,9 @@ from app.models.estimate import (
     PriceSource,
     PriceSourceInput,
     PriceSourceUpdate,
+    ResearchRequest,
 )
+from app.research import mode, runner
 
 router = APIRouter()
 
@@ -73,6 +76,22 @@ def _validation_detail(error: ValidationError) -> str:
     return "; ".join(e["msg"] for e in error.errors())
 
 
+def _schedule_research(
+    background_tasks: BackgroundTasks, output_dir: Path, estimate: Estimate, line_ids: list[str]
+) -> None:
+    """Research the given lines once the response has been sent."""
+    if not line_ids:
+        return
+    background_tasks.add_task(
+        runner.run,
+        output_dir,
+        estimate.intake_id,
+        line_ids,
+        get_cached_llm_provider(),
+        runner.context_for(output_dir, estimate.seeded_from_quote_id),
+    )
+
+
 def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
     """Build estimate lines from a quote's items. Prices are never copied."""
     extracted = load_quote_extracted(output_dir, quote_id)
@@ -121,12 +140,18 @@ def get_estimate(
 def seed_estimate(
     intake_id: str,
     request: EstimateSeedRequest,
+    background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
-    """Create an estimate, from a quote's items or empty."""
+    """Create an estimate, from a quote's items or empty.
+
+    In agent mode an estimate seeded from a quote is researched straight away.
+    """
     output_dir = Path(settings.OUTPUT_DIR)
     _require_intake(intake_id, output_dir)
     lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
+    research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
+    started: list[str] = []
 
     def apply(current: Estimate | None) -> Estimate:
         if current is not None and not request.replace:
@@ -135,6 +160,8 @@ def seed_estimate(
                 detail="An estimate already exists for this intake. Pass replace=true to reset it.",
             )
         now = datetime.now(UTC).isoformat()
+        if research:
+            started.extend(runner.mark_running(lines))
         return Estimate(
             intake_id=intake_id,
             lines=lines,
@@ -143,7 +170,39 @@ def seed_estimate(
             updated_at=now,
         )
 
-    return EstimateResponse.from_estimate(store.mutate(output_dir, intake_id, apply))
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started)
+    return EstimateResponse.from_estimate(estimate)
+
+
+@router.post("/estimates/{intake_id}/research", response_model=EstimateResponse)
+def start_research(
+    intake_id: str,
+    request: ResearchRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Start agent research on the estimate's unpriced lines, or on given lines."""
+    if mode.effective_research_mode() != "agent":
+        raise HTTPException(
+            status_code=409,
+            detail="Price research is not available with the configured LLM provider.",
+        )
+    output_dir = Path(settings.OUTPUT_DIR)
+    if not store.exists(output_dir, intake_id):
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    started: list[str] = []
+
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        started.extend(
+            runner.mark_running(estimate.lines, line_ids=request.line_ids, force=request.force)
+        )
+        return estimate
+
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started)
+    return EstimateResponse.from_estimate(estimate)
 
 
 @router.post("/estimates/{intake_id}/lines", response_model=EstimateResponse)

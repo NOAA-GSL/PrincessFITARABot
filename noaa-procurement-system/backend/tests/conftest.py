@@ -75,3 +75,15 @@ class FakeSearchProvider:
 @pytest.fixture
 def fake_provider() -> FakeSearchProvider:
     return FakeSearchProvider()
+
+
+@pytest.fixture
+def agent_mode(
+    monkeypatch: pytest.MonkeyPatch, fake_provider: FakeSearchProvider
+) -> FakeSearchProvider:
+    """Run the test with agent research on, backed by the fake provider."""
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
+    monkeypatch.setattr(
+        "app.api.routes.estimates.get_cached_llm_provider", lambda: fake_provider
+    )
+    return fake_provider
