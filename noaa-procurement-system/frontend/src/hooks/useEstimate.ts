@@ -1,5 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { estimatesApi } from '@/api/estimates';
+import { isResearching } from '@/lib/estimate';
 import { estimateKey } from './estimateKey';
 import { intakeKey } from './useIntake';
 import { intakesKey } from './useIntakes';
@@ -9,16 +10,29 @@ import type {
   EstimateLineInput,
   EstimateLineUpdate,
   PriceSourceInput,
+  ResearchRequest,
 } from '@/types';
 
 export { estimateKey };
 
+/** How often the estimate is re-read while the agent is researching. */
+const RESEARCH_POLL_MS = 2000;
+
 /** `data` is null when the intake has no estimate yet. */
-export function useEstimate(intakeId: string | undefined) {
+export function useEstimate(intakeId: string | undefined, options: { pollMs?: number } = {}) {
+  const qc = useQueryClient();
+  const pollMs = options.pollMs ?? RESEARCH_POLL_MS;
   return useQuery({
     queryKey: estimateKey(intakeId ?? ''),
-    queryFn: () => estimatesApi.get(intakeId!),
+    queryFn: async () => {
+      const fetched = await estimatesApi.get(intakeId!);
+      // A read answered before a later write must not put the older state back.
+      const cached = qc.getQueryData<EstimateResponse | null>(estimateKey(intakeId!));
+      return fetched && cached && cached.revision > fetched.revision ? cached : fetched;
+    },
     enabled: !!intakeId,
+    // Research results arrive in the background, one line at a time.
+    refetchInterval: (query) => (isResearching(query.state.data) ? pollMs : false),
   });
 }
 
@@ -49,6 +63,12 @@ export function useEstimateMutations(intakeId: string) {
   const seed = useMutation({
     mutationKey,
     mutationFn: (request: EstimateSeedRequest) => estimatesApi.seed(intakeId, request),
+    onMutate,
+    onSuccess,
+  });
+  const research = useMutation({
+    mutationKey,
+    mutationFn: (request: ResearchRequest = {}) => estimatesApi.research(intakeId, request),
     onMutate,
     onSuccess,
   });
@@ -93,7 +113,7 @@ export function useEstimateMutations(intakeId: string) {
     onSuccess,
   });
 
-  return { seed, addLine, updateLine, deleteLine, addSource, updateSource, deleteSource };
+  return { seed, research, addLine, updateLine, deleteLine, addSource, updateSource, deleteSource };
 }
 
 export type EstimateMutations = ReturnType<typeof useEstimateMutations>;

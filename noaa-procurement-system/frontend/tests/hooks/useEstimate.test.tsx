@@ -90,3 +90,92 @@ describe('useEstimateMutations — response ordering', () => {
     expect(result.current.query.data?.lines).toHaveLength(2);
   });
 });
+
+describe('useEstimate — research', () => {
+  it('polls while a line is being researched and stops when it is done', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return HttpResponse.json(calls < 3
+        ? makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'running' })] })
+        : makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'done' })] }));
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useEstimate('PR-1', { pollMs: 20 }), { wrapper });
+
+    await waitFor(() => expect(result.current.data?.lines[0].research_status).toBe('done'));
+    const settled = calls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(settled);
+  });
+
+  it('does not poll when nothing is being researched', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return HttpResponse.json(makeEstimate());
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useEstimate('PR-1', { pollMs: 20 }), { wrapper });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(1);
+  });
+
+  it('starts polling when research is started on an estimate that was idle', async () => {
+    let reads = 0;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => {
+        reads += 1;
+        return HttpResponse.json(reads === 1
+          ? makeEstimate({ revision: 1 })
+          : makeEstimate({ revision: 3, lines: [makeLine({ research_status: 'done' })] }));
+      }),
+      http.post(`${API}/estimates/PR-1/research`, () => HttpResponse.json(makeEstimate({
+        revision: 2, lines: [makeLine({ research_status: 'running' })],
+      }))),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () => ({ query: useEstimate('PR-1', { pollMs: 20 }), mutations: useEstimateMutations('PR-1') }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.query.data?.revision).toBe(1));
+
+    await act(() => result.current.mutations.research.mutateAsync({}));
+
+    await waitFor(() => expect(result.current.query.data?.lines[0].research_status).toBe('done'));
+    expect(reads).toBe(2);
+  });
+
+  it('keeps the cached estimate when a read returns an older revision', async () => {
+    const { qc, wrapper, cached } = setup();
+    qc.setQueryData(estimateKey('PR-1'), makeEstimate({ revision: 5 }));
+    server.use(http.get(`${API}/estimates/PR-1`, () =>
+      HttpResponse.json(makeEstimate({ revision: 4, lines: [] }))));
+    const { result } = renderHook(() => useEstimate('PR-1'), { wrapper });
+
+    await act(async () => { await result.current.refetch(); });
+
+    expect(cached()?.revision).toBe(5);
+    expect(cached()?.lines).toHaveLength(1);
+  });
+
+  it('starts research and caches the returned estimate', async () => {
+    const { wrapper, cached } = setup();
+    let body: unknown = null;
+    server.use(http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json(makeEstimate({
+        revision: 2, lines: [makeLine({ research_status: 'running' })],
+      }));
+    }));
+    const { result } = renderHook(() => useEstimateMutations('PR-1'), { wrapper });
+
+    await act(() => result.current.research.mutateAsync({ line_ids: ['l1'], force: true }));
+
+    expect(body).toEqual({ line_ids: ['l1'], force: true });
+    expect(cached()?.lines[0].research_status).toBe('running');
+  });
+});

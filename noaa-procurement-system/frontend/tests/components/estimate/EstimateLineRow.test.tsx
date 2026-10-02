@@ -13,7 +13,8 @@ type MutationName = keyof EstimateMutations;
 // to the caller's own onSuccess, which is all the row relies on.
 function makeMutations(pending: MutationName[] = []): EstimateMutations {
   const names: MutationName[] = [
-    'seed', 'addLine', 'updateLine', 'deleteLine', 'addSource', 'updateSource', 'deleteSource',
+    'seed', 'research', 'addLine', 'updateLine', 'deleteLine', 'addSource', 'updateSource',
+    'deleteSource',
   ];
   return Object.fromEntries(names.map((name) => [name, {
     mutate: vi.fn((_vars: unknown, options?: { onSuccess?: () => void }) => options?.onSuccess?.()),
