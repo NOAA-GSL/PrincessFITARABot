@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { classifySeverity } from '@/lib/quickStartOrchestrator';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { classifySeverity, quickStartOrchestrator } from '@/lib/quickStartOrchestrator';
+import { intakeApi } from '@/api/intake';
+import { quotesApi } from '@/api/quotes';
+import { estimatesApi } from '@/api/estimates';
+import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
 import type { QuoteAnalysisResponse, ExtractedQuoteData } from '@/types';
 
 const fullExtraction: ExtractedQuoteData = {
@@ -46,5 +50,66 @@ describe('classifySeverity', () => {
 
   it("returns 'ok' when all critical fields are present", () => {
     expect(classifySeverity(ok)).toBe('ok');
+  });
+});
+
+describe('quickStartOrchestrator — research', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function stubUpToSeed(seeded: ReturnType<typeof makeEstimate>) {
+    vi.spyOn(intakeApi, 'create').mockResolvedValue({ id: 'PR-1' } as never);
+    vi.spyOn(quotesApi, 'upload').mockResolvedValue({ id: 'q1' } as never);
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue(ok);
+    vi.spyOn(estimatesApi, 'seed').mockResolvedValue(seeded);
+  }
+
+  const input = (onProgress: (step: string) => void) => ({
+    pr: 'PR-1', ird: '', title: 'Servers', file: new File(['x'], 'q.pdf'),
+    onProgress, researchPollMs: 1, researchWaitMs: 1000,
+  });
+
+  it('waits for research to finish before returning', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
+    const get = vi.spyOn(estimatesApi, 'get')
+      .mockResolvedValueOnce(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }))
+      .mockResolvedValueOnce(makeEstimate({ lines: [makePricedLine({ research_status: 'done' })] }));
+    const steps: string[] = [];
+
+    await quickStartOrchestrator(input((s) => steps.push(s)));
+
+    expect(steps).toEqual(['create', 'upload', 'analyze', 'research']);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the research step when the seed started none', async () => {
+    stubUpToSeed(makeEstimate());
+    const get = vi.spyOn(estimatesApi, 'get');
+    const steps: string[] = [];
+
+    await quickStartOrchestrator(input((s) => steps.push(s)));
+
+    expect(steps).toEqual(['create', 'upload', 'analyze']);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting at the limit and carries on', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
+    const get = vi.spyOn(estimatesApi, 'get')
+      .mockResolvedValue(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
+
+    const result = await quickStartOrchestrator({ ...input(() => {}), researchWaitMs: 20 });
+
+    expect(result.intakeId).toBe('PR-1');
+    expect(get).toHaveBeenCalled();
+  });
+
+  it('carries on when a progress check fails', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
+    const get = vi.spyOn(estimatesApi, 'get').mockRejectedValue(new Error('network'));
+
+    const result = await quickStartOrchestrator(input(() => {}));
+
+    expect(result.intakeId).toBe('PR-1');
+    expect(get).toHaveBeenCalledTimes(1);
   });
 });

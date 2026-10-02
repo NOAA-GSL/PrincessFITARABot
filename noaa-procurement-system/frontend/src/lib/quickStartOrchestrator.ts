@@ -1,11 +1,12 @@
 import { intakeApi } from '@/api/intake';
 import { quotesApi } from '@/api/quotes';
 import { estimatesApi } from '@/api/estimates';
+import { isResearching } from '@/lib/estimate';
 import type { ExtractedQuoteData, QuoteAnalysisResponse } from '@/types';
 
 export type Severity = 'ok' | 'sparse' | 'failed';
 
-export type ProgressStep = 'create' | 'upload' | 'analyze';
+export type ProgressStep = 'create' | 'upload' | 'analyze' | 'research';
 
 export interface OrchestratorResult {
   intakeId: string;
@@ -21,6 +22,9 @@ export interface OrchestratorInput {
   title: string;
   file: File;
   onProgress: (step: ProgressStep) => void;
+  /** How often to check on research, and how long to wait for it. For tests. */
+  researchPollMs?: number;
+  researchWaitMs?: number;
 }
 
 /** A failure after the intake was created; carries its ID so the UI can recover. */
@@ -43,6 +47,24 @@ export function classifySeverity(quoteAnalysis: QuoteAnalysisResponse): Severity
   return 'ok';
 }
 
+const RESEARCH_POLL_MS = 2000;
+// Long enough for most quotes. After this the review screen opens anyway and
+// lines still being researched keep filling in there.
+const RESEARCH_WAIT_MS = 180_000;
+
+async function waitForResearch(intakeId: string, pollMs: number, waitMs: number): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    try {
+      if (!isResearching(await estimatesApi.get(intakeId))) return;
+    } catch {
+      // The review screen loads the estimate itself and reports any error.
+      return;
+    }
+  }
+}
+
 export async function quickStartOrchestrator(args: OrchestratorInput): Promise<OrchestratorResult> {
   const { pr, title, file, onProgress } = args;
 
@@ -62,13 +84,20 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   const analysis = await quotesApi.analyze(upload.id);
   const severity = classifySeverity(analysis);
 
-  // Seed the estimate with the quote's items. Prices are not copied; the user
-  // prices each line from independent sources on the review screen.
+  // Seed the estimate with the quote's items. Prices are not copied. Where the
+  // backend can research prices itself, seeding starts that research.
   if (severity !== 'failed') {
+    let seeded;
     try {
-      await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+      seeded = await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
     } catch {
       throw new QuickStartError('Could not prepare the estimate from the quote.', intake.id);
+    }
+    if (isResearching(seeded)) {
+      onProgress('research');
+      await waitForResearch(
+        intake.id, args.researchPollMs ?? RESEARCH_POLL_MS, args.researchWaitMs ?? RESEARCH_WAIT_MS,
+      );
     }
   }
 

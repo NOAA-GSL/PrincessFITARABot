@@ -13,6 +13,7 @@ import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestra
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
 import { estimateKey } from '@/hooks/useEstimate';
+import { useHealth } from '@/hooks/useHealth';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
 import { intakeApi } from '@/api/intake';
 import { packagesApi } from '@/api/packages';
@@ -34,6 +35,7 @@ export default function QuickStart() {
   const intakeQuery = useIntake(result?.intakeId);
   const quoteQuery = useQuote(result?.quoteId);
   const updateQuote = useUpdateQuote(result?.intakeId ?? '');
+  const researchAvailable = useHealth().data?.research_mode === 'agent';
 
   async function handleStart(values: QuickStartFormValues) {
     setIsStarting(true);
@@ -135,7 +137,7 @@ export default function QuickStart() {
   }
 
   if (view === 'progress') {
-    return <QuickStartProgress current={progress} />;
+    return <QuickStartProgress current={progress} showResearch={researchAvailable || progress === 'research'} />;
   }
 
   // view === 'review'
