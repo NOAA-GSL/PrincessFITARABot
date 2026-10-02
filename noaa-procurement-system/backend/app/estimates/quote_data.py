@@ -10,7 +10,7 @@ from typing import Any
 
 # Quote IDs are generated server-side (a short hex slice of a UUID). Anything
 # with a path separator or dot cannot be one.
-_QUOTE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_QUOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def load_quote_extracted(output_dir: Path, quote_id: str | None) -> dict[str, Any] | None:

@@ -69,8 +69,12 @@ def mutate(
     ``fn`` may raise to abort; nothing is written in that case.
     """
     with _locked(output_dir, intake_id):
-        updated = fn(load(output_dir, intake_id))
+        current = load(output_dir, intake_id)
+        # Read before fn runs: fn may change ``current`` in place or replace it.
+        revision = current.revision if current else 0
+        updated = fn(current)
         updated.updated_at = datetime.now(UTC).isoformat()
+        updated.revision = revision + 1
         path = estimate_path(output_dir, intake_id)
         tmp = path.with_suffix(".json.tmp")
         # allow_nan=False: never write Infinity/NaN, which is not valid JSON.
@@ -87,7 +91,9 @@ def delete(output_dir: Path, intake_id: str) -> None:
     place: unlinking it while another process holds it would let a third
     process lock a fresh inode and write concurrently.
     """
-    if not exists(output_dir, intake_id):
+    # Nothing stored and no lock file means no write has ever started, so
+    # there is nothing to wait for and no reason to create a lock file.
+    if not exists(output_dir, intake_id) and not _lock_path(output_dir, intake_id).exists():
         return
     with _locked(output_dir, intake_id):
         estimate_path(output_dir, intake_id).unlink(missing_ok=True)
@@ -109,5 +115,10 @@ def derived_estimated_value(output_dir: Path, intake_id: str) -> tuple[bool, str
         return True, None
     if estimate is None:
         return False, None
-    response = EstimateResponse.from_estimate(estimate)
+    try:
+        response = EstimateResponse.from_estimate(estimate)
+    except ArithmeticError as e:
+        # Amounts too large to total (a file edited by hand). Same treatment.
+        logger.warning("Estimate for intake %s cannot be totalled: %s", intake_id, e)
+        return True, None
     return True, f"{response.base_year_total:.2f}" if response.ready else None

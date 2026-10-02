@@ -15,8 +15,12 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PriceBasis = Literal["median", "override", "unsourced"]
 # A price is at least one cent and finite. Anything smaller would round to
-# $0.00 and still count as "priced".
-Price = Annotated[float, Field(ge=0.01, allow_inf_nan=False)]
+# $0.00 and still count as "priced". The upper bounds keep every total well
+# inside what the decimal arithmetic below can round.
+MAX_UNIT_PRICE = 1_000_000_000
+MAX_QUANTITY = 1_000_000
+Price = Annotated[float, Field(ge=0.01, le=MAX_UNIT_PRICE, allow_inf_nan=False)]
+Quantity = Annotated[int, Field(ge=1, le=MAX_QUANTITY)]
 
 _CENT = Decimal("0.01")
 
@@ -76,7 +80,7 @@ class EstimateLineCreate(BaseModel):
     description: NonEmptyStr
     part_number: str | None = None
     manufacturer: str | None = None
-    quantity: int = Field(default=1, ge=1)
+    quantity: Quantity = 1
 
 
 class EstimateLineUpdate(BaseModel):
@@ -96,7 +100,7 @@ class EstimateLine(BaseModel):
     description: NonEmptyStr
     part_number: str | None = None
     manufacturer: str | None = None
-    quantity: int = Field(default=1, ge=1)
+    quantity: Quantity = 1
     sources: list[PriceSource] = Field(default_factory=list)
     # With sources present this is an override of the median; with none it is
     # the price for a line where no independent pricing could be found. Either
@@ -142,6 +146,8 @@ class Estimate(BaseModel):
     seeded_from_quote_id: str | None = None
     created_at: str
     updated_at: str
+    # Counts writes; set by the store. Clients use it to order responses.
+    revision: int = 0
 
 
 class EstimateSeedRequest(BaseModel):
@@ -166,6 +172,7 @@ class EstimateResponse(BaseModel):
     seeded_from_quote_id: str | None = None
     created_at: str
     updated_at: str
+    revision: int = 0
     base_year_total: float
     ready: bool
 
@@ -188,6 +195,7 @@ class EstimateResponse(BaseModel):
             seeded_from_quote_id=estimate.seeded_from_quote_id,
             created_at=estimate.created_at,
             updated_at=estimate.updated_at,
+            revision=estimate.revision,
             base_year_total=_cents(sum((_dec(ln.extended_price or 0.0) for ln in lines), Decimal(0))),
             ready=bool(lines) and all(ln.priced for ln in lines),
         )

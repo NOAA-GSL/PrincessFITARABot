@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from app.models.estimate import (
     Estimate,
     EstimateLine,
+    EstimateLineCreate,
     EstimateResponse,
     PriceSource,
     PriceSourceInput,
@@ -173,6 +174,31 @@ def test_totals_do_not_accumulate_float_error() -> None:
         for i in range(10)
     ])
     assert EstimateResponse.from_estimate(estimate).base_year_total == 3.0
+
+
+@pytest.mark.parametrize("price", [1_000_000_000.01, 1e26])
+def test_prices_above_the_cap_are_rejected(price: float) -> None:
+    with pytest.raises(ValidationError):
+        EstimateLine(id="l1", description="Widget", manual_unit_price=price, manual_note="why")
+    with pytest.raises(ValidationError):
+        _source(price)
+
+
+def test_quantity_above_the_cap_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        EstimateLine(id="l1", description="Widget", quantity=1_000_001)
+    with pytest.raises(ValidationError):
+        EstimateLineCreate(description="Widget", quantity=1_000_001)
+
+
+def test_the_largest_allowed_line_still_totals() -> None:
+    estimate = _estimate([
+        EstimateLine(
+            id="l1", description="Widget", quantity=1_000_000,
+            sources=[_source(1_000_000_000)],
+        ),
+    ])
+    assert EstimateResponse.from_estimate(estimate).base_year_total == 1e15
 
 
 def test_response_totals_and_readiness() -> None:

@@ -123,13 +123,47 @@ def test_a_quote_id_that_points_outside_the_quote_directory_is_ignored(tmp_path:
     ("text", "expected"),
     [
         ("UNIT $7,777.77 EXT", "UNIT  EXT"),
-        ("TOTAL USD 15555.54 due", "TOTAL USD  due"),
-        ("cost 15,555 or $ 12 flat", "cost  or  flat"),
+        ("TOTAL USD 15555.54 due", "TOTAL  due"),
+        ("EXT 15,555.54 or $ 12 flat", "EXT  or  flat"),
+        ("USD349,000.00 / US$1,200 / $  123 / 7777.77ea", " /  /  / ea"),
+        ("price $12, delivered", "price , delivered"),
         ("Model RS-900 v12.50 qty 2, 64GB, 2026", "Model RS-900 v12.50 qty 2, 64GB, 2026"),
+        ("1,000 nodes, part RS-900.10, 802.11ax", "1,000 nodes, part RS-900.10, 802.11ax"),
     ],
 )
 def test_strip_prices(text: str, expected: str) -> None:
     assert strip_prices(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Rack server, $7,777.77 each", "Rack server,  each"),
+        ("List USD 15555.54, now US$ 12,000", "List , now "),
+        # Printed verbatim on the forms, so only amounts marked as money go.
+        (
+            "9.40 GHz radio, 1,000 nodes, 99.99% uptime, 802.11 ready, part RS-900.10",
+            "9.40 GHz radio, 1,000 nodes, 99.99% uptime, 802.11 ready, part RS-900.10",
+        ),
+        ("Firmware 15,555.54 build", "Firmware 15,555.54 build"),
+    ],
+)
+def test_strip_prices_currency_only(text: str, expected: str) -> None:
+    assert strip_prices(text, currency_only=True) == expected
+
+
+def test_product_description_keeps_its_specifications(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    quote_file = tmp_path / "quote-analysis" / "q-1.json"
+    quote = json.loads(quote_file.read_text())
+    quote["extracted_data"]["product_description"] = (
+        "9.40 GHz radar, 1,000 nodes, 99.99% uptime, $7,777.77 each"
+    )
+    quote_file.write_text(json.dumps(quote))
+    _save_estimate(tmp_path, [_priced_line()])
+
+    data = build_generation_data("PR-1", dict(INTAKE), tmp_path)
+    assert data["product_description"] == "9.40 GHz radar, 1,000 nodes, 99.99% uptime,  each"
 
 
 def test_works_without_a_quote(tmp_path: Path) -> None:

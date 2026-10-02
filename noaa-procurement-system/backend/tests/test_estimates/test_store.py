@@ -1,4 +1,5 @@
 """Tests for the file-backed estimate store."""
+import json
 import threading
 from pathlib import Path
 
@@ -165,3 +166,70 @@ def test_derived_estimated_value_is_base_year_total_when_ready(tmp_path: Path) -
 
     store.mutate(tmp_path, "PR-1", apply)
     assert store.derived_estimated_value(tmp_path, "PR-1") == (True, "4501.50")
+
+
+def test_revision_counts_every_write(tmp_path: Path) -> None:
+    first = store.mutate(tmp_path, "PR-1", lambda current: _new())
+    assert first.revision == 1
+
+    def touch(current: Estimate | None) -> Estimate:
+        assert current is not None
+        return current
+
+    assert store.mutate(tmp_path, "PR-1", touch).revision == 2
+    # Replacing the estimate with a fresh record must not restart the count.
+    assert store.mutate(tmp_path, "PR-1", lambda current: _new()).revision == 3
+    loaded = store.load(tmp_path, "PR-1")
+    assert loaded is not None
+    assert loaded.revision == 3
+
+
+def test_an_estimate_stored_without_a_revision_loads_as_zero(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+    path = store.estimate_path(tmp_path, "PR-1")
+    data = json.loads(path.read_text())
+    del data["revision"]
+    path.write_text(json.dumps(data))
+    loaded = store.load(tmp_path, "PR-1")
+    assert loaded is not None
+    assert loaded.revision == 0
+
+
+def test_delete_waits_for_a_mutation_that_is_creating_the_estimate(tmp_path: Path) -> None:
+    """A first write in flight has no estimate file yet, only the lock."""
+    in_fn = threading.Event()
+    release = threading.Event()
+
+    def slow_create(current: Estimate | None) -> Estimate:
+        in_fn.set()
+        release.wait(timeout=5)
+        return _new()
+
+    writer = threading.Thread(target=lambda: store.mutate(tmp_path, "PR-1", slow_create))
+    writer.start()
+    assert in_fn.wait(timeout=5)
+    deleter = threading.Thread(target=lambda: store.delete(tmp_path, "PR-1"))
+    deleter.start()
+    deleter.join(timeout=0.3)
+    assert deleter.is_alive(), "delete returned while the first write was still in flight"
+    release.set()
+    writer.join(timeout=5)
+    deleter.join(timeout=5)
+    assert store.load(tmp_path, "PR-1") is None
+
+
+def test_delete_without_an_estimate_leaves_no_lock_file(tmp_path: Path) -> None:
+    store.delete(tmp_path, "PR-1")
+    assert not (tmp_path / "estimates" / "estimate-PR-1.lock").exists()
+
+
+def test_derived_estimated_value_survives_an_estimate_too_large_to_total(tmp_path: Path) -> None:
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+    path = store.estimate_path(tmp_path, "PR-1")
+    data = json.loads(path.read_text())
+    data["lines"] = [{
+        "id": "l1", "description": "Widget", "quantity": 1,
+        "manual_unit_price": 1e26, "manual_note": "typed by hand",
+    }]
+    path.write_text(json.dumps(data))
+    assert store.derived_estimated_value(tmp_path, "PR-1") == (True, None)

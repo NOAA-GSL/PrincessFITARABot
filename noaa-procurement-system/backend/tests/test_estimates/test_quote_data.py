@@ -43,3 +43,9 @@ def test_ids_cannot_escape_the_quote_directory(tmp_path: Path) -> None:
     assert load_quote_extracted(tmp_path, "../secret") is None
     assert load_quote_extracted(tmp_path, str(tmp_path / "secret")) is None
     assert load_quote_extracted(tmp_path, "sub/../../secret") is None
+
+
+def test_an_overlong_id_is_not_a_quote_id(tmp_path: Path) -> None:
+    """Longer than a file name may be; must not reach the file system."""
+    (tmp_path / "quote-analysis").mkdir()
+    assert load_quote_extracted(tmp_path, "a" * 300) is None

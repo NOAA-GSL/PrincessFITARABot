@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.estimates import store
+from app.estimates.merge import strip_prices
 from app.estimates.quote_data import load_quote_extracted
 from app.models.estimate import (
     Estimate,
@@ -97,8 +98,9 @@ def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
 
     # A quote with no itemized list still names what is being bought.
     if not lines:
-        description = str(
-            extracted.get("product_description") or extracted.get("product_name") or ""
+        description = strip_prices(
+            str(extracted.get("product_description") or extracted.get("product_name") or ""),
+            currency_only=True,
         ).strip()
         if description:
             lines.append(EstimateLine(id=_new_id(), description=description))
@@ -209,7 +211,7 @@ def add_source(
     def apply(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
-        if not line.sources:
+        if not line.sources and line.manual_unit_price is not None:
             # A price entered because no source could be found is superseded by
             # the first real source; its reason is no longer true.
             line.clear_manual_price()
@@ -261,7 +263,7 @@ def delete_source(
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
         line.sources.remove(_find_source(line, source_id))
-        if not line.sources:
+        if not line.sources and line.manual_unit_price is not None:
             # An override of a median that no longer exists would otherwise turn
             # into an "unsourced" price carrying the override's note as its reason.
             line.clear_manual_price()

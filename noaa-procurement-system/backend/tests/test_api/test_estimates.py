@@ -391,3 +391,64 @@ def test_override_requires_note_and_wins_over_median(
     ).json()
     assert body["lines"][0]["price_basis"] == "override"
     assert body["lines"][0]["selected_unit_price"] == 90.0
+
+
+def test_seed_from_quote_description_drops_its_price(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(
+        temp_output_dir, line_items=[],
+        product_description="Radar unit, 9.40 GHz, 1,000 nodes, $7,777.77 each",
+    )
+    body = client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"}).json()
+    assert body["lines"][0]["description"] == "Radar unit, 9.40 GHz, 1,000 nodes,  each"
+
+
+def test_prices_and_quantities_above_the_caps_are_422_and_not_stored(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    _seed_empty(client)
+    line_id = _add_line(client)
+    url = f"/api/estimates/PR-1/lines/{line_id}"
+
+    too_much = {"manual_unit_price": 1e26, "manual_note": "typo"}
+    assert client.patch(url, json=too_much).status_code == 422
+    assert client.patch(url, json={"quantity": 1_000_001}).status_code == 422
+    assert client.post(f"{url}/sources", json={**SOURCE, "unit_price": 1e26}).status_code == 422
+    assert client.post(
+        "/api/estimates/PR-1/lines", json={"description": "Widget", "quantity": 1_000_001}
+    ).status_code == 422
+
+    body = client.get("/api/estimates/PR-1").json()
+    assert body["lines"][0]["manual_unit_price"] is None
+    assert body["lines"][0]["quantity"] == 2
+    assert client.get("/api/intake").status_code == 200
+
+
+def test_every_change_raises_the_revision(client: TestClient, temp_output_dir: Path) -> None:
+    _write_intake(temp_output_dir)
+    seeded = client.post("/api/estimates/PR-1/seed", json={}).json()
+    assert seeded["revision"] == 1
+    added = client.post("/api/estimates/PR-1/lines", json={"description": "Widget"}).json()
+    assert added["revision"] == 2
+    reset = client.post("/api/estimates/PR-1/seed", json={"replace": True}).json()
+    assert reset["revision"] == 3
+    assert client.get("/api/estimates/PR-1").json()["revision"] == 3
+
+
+def test_a_note_without_a_price_survives_source_changes(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write_intake(temp_output_dir)
+    _seed_empty(client)
+    line_id = _add_line(client)
+    url = f"/api/estimates/PR-1/lines/{line_id}"
+    client.patch(url, json={"manual_note": "Ask the vendor about the rack kit"})
+
+    body = client.post(f"{url}/sources", json=SOURCE).json()
+    assert body["lines"][0]["manual_note"] == "Ask the vendor about the rack kit"
+    source_id = body["lines"][0]["sources"][0]["id"]
+    line = client.delete(f"{url}/sources/{source_id}").json()["lines"][0]
+    assert line["manual_note"] == "Ask the vendor about the rack kit"
