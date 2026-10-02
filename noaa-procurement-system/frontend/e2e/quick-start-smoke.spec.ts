@@ -51,8 +51,8 @@ const ESTIMATE_SEEDED = {
   lines: [{
     id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
     sources: [], manual_unit_price: null, manual_note: null,
-    research_status: 'idle', research_started_at: null, research_note: null,
-    research_search_suggestions: null,
+    research_status: 'idle', research_started_at: null, research_run_id: null,
+    research_note: null, research_search_suggestions: null,
     suggested_unit_price: null, selected_unit_price: null, price_basis: null,
     extended_price: null, priced: false,
   }],
@@ -95,6 +95,12 @@ const PACKAGE_RESP = {
   download_url: `/api/packages/${PKG_ID}/download`,
 };
 
+// The backend cannot research prices itself here, so they are entered by hand.
+const HEALTH_MANUAL = {
+  status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+  llm_provider: 'gemini', research_mode: 'manual',
+};
+
 async function stubIntakeQuoteAndPackage(page: Page) {
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') return route.fulfill({ status: 200, json: INTAKE_RESP });
@@ -127,6 +133,7 @@ async function startQuickStart(page: Page) {
 
 test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   let estimate: typeof ESTIMATE_SEEDED | null = null;
+  await page.route('**/api/health', (route) => route.fulfill({ status: 200, json: HEALTH_MANUAL }));
   await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
     if (estimate) await route.fulfill({ status: 200, json: estimate });
     else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
@@ -172,6 +179,7 @@ const ESTIMATE_RESEARCHING = {
   lines: [{
     ...ESTIMATE_SEEDED.lines[0],
     research_status: 'running', research_started_at: '2026-05-03T00:00:00+00:00',
+    research_run_id: 'run-1',
   }],
 };
 
@@ -189,10 +197,7 @@ test('quick-start with agent research needs no hand-entered prices', async ({ pa
   let seeded = false;
   await page.route('**/api/health', (route) => route.fulfill({
     status: 200,
-    json: {
-      status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
-      llm_provider: 'gemini', research_mode: 'agent',
-    },
+    json: { ...HEALTH_MANUAL, research_mode: 'agent' },
   }));
   await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
     // Every read after seeding finds the research finished.
