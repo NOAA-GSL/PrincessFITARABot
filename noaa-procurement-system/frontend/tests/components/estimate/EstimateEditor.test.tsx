@@ -485,4 +485,92 @@ describe('EstimateEditor', () => {
     const list = await screen.findByRole('list', { name: /estimate lines/i });
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
   });
+
+  const agentHealth = () => http.get(`${API}/health`, () => HttpResponse.json({
+    status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+    llm_provider: 'gemini', research_mode: 'agent',
+  }));
+
+  it('offers to research prices in agent mode and starts research', async () => {
+    let posted: unknown = null;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({
+          revision: 2, lines: [makeLine({ research_status: 'running' })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /research prices/i }));
+
+    await waitFor(() => expect(posted).toEqual({}));
+    expect(await screen.findByText(/researching prices for 1 line/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('disables "Research prices" when every line already has a price', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () =>
+        HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('has no research controls in manual mode', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [makeLine({ research_status: 'failed', research_note: 'Research timed out' })],
+    }))));
+    renderEditor();
+    const user = userEvent.setup();
+    await screen.findByLabelText('Estimate lines');
+    // The mode arrives with the health check; wait for it before looking.
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    await user.click(screen.getByRole('button', { name: /show details for rack server/i }));
+
+    expect(screen.queryByRole('button', { name: /research prices/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/price each line from independent market research/i)).toBeInTheDocument();
+  });
+
+  it('explains in agent mode that prices are researched automatically', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+    );
+    renderEditor();
+    expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
+  });
+
+  it('offers "Try again" on a line whose research failed, in agent mode', async () => {
+    let posted: unknown = null;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine({ research_status: 'failed', research_note: 'Research timed out' })],
+      }))),
+      http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({
+          revision: 2, lines: [makeLine({ research_status: 'running' })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(await screen.findByRole('button', { name: /try again/i }));
+
+    await waitFor(() => expect(posted).toEqual({ line_ids: ['l1'], force: true }));
+    expect(await screen.findByText('Researching...')).toBeInTheDocument();
+  });
 });
