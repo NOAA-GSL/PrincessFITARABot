@@ -23,13 +23,16 @@ function makeMutations(pending: MutationName[] = []): EstimateMutations {
   }])) as unknown as EstimateMutations;
 }
 
-function renderRow(line: EstimateLine, mutations = makeMutations()) {
-  const view = render(<ul><EstimateLineRow line={line} mutations={mutations} /></ul>);
+function renderRow(line: EstimateLine, mutations = makeMutations(), researchAvailable = false) {
+  const view = render(
+    <ul><EstimateLineRow line={line} mutations={mutations} researchAvailable={researchAvailable} /></ul>,
+  );
   return {
     mutations,
     // A new `line` prop, as a refetch or a save from elsewhere would deliver.
-    setLine: (next: EstimateLine) =>
-      view.rerender(<ul><EstimateLineRow line={next} mutations={mutations} /></ul>),
+    setLine: (next: EstimateLine) => view.rerender(
+      <ul><EstimateLineRow line={next} mutations={mutations} researchAvailable={researchAvailable} /></ul>,
+    ),
   };
 }
 
@@ -256,5 +259,76 @@ describe('EstimateLineRow — notices when the backend drops a manual price', ()
     await waitFor(() => expect(mutations.addSource.mutateAsync).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByLabelText(/source name/i)).not.toBeInTheDocument());
     expect(toast.info).not.toHaveBeenCalled();
+  });
+});
+
+describe('EstimateLineRow — research', () => {
+  it('shows that a line is being researched', () => {
+    renderRow(makeLine({ research_status: 'running' }), makeMutations(), true);
+    expect(screen.getByText('Researching...')).toBeInTheDocument();
+    expect(screen.queryByText('Not priced')).not.toBeInTheDocument();
+  });
+
+  it('marks sources the agent found', async () => {
+    const user = userEvent.setup();
+    renderRow(makePricedLine({
+      sources: [makeSource({ found_by: 'agent' }), makeSource({ id: 's2', name: 'Typed in' })],
+    }));
+    await expand(user);
+    expect(screen.getAllByText('Found by agent')).toHaveLength(1);
+  });
+
+  it('says when the agent found nothing and offers to try again', async () => {
+    const user = userEvent.setup();
+    const { mutations } = renderRow(
+      makeLine({ research_status: 'done', research_note: 'No independent pricing found' }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.getByText(/found no independent pricing for this item/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /try again/i }));
+    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'], force: true });
+  });
+
+  it('shows why research failed and offers to try again', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.getByText(/research timed out/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it('offers no retry when research is unavailable', async () => {
+    const user = userEvent.setup();
+    renderRow(makeLine({ research_status: 'failed', research_note: 'Research timed out' }));
+    await expand(user);
+    expect(screen.getByText(/research timed out/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+  });
+
+  it('says nothing about research on a line the agent priced', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makePricedLine({ research_status: 'done', sources: [makeSource({ found_by: 'agent' })] }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.queryByText(/found no independent pricing/i)).not.toBeInTheDocument();
+  });
+
+  it('shows Google search suggestions in a sandboxed frame', async () => {
+    const user = userEvent.setup();
+    renderRow(makePricedLine({
+      sources: [makeSource({ found_by: 'agent' })],
+      research_search_suggestions: '<div>suggestions</div>',
+    }));
+    await expand(user);
+    const frame = screen.getByTitle('Google Search suggestions');
+    expect(frame).toHaveAttribute('srcdoc', '<div>suggestions</div>');
+    expect(frame).toHaveAttribute('sandbox');
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
   });
 });
