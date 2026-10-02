@@ -15,6 +15,9 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PriceBasis = Literal["median", "override", "unsourced"]
 ResearchStatus = Literal["idle", "running", "done", "failed"]
+# Sources whose highest price is more than this many times the lowest are
+# probably not pricing the same thing (an accessory, a refurbished unit).
+SOURCES_DISAGREE_RATIO = Decimal("1.5")
 # A run with no result after this long was lost (its process died); nothing
 # will ever finish it.
 RESEARCH_STALE_AFTER = timedelta(minutes=5)
@@ -139,6 +142,13 @@ class EstimateLine(BaseModel):
             return None
         return _cents(median(_dec(s.unit_price) for s in self.sources))
 
+    def resolve_sources_disagree(self) -> bool:
+        """True when the sources are too far apart to be prices for one item."""
+        if len(self.sources) < 2:
+            return False
+        prices = [_dec(s.unit_price) for s in self.sources]
+        return max(prices) > min(prices) * SOURCES_DISAGREE_RATIO
+
     def resolve_unit_price(self) -> float | None:
         if self.manual_unit_price is not None:
             return _cents(_dec(self.manual_unit_price))
@@ -204,6 +214,8 @@ class EstimateLineResponse(EstimateLine):
     price_basis: PriceBasis | None = None
     extended_price: float | None = None
     priced: bool = False
+    # A prompt to look at the sources; it does not stop the line being priced.
+    sources_disagree: bool = False
 
 
 def _line_fields(line: EstimateLine) -> dict:
@@ -236,6 +248,7 @@ class EstimateResponse(BaseModel):
                 price_basis=line.resolve_basis(),
                 extended_price=line.resolve_extended_price(),
                 priced=line.resolve_unit_price() is not None,
+                sources_disagree=line.resolve_sources_disagree(),
             )
             for line in estimate.lines
         ]
