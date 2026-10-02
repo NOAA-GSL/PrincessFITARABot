@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
+from app.llm.base import SearchResult
 from app.main import app
 
 
@@ -47,3 +48,30 @@ def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generato
 def client(temp_output_dir: Path) -> TestClient:
     """FastAPI TestClient that uses the temp output dir."""
     return TestClient(app)
+
+
+class FakeSearchProvider:
+    """Stands in for an LLM provider that can search.
+
+    ``replies`` maps a piece of the prompt (a line's description is enough) to
+    the reply for it. A reply that is an exception is raised.
+    """
+    supports_search = True
+
+    def __init__(self) -> None:
+        self.replies: dict[str, SearchResult | Exception] = {}
+        self.prompts: list[str] = []
+
+    async def search(self, prompt: str) -> SearchResult:
+        self.prompts.append(prompt)
+        for needle, reply in self.replies.items():
+            if needle in prompt:
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+        return SearchResult(text="[]")
+
+
+@pytest.fixture
+def fake_provider() -> FakeSearchProvider:
+    return FakeSearchProvider()
