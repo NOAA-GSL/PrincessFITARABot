@@ -257,3 +257,20 @@ def test_context_names_the_quote_vendor(tmp_path: Path) -> None:
     assert runner.context_for(tmp_path, "q-1").vendor_name == "Acme Reseller"
     assert runner.context_for(tmp_path, None).vendor_name is None
     assert runner.context_for(tmp_path, "missing").vendor_name is None
+
+
+@pytest.mark.parametrize(("length", "stored"), [(20_000, True), (20_001, False)])
+async def test_oversized_search_suggestions_are_not_stored(
+    tmp_path: Path, fake_provider, length: int, stored: bool
+) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    reply = _reply()
+    reply.search_suggestions_html = "x" * length
+    fake_provider.replies["Rack server"] = reply
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(line.sources) == 1
+    assert line.research_search_suggestions == ("x" * length if stored else None)

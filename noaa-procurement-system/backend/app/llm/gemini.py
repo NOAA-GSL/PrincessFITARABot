@@ -87,12 +87,14 @@ class GeminiProvider(LLMProvider):
         metadata = candidates[0].grounding_metadata if candidates else None
         citations = [
             SearchCitation(
-                domain=chunk.web.domain or chunk.web.title or "",
+                domain=chunk.web.domain,
                 title=chunk.web.title,
                 uri=chunk.web.uri,
             )
             for chunk in (metadata.grounding_chunks or [] if metadata else [])
-            if chunk.web
+            # A chunk with no domain cannot vouch for any site; the title is
+            # free text and is not used in its place.
+            if chunk.web and chunk.web.domain
         ]
         entry = metadata.search_entry_point if metadata else None
         return SearchResult(

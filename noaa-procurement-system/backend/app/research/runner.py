@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_LINES = 3
 LINE_TIMEOUT_SECONDS: float = 90
+# Google's search-suggestions element is small. Anything much larger is not it.
+MAX_SUGGESTIONS_LENGTH = 20_000
 NOTHING_FOUND = "No independent pricing found"
 
 
@@ -132,7 +134,12 @@ async def _research_line(
         logger.exception("Research failed for intake %s line %s", intake_id, line_id)
         await record("failed", "Research failed")
     else:
-        await record("done", sources=sources, suggestions=result.search_suggestions_html)
+        html = result.search_suggestions_html
+        await record(
+            "done",
+            sources=sources,
+            suggestions=html if html and len(html) <= MAX_SUGGESTIONS_LENGTH else None,
+        )
 
 
 async def run(

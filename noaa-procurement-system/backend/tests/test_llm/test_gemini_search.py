@@ -63,3 +63,16 @@ async def test_search_without_grounding_metadata_has_no_citations() -> None:
     assert result.text == ""
     assert result.citations == []
     assert result.search_suggestions_html is None
+
+
+async def test_a_citation_without_a_domain_is_skipped() -> None:
+    def titled(domain: str | None, title: str) -> SimpleNamespace:
+        return SimpleNamespace(web=SimpleNamespace(domain=domain, title=title, uri="https://x/y"))
+
+    provider = _provider(_response(
+        "[]",
+        [titled(None, "cdw.com"), titled("", "dell.com"), _chunk("gsaadvantage.gov", "https://x/z")],
+        None,
+    ))
+    result = await provider.search("find a price")
+    assert [c.domain for c in result.citations] == ["gsaadvantage.gov"]
