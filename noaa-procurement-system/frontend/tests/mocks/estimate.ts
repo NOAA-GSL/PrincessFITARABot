@@ -34,6 +34,7 @@ export function makeLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
     price_basis: null,
     extended_price: null,
     priced: false,
+    sources_disagree: false,
     ...overrides,
   };
 }

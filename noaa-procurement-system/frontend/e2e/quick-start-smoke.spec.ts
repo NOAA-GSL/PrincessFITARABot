@@ -54,7 +54,7 @@ const ESTIMATE_SEEDED = {
     research_status: 'idle', research_started_at: null, research_run_id: null,
     research_note: null, research_search_suggestions: null,
     suggested_unit_price: null, selected_unit_price: null, price_basis: null,
-    extended_price: null, priced: false,
+    extended_price: null, priced: false, sources_disagree: false,
   }],
   seeded_from_quote_id: QUOTE_ID,
   created_at: '2026-05-03T00:00:00',

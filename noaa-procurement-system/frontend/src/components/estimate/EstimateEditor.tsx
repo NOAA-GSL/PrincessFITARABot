@@ -55,6 +55,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
 
   const sourcedCount = estimate.lines.filter((l) => l.sources.length > 0).length;
   const researchingCount = estimate.lines.filter((l) => l.research_status === 'running').length;
+  const disagreeingCount = estimate.lines.filter((l) => l.sources_disagree).length;
   // The lines "Research prices" would act on: nothing priced or found yet.
   const researchableCount = estimate.lines.filter(
     (l) => l.sources.length === 0 && l.manual_unit_price == null && l.research_status !== 'running',
@@ -123,6 +124,15 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
               {estimate.lines.length === 0
                 ? 'Add at least one line.'
                 : 'Every line needs a cited source, or a price with a reason.'}
+            </p>
+          )}
+          {/* A warning only: whether the estimate is ready is still the backend's call. */}
+          {disagreeingCount > 0 && (
+            <p className="flex items-center gap-2 text-sm text-amber-700">
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {disagreeingCount === 1
+                ? '1 line has sources that differ widely. Check it before you generate.'
+                : `${disagreeingCount} lines have sources that differ widely. Check them before you generate.`}
             </p>
           )}
           {researchAvailable && (

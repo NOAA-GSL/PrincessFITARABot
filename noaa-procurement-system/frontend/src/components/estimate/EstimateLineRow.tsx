@@ -46,6 +46,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
   });
   const hasManualPrice = line.manual_unit_price != null;
   const researching = line.research_status === 'running';
+  const sourcePrices = line.sources.map((s) => s.unit_price);
   // Research ended without pricing the line: say so and offer another go.
   const researchCameUpShort =
     (line.research_status === 'failed' || line.research_status === 'done') &&
@@ -120,6 +121,11 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
           {line.price_basis && (
             <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${BASIS_CLASSES[line.price_basis]}`}>
               {BASIS_LABELS[line.price_basis]}
+            </span>
+          )}
+          {line.sources_disagree && (
+            <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
+              Sources disagree
             </span>
           )}
         </div>
@@ -299,6 +305,15 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
 
           {/* Price */}
           <div className="space-y-3">
+            {line.sources_disagree && sourcePrices.length > 0 && (
+              // The median of prices this far apart is likely wrong: one of the
+              // sources is probably for a different item.
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
+                These sources differ widely (lowest {formatCurrency(Math.min(...sourcePrices))},
+                highest {formatCurrency(Math.max(...sourcePrices))}). Check that each one is for
+                this exact item, and remove any that are not.
+              </p>
+            )}
             {line.sources.length > 0 && (
               <p className="text-sm text-gray-700">
                 Suggested price (median of {line.sources.length === 1 ? '1 source' : `${line.sources.length} sources`}):{' '}

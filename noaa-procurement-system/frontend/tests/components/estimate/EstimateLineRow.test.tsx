@@ -516,3 +516,42 @@ describe('EstimateLineRow — research after an item edit', () => {
     expect(toast.info).toHaveBeenCalledWith('Prices found for the old part number were removed.');
   });
 });
+
+describe('EstimateLineRow — sources that disagree', () => {
+  // Three prices for "the same" item, as the agent found them in a live run.
+  const spread = [
+    makeSource({ id: 's1', name: 'Vendor A', unit_price: 479.99, found_by: 'agent' }),
+    makeSource({ id: 's2', name: 'Vendor B', unit_price: 202.99, found_by: 'agent' }),
+    makeSource({ id: 's3', name: 'Vendor C', unit_price: 714.99, found_by: 'agent' }),
+  ];
+  const disagreeing = () => makePricedLine({
+    sources: spread, suggested_unit_price: 479.99, selected_unit_price: 479.99,
+    extended_price: 959.98, sources_disagree: true,
+  });
+  const notice = /these sources differ widely/i;
+
+  it('flags the line while it is collapsed', () => {
+    renderRow(disagreeing());
+    expect(screen.getByText('Sources disagree')).toBeInTheDocument();
+  });
+
+  it('says how far apart the sources are and what to do about it', async () => {
+    renderRow(disagreeing());
+    await expand(userEvent.setup());
+
+    expect(screen.getByText(notice)).toHaveTextContent(
+      'These sources differ widely (lowest $202.99, highest $714.99). Check that each one is for '
+      + 'this exact item, and remove any that are not.',
+    );
+    expect(screen.getByText(notice)).toHaveAttribute('role', 'status');
+  });
+
+  it('shows neither when the backend does not report a disagreement', async () => {
+    // The same prices: whether they disagree is the backend's call, not the row's.
+    renderRow(makePricedLine({ sources: spread, suggested_unit_price: 479.99 }));
+    expect(screen.queryByText('Sources disagree')).not.toBeInTheDocument();
+
+    await expand(userEvent.setup());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+});

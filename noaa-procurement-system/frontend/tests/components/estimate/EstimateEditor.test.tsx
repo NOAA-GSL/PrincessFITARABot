@@ -648,4 +648,42 @@ describe('EstimateEditor', () => {
     release();
     expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
   });
+
+  const disagreeing = (id: string) => makePricedLine({
+    id, description: `Item ${id}`, sources_disagree: true,
+    sources: [makeSource({ id: `${id}-a` }), makeSource({ id: `${id}-b`, name: 'CDW', unit_price: 400 })],
+  });
+
+  it('points out one line whose sources differ widely, without holding the estimate back', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [disagreeing('l1'), makePricedLine({ id: 'l2', description: 'Rail kit' })],
+    }))));
+    renderEditor();
+
+    expect(await screen.findByText(
+      '1 line has sources that differ widely. Check it before you generate.',
+    )).toBeInTheDocument();
+    // A warning, not a gate: readiness is still the backend's `ready`.
+    expect(screen.getByText(/estimate is ready/i)).toBeInTheDocument();
+  });
+
+  it('counts the lines whose sources differ widely', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [disagreeing('l1'), disagreeing('l2'), makePricedLine({ id: 'l3', description: 'Rail kit' })],
+    }))));
+    renderEditor();
+
+    expect(await screen.findByText(
+      '2 lines have sources that differ widely. Check them before you generate.',
+    )).toBeInTheDocument();
+  });
+
+  it('says nothing about sources differing when none do', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () =>
+      HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))));
+    renderEditor();
+
+    await screen.findByText(/estimate is ready/i);
+    expect(screen.queryByText(/sources that differ widely/i)).not.toBeInTheDocument();
+  });
 });

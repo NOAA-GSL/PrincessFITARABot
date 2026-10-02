@@ -220,6 +220,8 @@ export interface EstimateLine extends EstimateLineInput {
   price_basis: PriceBasis | null;
   extended_price: number | null;
   priced: boolean;
+  /** The line's source prices are far enough apart that one is probably for a different item. */
+  sources_disagree: boolean;
 }
 
 export interface EstimateResponse {
