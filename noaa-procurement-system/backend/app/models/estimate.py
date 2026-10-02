@@ -234,5 +234,8 @@ class EstimateResponse(BaseModel):
             updated_at=estimate.updated_at,
             revision=estimate.revision,
             base_year_total=_cents(sum((_dec(ln.extended_price or 0.0) for ln in lines), Decimal(0))),
-            ready=bool(lines) and all(ln.priced for ln in lines),
+            # A line still being researched may be about to change price.
+            ready=bool(lines) and all(
+                ln.priced and ln.research_status != "running" for ln in lines
+            ),
         )

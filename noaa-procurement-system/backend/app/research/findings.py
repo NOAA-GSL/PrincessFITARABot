@@ -8,7 +8,7 @@ page to confirm the price on it.
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 MAX_SOURCES = 3
 MAX_NOTE_LENGTH = 200
 MAX_NAME_LENGTH = 120
+# Shorter names and host labels are too common to identify a vendor.
+MIN_NAME_LENGTH = 3
 # Vertex reports each cited page as a redirect through this host.
 GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
 # Only the start of a reply is read, and only a few redirects are looked up for
@@ -46,8 +48,9 @@ class UnreadableReply(ValueError):
 @dataclass
 class ResearchContext:
     """What research needs to know beyond the line itself."""
-    # The vendor whose quote supplied the items. Never an independent source.
-    vendor_name: str | None = None
+    # The vendors whose quotes are linked to the procurement. Never independent
+    # sources.
+    vendor_names: list[str] = field(default_factory=list)
 
 
 def _web_host(url: object, schemes: tuple[str, ...] = ("http", "https")) -> str | None:
@@ -161,17 +164,36 @@ def _compact(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", _COMPANY_SUFFIXES.sub("", name.lower()))
 
 
-def _is_vendor(vendor_name: str | None, source_name: str, domain: str) -> bool:
-    vendor = _compact(vendor_name or "")
-    if len(vendor) < 3:
+def _words(name: str) -> list[str]:
+    """The significant words of a company name: no suffixes, three letters or more."""
+    words = re.split(r"[^a-z0-9]+", _COMPANY_SUFFIXES.sub(" ", name.lower()))
+    return [word for word in words if len(word) >= MIN_NAME_LENGTH]
+
+
+def _site_labels(domain: str) -> list[str]:
+    """The parts of a host name that can name a company.
+
+    "us.vwr.com" gives ["vwr"]: the top-level label and very short labels
+    ("us", "www") say nothing about who runs the site.
+    """
+    labels = [re.sub(r"[^a-z0-9]", "", label) for label in domain.split(".")[:-1]]
+    return [label for label in labels if len(label) >= MIN_NAME_LENGTH]
+
+
+def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
+    """Best-effort check that a source is the quoting vendor, by name or by site."""
+    vendor = _compact(vendor_name)
+    if len(vendor) < MIN_NAME_LENGTH:
         return False
+    labels = _site_labels(domain)
     source = _compact(source_name)
-    # "cdw" from cdw.com, "gsaadvantage" from gsaadvantage.gov
-    site = re.sub(r"[^a-z0-9]", "", domain.rsplit(".", 1)[0])
-    return (
-        (len(source) >= 3 and (source in vendor or vendor in source))
-        or (len(site) >= 3 and (site in vendor or vendor in site))
-    )
+    # The whole name: "cdw" is in "cdwgovernment", "acmereseller" is acmereseller.com.
+    names = [*labels, source] if len(source) >= MIN_NAME_LENGTH else labels
+    if any(name in vendor or vendor in name for name in names):
+        return True
+    # The first word: "Insight Public Sector" is ips.insight.com and "Insight Enterprises".
+    first = _words(vendor_name)[:1]
+    return bool(first) and first[0] in [*labels, *_words(source_name)[:1]]
 
 
 def _price(value: object) -> float | None:
@@ -212,7 +234,7 @@ def build_sources(
         if not citations:
             logger.info("Dropped a price cited to %s: the search did not return it", domain)
             continue
-        if _is_vendor(context.vendor_name, name, domain):
+        if any(_is_vendor(vendor, name, domain) for vendor in context.vendor_names):
             continue
         if any(_same_site(domain, d) for d in seen):
             continue

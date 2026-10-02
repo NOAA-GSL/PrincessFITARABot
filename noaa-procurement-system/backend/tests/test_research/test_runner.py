@@ -12,7 +12,7 @@ from app.models.estimate import Estimate, EstimateLine, PriceSource
 from app.research import runner
 from app.research.findings import ResearchContext
 
-CONTEXT = ResearchContext(vendor_name="Acme Reseller")
+CONTEXT = ResearchContext(vendor_names=["Acme Reseller"])
 
 
 def _reply(domain: str = "cdw.com", price: float = 100.0) -> SearchResult:
@@ -249,14 +249,62 @@ async def test_at_most_three_lines_run_at_once(
     assert peak == 3
 
 
-def test_context_names_the_quote_vendor(tmp_path: Path) -> None:
-    (tmp_path / "quote-analysis").mkdir()
-    (tmp_path / "quote-analysis" / "q-1.json").write_text(json.dumps({
-        "extracted_data": {"vendor_name": "Acme Reseller"},
+def _estimate(seeded_from: str | None) -> Estimate:
+    return Estimate(
+        intake_id="PR-1", seeded_from_quote_id=seeded_from,
+        created_at="2026-10-01T00:00:00+00:00", updated_at="2026-10-01T00:00:00+00:00",
+    )
+
+
+def _write_quote(output_dir: Path, quote_id: str, vendor: object) -> None:
+    (output_dir / "quote-analysis").mkdir(exist_ok=True)
+    (output_dir / "quote-analysis" / f"{quote_id}.json").write_text(json.dumps({
+        "extracted_data": {"vendor_name": vendor},
     }))
-    assert runner.context_for(tmp_path, "q-1").vendor_name == "Acme Reseller"
-    assert runner.context_for(tmp_path, None).vendor_name is None
-    assert runner.context_for(tmp_path, "missing").vendor_name is None
+
+
+def _write_intake(output_dir: Path, text: str) -> None:
+    (output_dir / "sessions").mkdir(exist_ok=True)
+    (output_dir / "sessions" / "intake-PR-1.json").write_text(text)
+
+
+def test_context_names_the_vendor_of_the_quote_the_estimate_was_seeded_from(
+    tmp_path: Path,
+) -> None:
+    _write_quote(tmp_path, "q-1", "Acme Reseller")
+    assert runner.context_for(tmp_path, "PR-1", _estimate("q-1")).vendor_names == ["Acme Reseller"]
+    assert runner.context_for(tmp_path, "PR-1", _estimate(None)).vendor_names == []
+    assert runner.context_for(tmp_path, "PR-1", _estimate("missing")).vendor_names == []
+
+
+def test_context_names_the_vendor_of_the_intakes_current_quote_too(tmp_path: Path) -> None:
+    _write_quote(tmp_path, "q-1", "Acme Reseller")
+    _write_quote(tmp_path, "q-2", "Other Vendor LLC")
+    _write_intake(tmp_path, json.dumps({"id": "PR-1", "quote_id": "q-2"}))
+
+    assert runner.context_for(tmp_path, "PR-1", _estimate(None)).vendor_names == ["Other Vendor LLC"]
+    both = runner.context_for(tmp_path, "PR-1", _estimate("q-1")).vendor_names
+    assert sorted(both) == ["Acme Reseller", "Other Vendor LLC"]
+
+
+def test_context_vendors_are_distinct_and_non_empty(tmp_path: Path) -> None:
+    _write_quote(tmp_path, "q-1", "Acme Reseller")
+    _write_quote(tmp_path, "q-2", " Acme Reseller ")
+    _write_quote(tmp_path, "q-3", "  ")
+    _write_quote(tmp_path, "q-4", 12)
+    _write_intake(tmp_path, json.dumps({"id": "PR-1", "quote_id": "q-2"}))
+    assert runner.context_for(tmp_path, "PR-1", _estimate("q-1")).vendor_names == ["Acme Reseller"]
+
+    for quote_id in ("q-3", "q-4"):
+        _write_intake(tmp_path, json.dumps({"id": "PR-1", "quote_id": quote_id}))
+        assert runner.context_for(tmp_path, "PR-1", _estimate(None)).vendor_names == []
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]", "{\"quote_id\": 7}", "{\"quote_id\": \"../x\"}"])
+def test_context_survives_an_unusable_intake_record(tmp_path: Path, text: str) -> None:
+    _write_quote(tmp_path, "q-1", "Acme Reseller")
+    _write_intake(tmp_path, text)
+    assert runner.context_for(tmp_path, "PR-1", _estimate("q-1")).vendor_names == ["Acme Reseller"]
 
 
 @pytest.mark.parametrize(("length", "stored"), [(20_000, True), (20_001, False)])

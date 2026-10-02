@@ -88,8 +88,28 @@ def _schedule_research(
         estimate.intake_id,
         line_ids,
         get_cached_llm_provider(),
-        runner.context_for(output_dir, estimate.seeded_from_quote_id),
+        runner.context_for(output_dir, estimate.intake_id, estimate),
     )
+
+
+def _forget_agent_findings(line: EstimateLine, *, keep_manual_price: bool) -> None:
+    """Drop what the agent found for a line whose part number has changed.
+
+    Its sources are evidence for a different item. Sources the user entered
+    stay: the user is the one who changed the part number.
+    """
+    agent_sources = [s for s in line.sources if s.found_by == "agent"]
+    line.sources = [s for s in line.sources if s.found_by != "agent"]
+    line.research_search_suggestions = None
+    line.research_note = None
+    # A run in flight keeps the line: it will see the change and research the
+    # new part number instead of storing what it found for the old one.
+    if line.research_status != "running" or line.research_is_stale():
+        line.research_status = "idle"
+    if agent_sources and not line.sources and not keep_manual_price:
+        # Same rule as removing the last source: an override of a median that
+        # no longer exists must not turn into an "unsourced" price.
+        line.clear_manual_price()
 
 
 def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
@@ -231,11 +251,14 @@ def update_line(
     def apply(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
-        merged = {**line.model_dump(), **request.model_dump(exclude_unset=True)}
+        changes = request.model_dump(exclude_unset=True)
+        merged = {**line.model_dump(), **changes}
         try:
             updated = EstimateLine.model_validate(merged)
         except ValidationError as e:
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.part_number or "").strip() != (line.part_number or "").strip():
+            _forget_agent_findings(updated, keep_manual_price="manual_unit_price" in changes)
         estimate.lines[estimate.lines.index(line)] = updated
         return estimate
 
@@ -301,6 +324,10 @@ def update_source(
             updated = PriceSource.model_validate(merged)
         except ValidationError as e:
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.unit_price, updated.reference) != (source.unit_price, source.reference):
+            # Whoever changes the price or where it is cited now vouches for
+            # it, so a later research run must not replace it.
+            updated.found_by = "user"
         line.sources[line.sources.index(source)] = updated
         return estimate
 

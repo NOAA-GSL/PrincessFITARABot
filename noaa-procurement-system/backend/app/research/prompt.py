@@ -55,9 +55,16 @@ def build_prompt(line: EstimateLine, context: ResearchContext) -> str:
         item.append(f"Manufacturer: {_field(line.manufacturer, MAX_IDENTIFIER_LENGTH)}")
     # Concatenated, not formatted: descriptions can contain braces.
     prompt = _RULES + _ITEM_INTRO + ITEM_START + "\n" + "\n".join(item) + "\n" + ITEM_END + "\n"
-    if context.vendor_name:
+    # Vendor names are read from the quote as well, so they get the same care.
+    vendors = [_field(name, MAX_IDENTIFIER_LENGTH) for name in context.vendor_names]
+    if len(vendors) == 1:
         prompt += (
-            f"\nThe quoting vendor is {context.vendor_name}. "
+            f"\nThe quoting vendor is {vendors[0]}. "
             "Never use that vendor or its website as a source.\n"
+        )
+    elif vendors:
+        prompt += (
+            f"\nThe quoting vendors are: {'; '.join(vendors)}. "
+            "Never use those vendors or their websites as a source.\n"
         )
     return prompt

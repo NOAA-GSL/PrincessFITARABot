@@ -289,3 +289,25 @@ def test_the_response_reports_a_stale_run_as_failed() -> None:
     stale, fresh = EstimateResponse.from_estimate(estimate).lines
     assert (stale.research_status, stale.research_note) == ("failed", "Research timed out")
     assert (fresh.research_status, fresh.research_note) == ("running", None)
+
+
+def test_response_not_ready_while_a_priced_line_is_being_researched() -> None:
+    # A forced retry is about to replace this line's sources and its price.
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100)], research_status="running",
+        research_started_at=datetime.now(UTC).isoformat(),
+    )
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].priced is True
+    assert response.ready is False
+
+
+def test_response_ready_again_once_a_lost_run_is_reported_failed() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100)], research_status="running",
+        research_started_at=started.isoformat(),
+    )
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].research_status == "failed"
+    assert response.ready is True

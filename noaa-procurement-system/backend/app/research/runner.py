@@ -5,6 +5,7 @@ write goes through the estimate store's lock, one line at a time, so it never
 overwrites a user's edit made in the meantime.
 """
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,11 +68,30 @@ def mark_running(
     return started
 
 
-def context_for(output_dir: Path, quote_id: str | None) -> ResearchContext:
-    """Research context for an estimate whose items came from ``quote_id``."""
-    extracted = load_quote_extracted(output_dir, quote_id) or {}
-    vendor = extracted.get("vendor_name")
-    return ResearchContext(vendor_name=vendor if isinstance(vendor, str) else None)
+def _intake_quote_id(output_dir: Path, intake_id: str) -> str | None:
+    """The quote an intake is linked to now, or None."""
+    try:
+        data = json.loads((Path(output_dir) / "sessions" / f"intake-{intake_id}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    quote_id = data.get("quote_id") if isinstance(data, dict) else None
+    return quote_id if isinstance(quote_id, str) else None
+
+
+def context_for(output_dir: Path, intake_id: str, estimate: Estimate) -> ResearchContext:
+    """Research context for an intake's estimate.
+
+    Names the vendor of the intake's current quote and of the quote the
+    estimate was seeded from. They can differ, and an estimate started empty
+    still belongs to a procurement with a quoting vendor.
+    """
+    vendors: list[str] = []
+    for quote_id in (_intake_quote_id(output_dir, intake_id), estimate.seeded_from_quote_id):
+        vendor = (load_quote_extracted(output_dir, quote_id) or {}).get("vendor_name")
+        vendor = vendor.strip() if isinstance(vendor, str) else ""
+        if vendor and vendor not in vendors:
+            vendors.append(vendor)
+    return ResearchContext(vendor_names=vendors)
 
 
 def _finish(

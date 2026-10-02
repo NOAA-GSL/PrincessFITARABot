@@ -35,7 +35,8 @@ def _result(candidates: list[dict], domains: tuple[str, ...] = ("cdw.com",)) -> 
 
 
 def _build(result: SearchResult, vendor: str | None = None) -> list:
-    return build_sources(result, ResearchContext(vendor_name=vendor), today=TODAY)
+    context = ResearchContext(vendor_names=[vendor] if vendor else [])
+    return build_sources(result, context, today=TODAY)
 
 
 def test_a_grounded_candidate_becomes_an_agent_source() -> None:
@@ -374,3 +375,47 @@ def test_resolve_redirect_survives_a_bad_address_or_reply(
 
     monkeypatch.setattr(httpx, "get", boom)
     assert real_resolve_redirect(REDIRECT) is None
+
+
+# --- the quoting vendor -----------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("vendor", "url", "source_name"),
+    [
+        ("VWR International, LLC", "https://us.vwr.com/store/item/1", "Lab Catalog"),
+        ("Insight Public Sector, Inc.", "https://ips.insight.com/p/1", "Online Catalog"),
+        ("Amazon Web Services, Inc.", "https://aws.amazon.com/marketplace/p/1", "Marketplace"),
+        ("CDW Government LLC", "https://www.cdw.com/product/1", "Some Catalog"),
+        # The site runs two of the vendor's words together, or adds to its name.
+        ("Thermo Fisher Scientific Inc.", "https://www.thermofisher.com/p/1", "Online Catalog"),
+        ("Dell", "https://www.delltechnologies.com/p/1", "Online Catalog"),
+        # The source's first word is the vendor's, on a site that does not name it.
+        ("Insight Public Sector, Inc.", "https://www.cdw.com/product/1", "Insight Enterprises"),
+    ],
+)
+def test_the_vendor_is_recognised_by_any_part_of_its_site_or_name(
+    vendor: str, url: str, source_name: str
+) -> None:
+    domain = url.split("/")[2].removeprefix("www.")
+    result = _result([_candidate(url=url, source_name=source_name)], (domain,))
+    assert len(_build(result)) == 1
+    assert _build(result, vendor=vendor) == []
+
+
+def test_an_unrelated_vendor_does_not_exclude_a_source() -> None:
+    assert len(_build(_result([_candidate()]), vendor="Acme Reseller")) == 1
+    result = _result([_candidate(url="https://us.vwr.com/p/1", source_name="VWR")], ("vwr.com",))
+    assert len(_build(result, vendor="Acme Reseller")) == 1
+
+
+def test_every_linked_vendor_is_excluded() -> None:
+    candidates = [
+        _candidate(),
+        _candidate(url="https://www.dell.com/p", source_name="Dell"),
+        _candidate(url="https://gsaadvantage.gov/p", source_name="GSA Advantage"),
+    ]
+    context = ResearchContext(vendor_names=["CDW Government LLC", "Dell Marketing L.P."])
+    sources = build_sources(
+        _result(candidates, ("cdw.com", "dell.com", "gsaadvantage.gov")), context, today=TODAY
+    )
+    assert [s.name for s in sources] == ["GSA Advantage"]
