@@ -168,7 +168,12 @@ def _begin(output_dir: Path, intake_id: str, line_id: str, run_id: str) -> Estim
     def apply(current: Estimate | None) -> Estimate:
         estimate, line = _owned(current, line_id, run_id)
         _heartbeat(estimate, run_id)
-        taken.append(line.model_copy(deep=True))
+        if _priced_by_user(line):
+            # Priced by the user while it waited its turn: nothing to search for.
+            line.research_status = "done"
+            line.research_note = None
+        else:
+            taken.append(line.model_copy(deep=True))
         return estimate
 
     _write(output_dir, intake_id, apply)

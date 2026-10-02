@@ -188,6 +188,8 @@ async def test_a_price_the_user_entered_meanwhile_wins(tmp_path: Path, fake_prov
     assert line.research_status == "done"
     assert line.sources == []
     assert line.manual_unit_price == 42
+    # Priced before its turn came: no search is spent on it.
+    assert fake_provider.prompts == []
 
 
 async def test_a_rerun_replaces_only_agent_sources(tmp_path: Path, fake_provider) -> None:
