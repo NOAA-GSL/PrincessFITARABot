@@ -6,6 +6,7 @@ import { FormField } from '@/components/ui/FormField';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { EstimateLineRow } from './EstimateLineRow';
 import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
+import { validateQuantity } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import type { EstimateLineInput } from '@/types';
 
@@ -128,7 +129,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
             <Input id="new-line-quantity" type="number" min="1" step="1"
               {...newLine.register('quantity', {
                 valueAsNumber: true,
-                validate: (v) => (Number.isInteger(v) && v >= 1) || 'Quantity must be a whole number of at least 1',
+                validate: validateQuantity,
               })} />
           </FormField>
         </div>

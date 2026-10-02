@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { isAxiosError } from 'axios';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { QuickStartForm } from '@/components/quickstart/QuickStartForm';
@@ -11,6 +12,7 @@ import { quickStartOrchestrator, QuickStartError } from '@/lib/quickStartOrchest
 import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
+import { estimateKey } from '@/hooks/useEstimate';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
 import { intakeApi } from '@/api/intake';
 import { packagesApi } from '@/api/packages';
@@ -22,6 +24,7 @@ type View = 'form' | 'progress' | 'review';
 
 export default function QuickStart() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [view, setView] = useState<View>('form');
   const [progress, setProgress] = useState<ProgressStep>('create');
   const [result, setResult] = useState<OrchestratorResult | null>(null);
@@ -41,6 +44,9 @@ export default function QuickStart() {
         ...values,
         onProgress: setProgress,
       });
+      // The intake is new, so anything cached under its id belongs to an
+      // earlier intake that used the same id.
+      qc.removeQueries({ queryKey: estimateKey(r.intakeId) });
 
       if (r.severity === 'failed') {
         toast.error("Couldn't analyze the quote. You can retry or upload a different file.");
@@ -64,6 +70,7 @@ export default function QuickStart() {
       console.error('Quick-start failed:', err);
       const createdIntakeId = r?.intakeId ?? (err instanceof QuickStartError ? err.intakeId : undefined);
       if (createdIntakeId) {
+        qc.removeQueries({ queryKey: estimateKey(createdIntakeId) });
         // Intake was created; recover via the wizard's Items step rather than dropping the user on a fresh form.
         toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
         navigate(`/new/${createdIntakeId}/items`);
@@ -100,6 +107,8 @@ export default function QuickStart() {
       // 409 means the estimate is missing or not ready; say so instead of a generic failure.
       if (isAxiosError(err) && err.response?.status === 409) {
         toast.error(err.response.data?.detail ?? 'The cost estimate is not ready.');
+        // What we have cached said otherwise, so reload it.
+        qc.invalidateQueries({ queryKey: estimateKey(result.intakeId) });
       } else {
         toast.error('Generation failed. Try again, or use the full wizard.');
       }

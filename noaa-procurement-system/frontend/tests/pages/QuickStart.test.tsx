@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
 import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
 import QuickStart from '@/pages/QuickStart';
+import { toast } from '@/lib/toast';
 
 const API = '*/api';
 
@@ -50,8 +51,11 @@ const fullExtraction = {
   confidence_score: 0.9,
 };
 
-function withProviders(initialPath = '/quick-start') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+// The client of the most recent render, for tests that look at or prime the cache.
+let qc: QueryClient;
+
+function withProviders(initialPath = '/quick-start', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  qc = client;
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
@@ -81,6 +85,40 @@ function estimateHandlers(ready: boolean) {
 function pdfFile() {
   return new File([new Uint8Array(1024)], 'sample.pdf', { type: 'application/pdf' });
 }
+
+// Everything up to the review screen except the estimate, with an intake that
+// leaves no gaps to fill.
+function reviewHandlers() {
+  return [
+    http.post(`${API}/intake`, () => HttpResponse.json(intakeResp)),
+    http.post(`${API}/quotes/upload`, () => HttpResponse.json(uploadResp)),
+    http.post(`${API}/quotes/q-qs-1/analyze`, () => HttpResponse.json({
+      quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+    })),
+    http.put(`${API}/intake/PR-QS-1`, () => HttpResponse.json(intakeResp)),
+    http.get(`${API}/intake/PR-QS-1`, () => HttpResponse.json({
+      ...intakeResp,
+      data: {
+        ...intakeResp.data,
+        base_year_start: '2026-06-01',
+        base_year_end: '2027-05-31',
+        section_508_applicable: true,
+      },
+    })),
+    http.get(`${API}/quotes/q-qs-1`, () => HttpResponse.json({
+      quote_id: 'q-qs-1', status: 'completed', extracted_data: fullExtraction,
+    })),
+  ];
+}
+
+async function start() {
+  await userEvent.type(screen.getByLabelText(/requisition/i), 'PR-QS-1');
+  await userEvent.type(screen.getByLabelText(/procurement title/i), 'Widgets');
+  await userEvent.upload(screen.getByTestId('quickstart-file-input'), pdfFile());
+  await userEvent.click(screen.getByRole('button', { name: /^start$/i }));
+}
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('QuickStart page — happy path', () => {
   it('orchestrates create → upload → analyze → review (severity ok)', async () => {
@@ -324,5 +362,81 @@ describe('QuickStart page — generate', () => {
     // The estimated value is derived by the backend and never sent by the client.
     expect(putIntakeBody).not.toHaveProperty('estimated_value');
     expect(await screen.findByText(/package details/i)).toBeVisible();
+  });
+});
+
+describe('QuickStart page — estimate not ready at Generate', () => {
+  it('says so and reloads the estimate', async () => {
+    vi.spyOn(toast, 'error').mockImplementation(() => '');
+    // The cached estimate says ready; the backend has since seen it change.
+    let changed = false;
+    server.use(
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () =>
+        HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+      http.get(`${API}/estimates/PR-QS-1`, () => HttpResponse.json(makeEstimate(changed
+        ? { lines: [makeLine()], revision: 2 }
+        : { lines: [makePricedLine()] }))),
+      http.post(`${API}/packages/generate`, () => {
+        changed = true;
+        return HttpResponse.json({ detail: 'The cost estimate changed. Review it again.' }, { status: 409 });
+      }),
+    );
+    // As in the app, a loaded estimate is not refetched on its own for a while.
+    withProviders('/quick-start', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+    await start();
+
+    await screen.findByRole('heading', { name: /review and generate/i });
+    await waitFor(() => expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('The cost estimate changed. Review it again.'));
+    expect(await screen.findByText(/finish the cost estimate to enable generate/i)).toBeInTheDocument();
+    expect(screen.getByText('Not priced')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
+  });
+});
+
+// An intake id can be used again after a delete, and the new intake's estimate
+// starts again at revision 1.
+describe('QuickStart page — estimate cached under a reused intake id', () => {
+  const stale = makeEstimate({
+    intake_id: 'PR-QS-1', lines: [makePricedLine({ description: 'Old line' })], revision: 9,
+  });
+
+  it('is not shown for the new intake', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => HttpResponse.json(makeEstimate())),
+      http.get(`${API}/estimates/PR-QS-1`, async () => {
+        await held;
+        return HttpResponse.json(makeEstimate());
+      }),
+    );
+    withProviders();
+    qc.setQueryData(['estimate', 'PR-QS-1'], stale);
+    await start();
+
+    await screen.findByRole('heading', { name: /review and generate/i });
+    expect(screen.queryByText('Old line')).not.toBeInTheDocument();
+    release();
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('is dropped when quick-start hands over to the wizard', async () => {
+    server.use(
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => new HttpResponse(null, { status: 500 })),
+    );
+    withProviders();
+    qc.setQueryData(['estimate', 'PR-QS-1'], stale);
+    await start();
+
+    expect(await screen.findByText(/wizard items/i)).toBeVisible();
+    expect(qc.getQueryData(['estimate', 'PR-QS-1'])).toBeUndefined();
   });
 });

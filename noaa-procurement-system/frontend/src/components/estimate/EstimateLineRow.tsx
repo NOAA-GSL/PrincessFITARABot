@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { SourceForm } from './SourceForm';
 import { ManualPriceForm } from './ManualPriceForm';
-import { BASIS_LABELS, sourceTypeLabel } from '@/lib/estimate';
+import { BASIS_LABELS, sourceTypeLabel, validateQuantity } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
@@ -41,6 +41,8 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
     resetOptions: { keepDirtyValues: true },
   });
   const hasManualPrice = line.manual_unit_price != null;
+  // Edits made while a save is in flight would be dropped when it lands.
+  const itemLocked = mutations.updateLine.isPending;
 
   const busy =
     mutations.updateLine.isPending || mutations.addSource.isPending ||
@@ -91,7 +93,9 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
                   quantity: values.quantity,
                 },
               }).then(
-                () => { item.reset(values); toast.success('Item saved'); },
+                // reset() inherits resetOptions, and keepDirtyValues would leave the
+                // saved fields dirty, so they would stop following the line.
+                () => { item.reset(values, { keepDirtyValues: false }); toast.success('Item saved'); },
                 () => { /* toast handled globally */ },
               ),
             )}
@@ -100,23 +104,23 @@ export function EstimateLineRow({ line, mutations }: EstimateLineRowProps) {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="md:col-span-2">
                 <FormField label="Description" htmlFor={`desc-${line.id}`} required error={item.formState.errors.description?.message}>
-                  <Input id={`desc-${line.id}`} hasError={!!item.formState.errors.description}
+                  <Input id={`desc-${line.id}`} readOnly={itemLocked} hasError={!!item.formState.errors.description}
                     {...item.register('description', { validate: (v) => !!v?.trim() || 'Description is required' })} />
                 </FormField>
               </div>
               <FormField label="Part number" htmlFor={`part-${line.id}`}>
-                <Input id={`part-${line.id}`} {...item.register('part_number')} />
+                <Input id={`part-${line.id}`} readOnly={itemLocked} {...item.register('part_number')} />
               </FormField>
               <FormField label="Quantity" htmlFor={`qty-${line.id}`} required error={item.formState.errors.quantity?.message}>
-                <Input id={`qty-${line.id}`} type="number" min="1" step="1" hasError={!!item.formState.errors.quantity}
+                <Input id={`qty-${line.id}`} type="number" min="1" step="1" readOnly={itemLocked} hasError={!!item.formState.errors.quantity}
                   {...item.register('quantity', {
                     valueAsNumber: true,
-                    validate: (v) => (Number.isInteger(v) && v >= 1) || 'Quantity must be a whole number of at least 1',
+                    validate: validateQuantity,
                   })} />
               </FormField>
               <div className="md:col-span-2">
                 <FormField label="Manufacturer" htmlFor={`mfr-${line.id}`}>
-                  <Input id={`mfr-${line.id}`} {...item.register('manufacturer')} />
+                  <Input id={`mfr-${line.id}`} readOnly={itemLocked} {...item.register('manufacturer')} />
                 </FormField>
               </div>
             </div>

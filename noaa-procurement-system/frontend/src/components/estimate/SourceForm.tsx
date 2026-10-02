@@ -3,7 +3,7 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
 import { Button } from '@/components/ui/Button';
-import { SOURCE_TYPES, todayIso } from '@/lib/estimate';
+import { SOURCE_TYPES, todayIso, validateUnitPrice } from '@/lib/estimate';
 import type { PriceSource, PriceSourceInput } from '@/types';
 
 interface SourceFormProps {
@@ -53,7 +53,7 @@ export function SourceForm({ idPrefix, initial, onSubmit, onCancel, isSubmitting
           <Input id={`${idPrefix}-price`} type="number" step="0.01" min="0" hasError={!!errors.unit_price}
             {...register('unit_price', {
               valueAsNumber: true,
-              validate: (v) => (Number.isFinite(v) && v > 0) || 'Enter a price greater than zero',
+              validate: validateUnitPrice,
             })} />
         </FormField>
         <FormField label="Price as of" htmlFor={`${idPrefix}-date`} required error={errors.as_of_date?.message}>

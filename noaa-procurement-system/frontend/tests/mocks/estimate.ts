@@ -54,6 +54,7 @@ export function makeEstimate(overrides: Partial<EstimateResponse> = {}): Estimat
     seeded_from_quote_id: null,
     created_at: '2026-10-01T00:00:00+00:00',
     updated_at: '2026-10-01T00:00:00+00:00',
+    revision: 1,
     base_year_total: lines.reduce((sum, l) => sum + (l.extended_price ?? 0), 0),
     ready: lines.length > 0 && lines.every((l) => l.priced),
     ...overrides,

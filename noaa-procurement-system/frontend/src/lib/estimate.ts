@@ -19,6 +19,23 @@ export const BASIS_LABELS: Record<PriceBasis, string> = {
   unsourced: 'No independent source',
 };
 
+// Bounds mirror backend/app/models/estimate.py.
+const MIN_UNIT_PRICE = 0.01;
+const MAX_UNIT_PRICE = 1_000_000_000;
+const MAX_QUANTITY = 1_000_000;
+
+/** `validate` rule for a unit price input registered with valueAsNumber. */
+export function validateUnitPrice(v: number): true | string {
+  if (!Number.isFinite(v) || v < MIN_UNIT_PRICE) return 'Enter a price of at least $0.01';
+  return v <= MAX_UNIT_PRICE || 'Enter a price of at most $1,000,000,000';
+}
+
+/** `validate` rule for a quantity input registered with valueAsNumber. */
+export function validateQuantity(v: number): true | string {
+  if (!Number.isInteger(v) || v < 1) return 'Quantity must be a whole number of at least 1';
+  return v <= MAX_QUANTITY || 'Quantity must be at most 1,000,000';
+}
+
 /** Today's date as YYYY-MM-DD in local time, for date inputs. */
 export function todayIso(): string {
   const d = new Date();

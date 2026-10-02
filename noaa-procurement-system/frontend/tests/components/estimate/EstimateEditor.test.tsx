@@ -299,7 +299,7 @@ describe('EstimateEditor', () => {
   });
 
   it('keeps the newer estimate when responses arrive out of order', async () => {
-    // The second request's response (newer updated_at) lands first; the first
+    // The second request's response (higher revision) lands first; the first
     // request's older response must not overwrite it.
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -311,12 +311,12 @@ describe('EstimateEditor', () => {
         await held;
         return HttpResponse.json(makeEstimate({
           lines: [makeLine({ id: 'l2', description: 'Rail kit' })],
-          updated_at: '2026-10-01T00:00:01+00:00',
+          revision: 2,
         }));
       }),
       http.post(`${API}/estimates/PR-1/lines`, () => HttpResponse.json(makeEstimate({
         lines: [makeLine({ id: 'l2', description: 'Rail kit' }), makeLine({ id: 'l3', description: 'Patch cable' })],
-        updated_at: '2026-10-01T00:00:02+00:00',
+        revision: 3,
       }))),
       http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
     );
@@ -392,6 +392,89 @@ describe('EstimateEditor', () => {
     renderEditor({ quoteId: 'q-1' });
     await userEvent.click(await screen.findByRole('button', { name: /reset from quote/i }));
     expect(posted).toBe(false);
+  });
+
+  it('caps the quantity of a new line at 1,000,000', async () => {
+    let posted: any = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({ lines: [] }))),
+      http.post(`${API}/estimates/PR-1/lines`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [makeLine({ description: 'Screws', quantity: 1_000_000 })] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText(/^description/i), 'Screws');
+    const quantity = screen.getByLabelText(/^quantity/i);
+    await user.clear(quantity);
+    await user.type(quantity, '1000001');
+    await user.click(screen.getByRole('button', { name: /add line/i }));
+    expect(await screen.findByText('Quantity must be at most 1,000,000')).toBeInTheDocument();
+    expect(posted).toBeNull();
+
+    await user.clear(quantity);
+    await user.type(quantity, '1000000');
+    await user.click(screen.getByRole('button', { name: /add line/i }));
+    await waitFor(() => expect(posted).toMatchObject({ quantity: 1_000_000 }));
+  });
+
+  it('caps a source price at $1,000,000,000', async () => {
+    let posted: any = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.post(`${API}/estimates/PR-1/lines/l1/sources`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /^add source$/i }));
+    await user.type(screen.getByLabelText(/source name/i), 'GSA Advantage');
+    await user.type(screen.getByLabelText(/link or reference/i), 'https://www.gsaadvantage.gov/item/123');
+    const price = screen.getByLabelText(/^unit price/i, { selector: '#new-src-l1-price' });
+    await user.type(price, '1000000000.01');
+    await user.click(screen.getAllByRole('button', { name: /^add source$/i }).at(-1)!);
+    expect(await screen.findByText('Enter a price of at most $1,000,000,000')).toBeInTheDocument();
+    expect(posted).toBeNull();
+
+    await user.clear(price);
+    await user.type(price, '1000000000');
+    await user.click(screen.getAllByRole('button', { name: /^add source$/i }).at(-1)!);
+    await waitFor(() => expect(posted).toMatchObject({ unit_price: 1_000_000_000 }));
+  });
+
+  it('caps a hand-entered price at $1,000,000,000', async () => {
+    let patched: any = null;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.patch(`${API}/estimates/PR-1/lines/l1`, async ({ request }) => {
+        patched = await request.json();
+        return HttpResponse.json(makeEstimate());
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    const price = screen.getByLabelText(/^unit price/i);
+    await user.type(price, '1000000000.01');
+    await user.type(screen.getByLabelText(/reason no independent pricing/i), 'Custom part');
+    await user.click(screen.getByRole('button', { name: /save price/i }));
+    expect(await screen.findByText('Enter a price of at most $1,000,000,000')).toBeInTheDocument();
+    expect(patched).toBeNull();
+
+    await user.clear(price);
+    await user.type(price, '1000000000');
+    await user.click(screen.getByRole('button', { name: /save price/i }));
+    await waitFor(() => expect(patched).toEqual({ manual_unit_price: 1_000_000_000, manual_note: 'Custom part' }));
   });
 
   it('lists each line once in the lines list', async () => {

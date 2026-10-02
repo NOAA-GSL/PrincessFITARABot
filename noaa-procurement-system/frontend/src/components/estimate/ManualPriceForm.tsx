@@ -2,6 +2,7 @@ import { useForm } from 'react-hook-form';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { Button } from '@/components/ui/Button';
+import { validateUnitPrice } from '@/lib/estimate';
 import type { EstimateLine } from '@/types';
 
 interface ManualPriceValues {
@@ -45,7 +46,7 @@ export function ManualPriceForm({ line, onSave, onClear, isSubmitting }: ManualP
           <Input id={`manual-price-${line.id}`} type="number" step="0.01" min="0" hasError={!!errors.manual_unit_price}
             {...register('manual_unit_price', {
               valueAsNumber: true,
-              validate: (v) => (Number.isFinite(v) && v > 0) || 'Enter a price greater than zero',
+              validate: validateUnitPrice,
             })} />
         </FormField>
         <div className="md:col-span-2">

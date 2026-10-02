@@ -57,6 +57,7 @@ const ESTIMATE_SEEDED = {
   seeded_from_quote_id: QUOTE_ID,
   created_at: '2026-05-03T00:00:00',
   updated_at: '2026-05-03T00:00:00',
+  revision: 1,
   base_year_total: 0,
   ready: false,
 };
@@ -74,6 +75,7 @@ const ESTIMATE_PRICED = {
     suggested_unit_price: 6100, selected_unit_price: 6100, price_basis: 'median',
     extended_price: 12200, priced: true,
   }],
+  revision: 2,
   base_year_total: 12200,
   ready: true,
 };

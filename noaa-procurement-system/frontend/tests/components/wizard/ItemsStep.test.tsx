@@ -90,6 +90,12 @@ describe('ItemsStep', () => {
     expect(await screen.findByRole('button', { name: /^selected$/i })).toBeDisabled();
   });
 
+  it('disables "Use this quote" while an earlier choice is still being saved', async () => {
+    server.use(completedQuote);
+    renderStep({ isSubmitting: true });
+    expect(await screen.findByRole('button', { name: /use this quote/i })).toBeDisabled();
+  });
+
   it('explains that quote prices are not used in the estimate', async () => {
     server.use(noQuotes);
     renderStep();

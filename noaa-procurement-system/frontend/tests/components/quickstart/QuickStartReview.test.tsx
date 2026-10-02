@@ -108,6 +108,26 @@ describe('QuickStartReview', () => {
     expect(screen.getByLabelText(/estimated value/i)).toHaveValue('');
   });
 
+  it('holds Generate until an estimate change has been saved', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    renderReview();
+    server.use(http.patch(`${API}/estimates/PR-1/lines/l1`, async () => {
+      await held;
+      return HttpResponse.json(readyEstimate);
+    }));
+    const user = userEvent.setup();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+
+    await user.click(screen.getByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    // The estimate on screen still says ready; only the save in flight holds Generate.
+    await waitFor(() => expect(generateButton()).toBeDisabled());
+
+    release();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+  });
+
   it('disables Generate when gaps are present', async () => {
     renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
     await screen.findByText('Rack server');

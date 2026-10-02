@@ -217,6 +217,8 @@ export interface EstimateResponse {
   seeded_from_quote_id?: string | null;
   created_at: string;
   updated_at: string;
+  /** Counts writes to the estimate: a higher revision is a later state. */
+  revision: number;
   base_year_total: number;
   ready: boolean;
 }
