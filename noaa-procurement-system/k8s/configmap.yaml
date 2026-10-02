@@ -7,6 +7,8 @@ data:
   APP_ENV: "production"
   LOG_LEVEL: "INFO"
   LLM_PROVIDER: "gemini"
+  # agent | off. "agent" needs LLM_PROVIDER=gemini.
+  RESEARCH_MODE: "agent"
   # Uncomment to switch to Bedrock — pair with the matching key in secrets.yaml
   # LLM_PROVIDER: "bedrock"
   # AWS_REGION: "us-east-1"

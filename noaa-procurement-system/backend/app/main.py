@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import defaults, estimates, files, health, intake, packages, quotes
 from app.config import get_settings
+from app.research import mode
 
 # Configure logging
 logging.basicConfig(
@@ -26,6 +27,10 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.APP_NAME} v1.0.0")
     logger.info(f"Environment: {settings.APP_ENV}")
     logger.info(f"LLM Provider: {settings.LLM_PROVIDER}")
+    research_mode = mode.effective_research_mode()
+    logger.info(f"Price research: {research_mode}")
+    if settings.RESEARCH_MODE == "agent" and research_mode != "agent":
+        logger.warning("RESEARCH_MODE=agent but the LLM provider has no search; using manual entry")
 
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:

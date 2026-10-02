@@ -10,6 +10,16 @@ from app.config import get_settings
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests run in manual research mode unless they ask for ``agent_mode``.
+
+    Without this the mode would depend on whichever LLM provider the local
+    ``.env`` happens to configure.
+    """
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "manual")
+
+
 @pytest.fixture
 def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
     """Override the OUTPUT_DIR and UPLOAD_DIR settings to temp dirs for the duration of one test."""

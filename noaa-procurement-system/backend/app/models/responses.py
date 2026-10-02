@@ -26,3 +26,4 @@ class HealthResponse(BaseModel):
     environment: str
     checks: dict[str, bool] = Field(default_factory=dict)
     llm_provider: str = Field(default="gemini", description="gemini | bedrock | ollama")
+    research_mode: str = Field(default="manual", description="agent | manual")
