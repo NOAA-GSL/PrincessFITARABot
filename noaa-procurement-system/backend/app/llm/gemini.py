@@ -1,10 +1,11 @@
 """Google Gemini LLM provider via Google Cloud Vertex AI (google-genai SDK)."""
+import asyncio
 import json
 import logging
 from typing import Any
 
 from app.config import get_settings
-from app.llm.base import LLMProvider
+from app.llm.base import LLMProvider, SearchCitation, SearchResult
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,51 @@ class GeminiProvider(LLMProvider):
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    @property
+    def supports_search(self) -> bool:
+        return True
+
+    async def search(self, prompt: str) -> SearchResult:
+        """Answer a prompt with Grounding with Google Search.
+
+        Documentation source: google-genai 2.23.0 types (GoogleSearch,
+        GroundingMetadata) and a live call to Vertex AI.
+        Last verified: 2026-10-02
+        """
+        # The SDK call blocks; keep it off the event loop.
+        return await asyncio.to_thread(self._search, prompt)
+
+    def _search(self, prompt: str) -> SearchResult:
+        types = self.genai_types
+        response = self.client.models.generate_content(
+            model=self._model_name,
+            contents=prompt,
+            # No response_mime_type: Vertex rejects JSON mode with the search
+            # tool ("controlled generation is not supported with Search tool").
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                max_output_tokens=4000,
+                temperature=0,
+            ),
+        )
+        candidates = response.candidates or []
+        metadata = candidates[0].grounding_metadata if candidates else None
+        citations = [
+            SearchCitation(
+                domain=chunk.web.domain or chunk.web.title or "",
+                title=chunk.web.title,
+                uri=chunk.web.uri,
+            )
+            for chunk in (metadata.grounding_chunks or [] if metadata else [])
+            if chunk.web
+        ]
+        entry = metadata.search_entry_point if metadata else None
+        return SearchResult(
+            text=response.text or "",
+            citations=citations,
+            search_suggestions_html=entry.rendered_content if entry else None,
+        )
 
     def _call(self, prompt: str, max_output_tokens: int = 1000) -> str:
         """Call Vertex AI via the google-genai SDK."""
