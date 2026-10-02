@@ -286,8 +286,79 @@ describe('EstimateLineRow — research', () => {
     );
     await expand(user);
     expect(screen.getByText(/found no independent pricing for this item/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /try again/i }));
+    await user.click(screen.getByRole('button', { name: 'Try again for Rack server' }));
     expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'], force: true });
+  });
+
+  it('moves focus to the row\'s toggle when "Try again" is clicked', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
+      makeMutations(), true,
+    );
+    await expand(user);
+
+    await user.click(screen.getByRole('button', { name: /try again/i }));
+
+    // The notice, and the button with it, goes away once research starts.
+    expect(screen.getByRole('button', { name: /hide details for rack server/i })).toHaveFocus();
+  });
+
+  it('disables "Try again" while a research request is being sent', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
+      makeMutations(['research']), true,
+    );
+    await expand(user);
+    expect(screen.getByRole('button', { name: /try again/i })).toBeDisabled();
+  });
+
+  it('drops the notice once the user has added a source of their own', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makePricedLine({ research_status: 'failed', research_note: 'Research timed out' }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.queryByText(/research timed out/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+  });
+
+  it('drops the notice once the user has entered a price by hand', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makeLine({
+        research_status: 'failed', research_note: 'Research timed out',
+        manual_unit_price: 15, manual_note: 'Custom part',
+        selected_unit_price: 15, price_basis: 'unsourced', extended_price: 30, priced: true,
+      }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.queryByText(/research timed out/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+  });
+
+  it('does not offer the manual price form while the line is being researched', async () => {
+    const user = userEvent.setup();
+    renderRow(makeLine({ research_status: 'running' }), makeMutations(), true);
+    await expand(user);
+    // Agent sources landing would reset the form and lose a half-typed price.
+    expect(screen.queryByLabelText(/^unit price/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save price/i })).not.toBeInTheDocument();
+    expect(screen.getByText('You can set a price once research finishes.')).toBeInTheDocument();
+  });
+
+  it('offers the manual price form again once research has finished', async () => {
+    const user = userEvent.setup();
+    const { setLine } = renderRow(makeLine({ research_status: 'running' }), makeMutations(), true);
+    await expand(user);
+
+    setLine(makeLine({ research_status: 'done', research_note: 'No independent pricing found' }));
+
+    expect(await screen.findByLabelText(/^unit price/i)).toBeInTheDocument();
+    expect(screen.queryByText('You can set a price once research finishes.')).not.toBeInTheDocument();
   });
 
   it('shows why research failed and offers to try again', async () => {
@@ -327,8 +398,121 @@ describe('EstimateLineRow — research', () => {
     }));
     await expand(user);
     const frame = screen.getByTitle('Google Search suggestions');
-    expect(frame).toHaveAttribute('srcdoc', '<div>suggestions</div>');
-    expect(frame).toHaveAttribute('sandbox');
-    expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
+    // Google's links open in a new tab, not inside the small frame.
+    expect(frame).toHaveAttribute('srcdoc', '<base target="_blank"><div>suggestions</div>');
+    // No scripts, no access to this page; links may open a normal tab.
+    expect(frame).toHaveAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+  });
+
+  it('shows no search suggestions when none of the sources came from the agent', async () => {
+    const user = userEvent.setup();
+    renderRow(makePricedLine({
+      sources: [makeSource(), makeSource({ id: 's2', name: 'CDW' })],
+      research_search_suggestions: '<div>suggestions</div>',
+    }));
+    await expand(user);
+    expect(screen.queryByTitle('Google Search suggestions')).not.toBeInTheDocument();
+  });
+});
+
+describe('EstimateLineRow — research after an item edit', () => {
+  const agentPriced = () => makePricedLine({
+    research_status: 'done', sources: [makeSource({ found_by: 'agent' })],
+  });
+
+  // Mutations whose item save returns the estimate with this line in it.
+  function savingReturns(line: EstimateLine) {
+    const mutations = makeMutations();
+    vi.mocked(mutations.updateLine.mutateAsync).mockResolvedValue(
+      makeEstimate({ lines: [line], revision: 2 }),
+    );
+    return mutations;
+  }
+
+  async function saveItem(
+    user: ReturnType<typeof userEvent.setup>, field: () => HTMLElement, value: string,
+  ) {
+    await expand(user);
+    await user.clear(field());
+    await user.type(field(), value);
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Item saved'));
+  }
+
+  const partNumberInput = () => screen.getByLabelText(/^part number/i);
+
+  it('researches the line again when its part number changes, and says the old prices went', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    // The backend drops the agent's sources when the part number changes.
+    const mutations = savingReturns(makeLine({ part_number: 'RS-950' }));
+    renderRow(agentPriced(), mutations, true);
+
+    await saveItem(userEvent.setup(), partNumberInput, 'RS-950');
+
+    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'] });
+    expect(toast.info).toHaveBeenCalledWith(
+      'Prices found for the old part number were removed. Researching again.',
+    );
+  });
+
+  it('researches a renamed line that has no price yet, without a notice', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const mutations = savingReturns(makeLine({ description: 'Blade server' }));
+    renderRow(makeLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), descriptionInput, 'Blade server');
+
+    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'] });
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('does not start research after a quantity-only save', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const mutations = savingReturns(makeLine({ quantity: 5 }));
+    renderRow(makeLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), quantityInput, '5');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('does not start research when the saved line still has a source', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    const mutations = savingReturns(makePricedLine({ description: 'Blade server' }));
+    renderRow(makePricedLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), descriptionInput, 'Blade server');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+  });
+
+  it('does not start research when the saved line has a hand-entered price', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    const manual = {
+      manual_unit_price: 15, manual_note: 'Custom part',
+      selected_unit_price: 15, price_basis: 'unsourced' as const, extended_price: 30, priced: true,
+    };
+    const mutations = savingReturns(makeLine({ ...manual, description: 'Blade server' }));
+    renderRow(makeLine(manual), mutations, true);
+
+    await saveItem(userEvent.setup(), descriptionInput, 'Blade server');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+  });
+
+  it('does not start research where research is unavailable', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const mutations = savingReturns(makeLine({ part_number: 'RS-950' }));
+    renderRow(agentPriced(), mutations);
+
+    await saveItem(userEvent.setup(), partNumberInput, 'RS-950');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith('Prices found for the old part number were removed.');
   });
 });

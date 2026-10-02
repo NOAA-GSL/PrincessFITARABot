@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -11,7 +11,7 @@ import { BASIS_LABELS, sourceTypeLabel, validateQuantity } from '@/lib/estimate'
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
-import type { EstimateLine, EstimateLineInput } from '@/types';
+import type { EstimateLine, EstimateLineInput, EstimateResponse } from '@/types';
 
 interface EstimateLineRowProps {
   line: EstimateLine;
@@ -30,6 +30,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
   const [expanded, setExpanded] = useState(false);
   const [addingSource, setAddingSource] = useState(false);
   const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   // `values` keeps the form in step with the line when it changes from outside
   // this row (a refetch, another tab) without discarding what the user is typing.
@@ -57,6 +58,46 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     mutations.updateSource.isPending || mutations.deleteSource.isPending ||
     mutations.deleteLine.isPending;
 
+  async function saveItem(values: EstimateLineInput) {
+    const data = {
+      description: values.description,
+      part_number: values.part_number?.trim() || null,
+      manufacturer: values.manufacturer?.trim() || null,
+      quantity: values.quantity,
+    };
+    // What the item is, as opposed to how many of it: prices depend on these.
+    const identityChanged =
+      data.description !== line.description ||
+      data.part_number !== (line.part_number ?? null) ||
+      data.manufacturer !== (line.manufacturer ?? null);
+    const hadAgentSources = line.sources.some((s) => s.found_by === 'agent');
+
+    let saved: EstimateResponse;
+    try {
+      saved = await mutations.updateLine.mutateAsync({ lineId: line.id, data });
+    } catch {
+      return; // toast handled globally
+    }
+    // reset() inherits resetOptions, and keepDirtyValues would leave the
+    // saved fields dirty, so they would stop following the line.
+    item.reset(values, { keepDirtyValues: false });
+    toast.success('Item saved');
+
+    const after = saved.lines.find((l) => l.id === line.id);
+    if (!identityChanged || !after) return;
+    // The backend drops agent-found sources when the part number changes.
+    const agentSourcesRemoved = hadAgentSources && !after.sources.some((s) => s.found_by === 'agent');
+    const researchAgain =
+      researchAvailable && after.sources.length === 0 &&
+      after.manual_unit_price == null && after.research_status !== 'running';
+    if (researchAgain) mutations.research.mutate({ line_ids: [line.id] });
+    if (agentSourcesRemoved) {
+      toast.info(researchAgain
+        ? 'Prices found for the old part number were removed. Researching again.'
+        : 'Prices found for the old part number were removed.');
+    }
+  }
+
   return (
     <li className="border border-gray-200 rounded-md">
       <div className="flex items-center gap-4 px-4 py-3">
@@ -83,6 +124,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
           )}
         </div>
         <Button
+          ref={toggleRef}
           variant="ghost" size="sm"
           aria-expanded={expanded}
           aria-label={`${expanded ? 'Hide' : 'Show'} details for ${line.description}`}
@@ -95,25 +137,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
       {expanded && (
         <div className="border-t border-gray-200 px-4 py-4 space-y-6">
           {/* Item details */}
-          <form
-            className="space-y-3"
-            onSubmit={item.handleSubmit((values) =>
-              mutations.updateLine.mutateAsync({
-                lineId: line.id,
-                data: {
-                  description: values.description,
-                  part_number: values.part_number?.trim() || null,
-                  manufacturer: values.manufacturer?.trim() || null,
-                  quantity: values.quantity,
-                },
-              }).then(
-                // reset() inherits resetOptions, and keepDirtyValues would leave the
-                // saved fields dirty, so they would stop following the line.
-                () => { item.reset(values, { keepDirtyValues: false }); toast.success('Item saved'); },
-                () => { /* toast handled globally */ },
-              ),
-            )}
-          >
+          <form className="space-y-3" onSubmit={item.handleSubmit(saveItem)}>
             <h5 className="text-sm font-semibold text-gray-700">Item</h5>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="md:col-span-2">
@@ -161,7 +185,12 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
                 {researchAvailable && (
                   <Button
                     variant="secondary" size="sm" disabled={mutations.research.isPending}
-                    onClick={() => mutations.research.mutate({ line_ids: [line.id], force: true })}
+                    aria-label={`Try again for ${line.description}`}
+                    onClick={() => {
+                      // This notice goes once research starts; keep focus on the row.
+                      toggleRef.current?.focus();
+                      mutations.research.mutate({ line_ids: [line.id], force: true });
+                    }}
                   >
                     Try again
                   </Button>
@@ -240,10 +269,11 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             {line.research_search_suggestions && line.sources.some((s) => s.found_by === 'agent') && (
               // Google requires its search suggestions to be shown with results
               // grounded in Google Search. The HTML is Google's, so it is kept in
-              // a frame that cannot run scripts or touch this page.
+              // a frame that cannot run scripts or touch this page. Its links
+              // open in a new tab; the frame is too small to show a page.
               <iframe
                 title="Google Search suggestions"
-                srcDoc={line.research_search_suggestions}
+                srcDoc={`<base target="_blank">${line.research_search_suggestions}`}
                 sandbox="allow-popups allow-popups-to-escape-sandbox"
                 className="w-full h-14 border-0"
               />
@@ -275,19 +305,25 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
                 <span className="font-medium">{formatCurrency(line.suggested_unit_price)}</span>
               </p>
             )}
-            <ManualPriceForm
-              // Remount when the stored manual values change so the inputs reset.
-              key={`${line.manual_unit_price ?? ''}|${line.manual_note ?? ''}|${line.sources.length > 0}`}
-              line={line}
-              isSubmitting={mutations.updateLine.isPending}
-              onSave={(values) =>
-                mutations.updateLine.mutateAsync({ lineId: line.id, data: values })
-                  .then(() => undefined, () => { /* toast handled globally */ })}
-              onClear={() =>
-                mutations.updateLine.mutateAsync({
-                  lineId: line.id, data: { manual_unit_price: null, manual_note: null },
-                }).then(() => undefined, () => { /* toast handled globally */ })}
-            />
+            {researching ? (
+              // The form below resets when sources arrive, which would lose a
+              // price typed while the agent was still looking.
+              <p className="text-sm text-gray-500">You can set a price once research finishes.</p>
+            ) : (
+              <ManualPriceForm
+                // Remount when the stored manual values change so the inputs reset.
+                key={`${line.manual_unit_price ?? ''}|${line.manual_note ?? ''}|${line.sources.length > 0}`}
+                line={line}
+                isSubmitting={mutations.updateLine.isPending}
+                onSave={(values) =>
+                  mutations.updateLine.mutateAsync({ lineId: line.id, data: values })
+                    .then(() => undefined, () => { /* toast handled globally */ })}
+                onClear={() =>
+                  mutations.updateLine.mutateAsync({
+                    lineId: line.id, data: { manual_unit_price: null, manual_note: null },
+                  }).then(() => undefined, () => { /* toast handled globally */ })}
+              />
+            )}
           </div>
 
           <div className="flex justify-end border-t border-gray-100 pt-3">

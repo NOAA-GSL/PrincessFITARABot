@@ -26,7 +26,8 @@ interface EstimateEditorProps {
 export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const estimateQuery = useEstimate(intakeId);
   const mutations = useEstimateMutations(intakeId);
-  const researchAvailable = useHealth().data?.research_mode === 'agent';
+  const health = useHealth();
+  const researchAvailable = health.data?.research_mode === 'agent';
   const newLine = useForm<EstimateLineInput>({
     defaultValues: { description: '', part_number: '', quantity: 1 },
   });
@@ -82,11 +83,14 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-gray-600">
-        {researchAvailable
-          ? 'Prices are researched automatically from independent sources such as GSA Advantage, manufacturer list prices and commercial catalogs. Check each source before you generate; the agent reads prices from search results and can get one wrong. A vendor quote cannot be the basis for the estimate.'
-          : 'Price each line from independent market research, such as GSA Advantage, manufacturer list prices, or prior purchases. A vendor quote cannot be the basis for the estimate.'}
-      </p>
+      {/* Which wording applies is not known until the health check answers. */}
+      {!health.isPending && (
+        <p className="text-sm text-gray-600">
+          {researchAvailable
+            ? 'Prices are researched automatically from independent sources such as GSA Advantage, manufacturer list prices and commercial catalogs. Check each source before you generate; the agent reads prices from search results and can get one wrong. A vendor quote cannot be the basis for the estimate.'
+            : 'Price each line from independent market research, such as GSA Advantage, manufacturer list prices, or prior purchases. A vendor quote cannot be the basis for the estimate.'}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-gray-50 px-4 py-3">
         <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
           <div>
@@ -105,6 +109,9 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
             <p className="flex items-center gap-2 text-sm text-gray-700" role="status">
               <Spinner className="h-4 w-4" />
               Researching prices for {researchingCount === 1 ? '1 line' : `${researchingCount} lines`}...
+              {estimateQuery.isError && (
+                <span className="text-amber-700">Can't reach the server. Retrying.</span>
+              )}
             </p>
           ) : estimate.ready ? (
             <p className="flex items-center gap-2 text-sm text-green-700" role="status">

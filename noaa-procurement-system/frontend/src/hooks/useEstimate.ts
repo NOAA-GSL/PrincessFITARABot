@@ -17,22 +17,40 @@ export { estimateKey };
 
 /** How often the estimate is re-read while the agent is researching. */
 const RESEARCH_POLL_MS = 2000;
+/** The same, while those reads are failing. */
+const RESEARCH_ERROR_POLL_MS = 10_000;
 
 /** `data` is null when the intake has no estimate yet. */
-export function useEstimate(intakeId: string | undefined, options: { pollMs?: number } = {}) {
+export function useEstimate(
+  intakeId: string | undefined,
+  options: { pollMs?: number; errorPollMs?: number } = {},
+) {
   const qc = useQueryClient();
   const pollMs = options.pollMs ?? RESEARCH_POLL_MS;
+  const errorPollMs = options.errorPollMs ?? RESEARCH_ERROR_POLL_MS;
   return useQuery({
     queryKey: estimateKey(intakeId ?? ''),
     queryFn: async () => {
       const fetched = await estimatesApi.get(intakeId!);
       // A read answered before a later write must not put the older state back.
       const cached = qc.getQueryData<EstimateResponse | null>(estimateKey(intakeId!));
-      return fetched && cached && cached.revision > fetched.revision ? cached : fetched;
+      const latest = fetched && cached && cached.revision > fetched.revision ? cached : fetched;
+      // Research has just finished, so the total has moved. The intake's
+      // estimated_value is derived from it; mutations refresh it, and so must
+      // the read that finds the research done.
+      if (isResearching(cached) && !isResearching(latest)) {
+        qc.invalidateQueries({ queryKey: intakeKey(intakeId!) });
+        qc.invalidateQueries({ queryKey: intakesKey });
+      }
+      return latest;
     },
     enabled: !!intakeId,
-    // Research results arrive in the background, one line at a time.
-    refetchInterval: (query) => (isResearching(query.state.data) ? pollMs : false),
+    // Research results arrive in the background, one line at a time. Ease off
+    // while the server cannot be reached.
+    refetchInterval: (query) => {
+      if (!isResearching(query.state.data)) return false;
+      return query.state.status === 'error' ? errorPollMs : pollMs;
+    },
   });
 }
 

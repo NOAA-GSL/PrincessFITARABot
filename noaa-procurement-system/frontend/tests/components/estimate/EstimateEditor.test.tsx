@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -572,5 +572,80 @@ describe('EstimateEditor', () => {
 
     await waitFor(() => expect(posted).toEqual({ line_ids: ['l1'], force: true }));
     expect(await screen.findByText('Researching...')).toBeInTheDocument();
+  });
+
+  it('disables "Research prices" while a line is being researched, even with another line waiting', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [
+          makeLine({ research_status: 'running' }),
+          makeLine({ id: 'l2', description: 'Rail kit' }),
+        ],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('does not count a line priced by hand as one to research', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine({
+          manual_unit_price: 15, manual_note: 'Custom part',
+          selected_unit_price: 15, price_basis: 'unsourced', extended_price: 30, priced: true,
+        })],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('says so when it cannot reach the server while prices are being researched', async () => {
+    let reads = 0;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => {
+        reads += 1;
+        return reads === 1
+          ? HttpResponse.json(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }))
+          : new HttpResponse(null, { status: 502 });
+      }),
+    );
+    renderEditor();
+    await screen.findByText(/researching prices for 1 line/i);
+    expect(screen.queryByText("Can't reach the server. Retrying.")).not.toBeInTheDocument();
+
+    // The next poll fails.
+    await act(() => qc.refetchQueries({ queryKey: ['estimate', 'PR-1'] }));
+
+    expect(await screen.findByText("Can't reach the server. Retrying.")).toBeInTheDocument();
+    // What was loaded stays on screen.
+    expect(screen.getByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('holds the intro back until it knows which mode applies', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get(`${API}/health`, async () => {
+        await held;
+        return HttpResponse.json({
+          status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+          llm_provider: 'gemini', research_mode: 'agent',
+        });
+      }),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+    );
+    renderEditor();
+    await screen.findByLabelText('Estimate lines');
+
+    // Neither wording yet: the manual one must not flash before the agent one.
+    expect(screen.queryByText(/price each line from independent market research/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/researched automatically/i)).not.toBeInTheDocument();
+
+    release();
+    expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
   });
 });
