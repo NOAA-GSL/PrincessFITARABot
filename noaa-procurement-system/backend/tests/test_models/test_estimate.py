@@ -1,4 +1,6 @@
 """Tests for estimate price selection and totals."""
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from pydantic import ValidationError
 
@@ -232,3 +234,58 @@ def test_response_not_ready_when_there_are_no_lines() -> None:
     response = EstimateResponse.from_estimate(_estimate([]))
     assert response.ready is False
     assert response.base_year_total == 0.0
+
+
+def test_a_line_starts_with_no_research() -> None:
+    line = EstimateLine(id="l1", description="Widget")
+    assert line.research_status == "idle"
+    assert line.research_started_at is None
+    assert line.research_note is None
+    assert line.research_search_suggestions is None
+
+
+def test_a_line_stored_before_research_existed_still_loads() -> None:
+    line = EstimateLine.model_validate({"id": "l1", "description": "Widget", "quantity": 1})
+    assert line.research_status == "idle"
+
+
+def test_a_recent_run_is_not_stale() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at=datetime.now(UTC).isoformat(),
+    )
+    assert line.research_is_stale() is False
+
+
+def test_a_run_older_than_five_minutes_is_stale() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at=started.isoformat(),
+    )
+    assert line.research_is_stale() is True
+    # Only a running line can be stale.
+    line.research_status = "done"
+    assert line.research_is_stale() is False
+
+
+def test_a_running_line_with_no_start_time_is_stale() -> None:
+    line = EstimateLine(id="l1", description="Widget", research_status="running")
+    assert line.research_is_stale() is True
+
+
+def test_the_response_reports_a_stale_run_as_failed() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    estimate = _estimate([
+        EstimateLine(
+            id="l1", description="Widget", research_status="running",
+            research_started_at=started.isoformat(),
+        ),
+        EstimateLine(
+            id="l2", description="Gadget", research_status="running",
+            research_started_at=datetime.now(UTC).isoformat(),
+        ),
+    ])
+    stale, fresh = EstimateResponse.from_estimate(estimate).lines
+    assert (stale.research_status, stale.research_note) == ("failed", "Research timed out")
+    assert (fresh.research_status, fresh.research_note) == ("running", None)
