@@ -15,9 +15,11 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests run in manual research mode unless they ask for ``agent_mode``.
 
     Without this the mode would depend on whichever LLM provider the local
-    ``.env`` happens to configure.
+    ``.env`` happens to configure. Redirect lookups are switched off as well so
+    no test reaches the network.
     """
     monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "manual")
+    monkeypatch.setattr("app.research.findings.resolve_redirect", lambda uri: None)
 
 
 @pytest.fixture
