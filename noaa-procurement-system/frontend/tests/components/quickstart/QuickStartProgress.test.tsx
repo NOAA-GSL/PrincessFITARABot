@@ -10,8 +10,8 @@ describe('QuickStartProgress — research step', () => {
     expect(screen.getByText('Researching prices')).toBeInTheDocument();
   });
 
-  it('explains the wait while researching', () => {
+  it('explains the wait while researching, in a live region', () => {
     render(<QuickStartProgress current="research" showResearch />);
-    expect(screen.getByText(/looking up independent prices for each item/i)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/looking up independent prices for each item/i);
   });
 });

@@ -207,6 +207,8 @@ export interface EstimateLine extends EstimateLineInput {
   // Agent research. Written by the backend only.
   research_status: ResearchStatus;
   research_started_at: string | null;
+  /** Identifies the research run the line is waiting on or last finished. */
+  research_run_id: string | null;
   /** Why research ended with no sources, or why it failed. */
   research_note: string | null;
   /** Google's search-suggestions HTML, shown with agent-found sources. */

@@ -13,6 +13,8 @@ export interface OrchestratorResult {
   quoteId: string;
   extracted: ExtractedQuoteData | null;
   severity: Severity;
+  /** True when seeding the estimate started price research that is still running. */
+  researching: boolean;
 }
 
 export interface OrchestratorInput {
@@ -22,9 +24,15 @@ export interface OrchestratorInput {
   title: string;
   file: File;
   onProgress: (step: ProgressStep) => void;
-  /** How often to check on research, and how long to wait for it. For tests. */
-  researchPollMs?: number;
-  researchWaitMs?: number;
+}
+
+export interface ResearchWaitOptions {
+  /** How often to check on research. */
+  pollMs?: number;
+  /** How long to wait before giving up. */
+  waitMs?: number;
+  /** Ends the wait early, for a caller that no longer wants the answer. */
+  signal?: AbortSignal;
 }
 
 /** A failure after the intake was created; carries its ID so the UI can recover. */
@@ -52,15 +60,29 @@ const RESEARCH_POLL_MS = 2000;
 // lines still being researched keep filling in there.
 const RESEARCH_WAIT_MS = 180_000;
 
-async function waitForResearch(intakeId: string, pollMs: number, waitMs: number): Promise<void> {
+// One failed check can be a blip; this many in a row is not.
+const MAX_FAILED_CHECKS = 3;
+
+/**
+ * Resolves when no line of the intake's estimate is being researched any more,
+ * when the wait limit passes, or when `signal` is aborted. Never rejects.
+ */
+export async function waitForResearch(
+  intakeId: string,
+  { pollMs = RESEARCH_POLL_MS, waitMs = RESEARCH_WAIT_MS, signal }: ResearchWaitOptions = {},
+): Promise<void> {
   const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
+  let failedChecks = 0;
+  while (!signal?.aborted && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, pollMs));
+    if (signal?.aborted) return;
     try {
       if (!isResearching(await estimatesApi.get(intakeId))) return;
+      failedChecks = 0;
     } catch {
-      // The review screen loads the estimate itself and reports any error.
-      return;
+      // The review screen loads the estimate itself and reports a lasting error.
+      failedChecks += 1;
+      if (failedChecks >= MAX_FAILED_CHECKS) return;
     }
   }
 }
@@ -85,19 +107,15 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   const severity = classifySeverity(analysis);
 
   // Seed the estimate with the quote's items. Prices are not copied. Where the
-  // backend can research prices itself, seeding starts that research.
+  // backend can research prices itself, seeding starts that research; the
+  // caller waits for it with waitForResearch once the intake is saved.
+  let researching = false;
   if (severity !== 'failed') {
-    let seeded;
     try {
-      seeded = await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+      const seeded = await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+      researching = isResearching(seeded);
     } catch {
       throw new QuickStartError('Could not prepare the estimate from the quote.', intake.id);
-    }
-    if (isResearching(seeded)) {
-      onProgress('research');
-      await waitForResearch(
-        intake.id, args.researchPollMs ?? RESEARCH_POLL_MS, args.researchWaitMs ?? RESEARCH_WAIT_MS,
-      );
     }
   }
 
@@ -106,5 +124,6 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
     quoteId: upload.id,
     extracted: analysis.extracted_data ?? null,
     severity,
+    researching,
   };
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { classifySeverity, quickStartOrchestrator } from '@/lib/quickStartOrchestrator';
+import { classifySeverity, quickStartOrchestrator, waitForResearch } from '@/lib/quickStartOrchestrator';
 import { intakeApi } from '@/api/intake';
 import { quotesApi } from '@/api/quotes';
 import { estimatesApi } from '@/api/estimates';
@@ -64,52 +64,108 @@ describe('quickStartOrchestrator — research', () => {
   }
 
   const input = (onProgress: (step: string) => void) => ({
-    pr: 'PR-1', ird: '', title: 'Servers', file: new File(['x'], 'q.pdf'),
-    onProgress, researchPollMs: 1, researchWaitMs: 1000,
+    pr: 'PR-1', ird: '', title: 'Servers', file: new File(['x'], 'q.pdf'), onProgress,
   });
 
-  it('waits for research to finish before returning', async () => {
+  it('returns as soon as the estimate is seeded and says research is running', async () => {
     stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
-    const get = vi.spyOn(estimatesApi, 'get')
-      .mockResolvedValueOnce(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }))
-      .mockResolvedValueOnce(makeEstimate({ lines: [makePricedLine({ research_status: 'done' })] }));
-    const steps: string[] = [];
-
-    await quickStartOrchestrator(input((s) => steps.push(s)));
-
-    expect(steps).toEqual(['create', 'upload', 'analyze', 'research']);
-    expect(get).toHaveBeenCalledTimes(2);
-  });
-
-  it('skips the research step when the seed started none', async () => {
-    stubUpToSeed(makeEstimate());
     const get = vi.spyOn(estimatesApi, 'get');
     const steps: string[] = [];
 
-    await quickStartOrchestrator(input((s) => steps.push(s)));
+    const result = await quickStartOrchestrator(input((s) => steps.push(s)));
 
+    expect(result.researching).toBe(true);
+    // Waiting for research is the page's job, after it has saved the intake.
     expect(steps).toEqual(['create', 'upload', 'analyze']);
     expect(get).not.toHaveBeenCalled();
   });
 
-  it('stops waiting at the limit and carries on', async () => {
-    stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
-    const get = vi.spyOn(estimatesApi, 'get')
-      .mockResolvedValue(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
-
-    const result = await quickStartOrchestrator({ ...input(() => {}), researchWaitMs: 20 });
-
-    expect(result.intakeId).toBe('PR-1');
-    expect(get).toHaveBeenCalled();
-  });
-
-  it('carries on when a progress check fails', async () => {
-    stubUpToSeed(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
-    const get = vi.spyOn(estimatesApi, 'get').mockRejectedValue(new Error('network'));
+  it('says no research is running when the seed started none', async () => {
+    stubUpToSeed(makeEstimate());
 
     const result = await quickStartOrchestrator(input(() => {}));
 
-    expect(result.intakeId).toBe('PR-1');
+    expect(result.researching).toBe(false);
+  });
+});
+
+describe('waitForResearch', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const running = () => makeEstimate({ lines: [makeLine({ research_status: 'running' })] });
+  const finished = () => makeEstimate({ lines: [makePricedLine({ research_status: 'done' })] });
+  const fast = { pollMs: 1, waitMs: 1000 };
+
+  it('waits until no line is being researched', async () => {
+    const get = vi.spyOn(estimatesApi, 'get')
+      .mockResolvedValueOnce(running())
+      .mockResolvedValueOnce(finished());
+
+    await waitForResearch('PR-1', fast);
+
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops waiting at the limit', async () => {
+    const get = vi.spyOn(estimatesApi, 'get').mockResolvedValue(running());
+
+    await waitForResearch('PR-1', { pollMs: 1, waitMs: 20 });
+
+    expect(get).toHaveBeenCalled();
+  });
+
+  it('keeps waiting after a failed check', async () => {
+    const get = vi.spyOn(estimatesApi, 'get')
+      .mockRejectedValueOnce(new Error('bad gateway'))
+      .mockResolvedValueOnce(running())
+      .mockResolvedValueOnce(finished());
+
+    await waitForResearch('PR-1', fast);
+
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after three failed checks in a row', async () => {
+    const get = vi.spyOn(estimatesApi, 'get').mockRejectedValue(new Error('network'));
+
+    await waitForResearch('PR-1', fast);
+
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('counts only failed checks that follow one another', async () => {
+    const get = vi.spyOn(estimatesApi, 'get')
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(running())
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(finished());
+
+    await waitForResearch('PR-1', fast);
+
+    expect(get).toHaveBeenCalledTimes(6);
+  });
+
+  it('stops checking once it is aborted', async () => {
+    const abort = new AbortController();
+    const get = vi.spyOn(estimatesApi, 'get').mockImplementation(async () => {
+      abort.abort();
+      return running();
+    });
+
+    await waitForResearch('PR-1', { ...fast, signal: abort.signal });
+
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not check at all when it was aborted before the first turn', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const get = vi.spyOn(estimatesApi, 'get').mockResolvedValue(running());
+
+    await waitForResearch('PR-1', { ...fast, signal: abort.signal });
+
+    expect(get).not.toHaveBeenCalled();
   });
 });

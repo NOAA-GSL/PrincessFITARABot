@@ -47,7 +47,7 @@ export function QuickStartProgress({ current, showResearch = false }: QuickStart
                   <p className="text-xs text-gray-500 mt-1">This usually takes 5-15 seconds.</p>
                 )}
                 {state === 'active' && step.key === 'research' && (
-                  <p className="text-xs text-gray-500 mt-1">
+                  <p className="text-xs text-gray-500 mt-1" role="status">
                     Looking up independent prices for each item. This can take a minute or two.
                   </p>
                 )}
