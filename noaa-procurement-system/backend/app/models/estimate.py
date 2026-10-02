@@ -113,7 +113,10 @@ class EstimateLine(BaseModel):
     manual_note: str | None = None
     # Agent research. Written by app.research.runner, never by request bodies.
     research_status: ResearchStatus = "idle"
+    # When the line's run last showed it was alive; see research_is_stale.
     research_started_at: str | None = None
+    # The run that marked the line. Only that run may write its result.
+    research_run_id: str | None = None
     # Why a run ended with no sources, or why it failed.
     research_note: str | None = None
     # Google's "search suggestions" HTML, which must be shown with its results.
@@ -146,12 +149,22 @@ class EstimateLine(BaseModel):
         self.manual_note = None
 
     def research_is_stale(self, now: datetime | None = None) -> bool:
-        """True for a run still marked running long after it started."""
+        """True for a line still marked running long after its run last did anything.
+
+        ``research_started_at`` is refreshed for every waiting line each time
+        the run starts on another one, so a long queue does not look stale.
+        """
         if self.research_status != "running":
             return False
         if not self.research_started_at:
             return True
-        started = datetime.fromisoformat(self.research_started_at)
+        try:
+            started = datetime.fromisoformat(self.research_started_at)
+        except ValueError:
+            # Nothing can be learned from it, so nothing says the run is alive.
+            return True
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
         return (now or datetime.now(UTC)) - started > RESEARCH_STALE_AFTER
 
     def resolve_extended_price(self) -> float | None:

@@ -1,6 +1,7 @@
 """Tests for running research and writing its results."""
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from app.research import runner
 from app.research.findings import ResearchContext
 
 CONTEXT = ResearchContext(vendor_names=["Acme Reseller"])
+RUN = "run-1"
 
 
 def _reply(domain: str = "cdw.com", price: float = 100.0) -> SearchResult:
@@ -46,12 +48,12 @@ def _line(output_dir: Path, line_id: str) -> EstimateLine:
     return next(ln for ln in estimate.lines if ln.id == line_id)
 
 
-def _start(output_dir: Path, **kwargs: object) -> list[str]:
+def _start(output_dir: Path, run_id: str = RUN, **kwargs: object) -> list[str]:
     started: list[str] = []
 
     def apply(current: Estimate | None) -> Estimate:
         assert current is not None
-        started.extend(runner.mark_running(current.lines, **kwargs))
+        started.extend(runner.mark_running(current.lines, run_id, **kwargs))
         return current
 
     store.mutate(output_dir, "PR-1", apply)
@@ -79,6 +81,9 @@ def test_default_targets_are_lines_with_no_price_evidence(tmp_path: Path) -> Non
     line = _line(tmp_path, "empty")
     assert line.research_status == "running"
     assert line.research_started_at is not None
+    assert line.research_run_id == RUN
+    # A line that was not taken keeps whatever run it belonged to.
+    assert _line(tmp_path, "running").research_run_id is None
 
 
 def test_force_reruns_a_line_with_agent_sources_but_never_a_user_priced_one(
@@ -104,7 +109,7 @@ async def test_findings_become_the_lines_sources(tmp_path: Path, fake_provider) 
     fake_provider.replies["Rack server"] = _reply()
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert line.research_status == "done"
@@ -118,7 +123,7 @@ async def test_nothing_found_is_done_with_a_note(tmp_path: Path, fake_provider) 
     _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert line.research_status == "done"
@@ -138,7 +143,7 @@ async def test_one_failing_line_does_not_stop_the_others(tmp_path: Path, fake_pr
     fake_provider.replies["Rack server"] = _reply()
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     assert _line(tmp_path, "bad").research_status == "failed"
     assert _line(tmp_path, "bad").research_note == "Research failed"
@@ -159,7 +164,7 @@ async def test_a_slow_line_times_out(
     _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert (line.research_status, line.research_note) == ("failed", "Research timed out")
@@ -177,7 +182,7 @@ async def test_a_price_the_user_entered_meanwhile_wins(tmp_path: Path, fake_prov
         return current
 
     store.mutate(tmp_path, "PR-1", user_prices_it)
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert line.research_status == "done"
@@ -192,7 +197,7 @@ async def test_a_rerun_replaces_only_agent_sources(tmp_path: Path, fake_provider
     fake_provider.replies["Rack server"] = _reply(price=120.0)
     started = _start(tmp_path, force=True)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     assert [s.unit_price for s in _line(tmp_path, "l1").sources] == [120.0]
 
@@ -204,7 +209,7 @@ async def test_a_failed_rerun_keeps_the_earlier_findings(tmp_path: Path, fake_pr
     fake_provider.replies["Rack server"] = RuntimeError("boom")
     started = _start(tmp_path, force=True)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert line.research_status == "failed"
@@ -218,11 +223,11 @@ async def test_a_line_or_estimate_deleted_meanwhile_is_skipped(
     fake_provider.replies["Rack server"] = _reply()
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", [*started, "gone"], fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", [*started, "gone"], RUN, fake_provider, CONTEXT)
     assert _line(tmp_path, "l1").research_status == "done"
 
     store.delete(tmp_path, "PR-1")
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
     assert store.load(tmp_path, "PR-1") is None
 
 
@@ -244,7 +249,7 @@ async def test_at_most_three_lines_run_at_once(
     _save(tmp_path, [EstimateLine(id=f"l{i}", description=f"Item {i}") for i in range(7)])
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     assert peak == 3
 
@@ -317,8 +322,333 @@ async def test_oversized_search_suggestions_are_not_stored(
     fake_provider.replies["Rack server"] = reply
     started = _start(tmp_path)
 
-    await runner.run(tmp_path, "PR-1", started, fake_provider, CONTEXT)
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
     assert len(line.sources) == 1
     assert line.research_search_suggestions == ("x" * length if stored else None)
+
+
+# --- edits while research runs ----------------------------------------------
+
+def _edit(output_dir: Path, line_id: str, **fields: object) -> None:
+    """Change a stored line the way a request from the user would."""
+    def apply(current: Estimate | None) -> Estimate:
+        assert current is not None
+        line = next(ln for ln in current.lines if ln.id == line_id)
+        for name, value in fields.items():
+            setattr(line, name, value)
+        return current
+
+    store.mutate(output_dir, "PR-1", apply)
+
+
+@pytest.mark.parametrize("field", ["description", "part_number", "manufacturer"])
+async def test_an_item_edited_mid_run_is_researched_again_and_gets_no_stale_findings(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            _edit(tmp_path, "l1", **{field: "Changed-77"})
+            return _reply("cdw.com", 100.0)
+        return _reply("dell.com", 200.0)
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(prompts) == 2
+    assert "Changed-77" in prompts[1]
+    assert [(s.name, s.unit_price) for s in line.sources] == [("dell.com", 200.0)]
+    assert line.research_status == "done"
+
+
+async def test_a_failure_for_an_item_edited_mid_run_is_not_reported(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            _edit(tmp_path, "l1", description="Tower server")
+            raise RuntimeError("boom")
+        return SearchResult(text="[]")
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert (line.research_status, line.research_note) == ("done", "No independent pricing found")
+
+
+async def test_an_item_edited_during_both_runs_is_left_idle(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        _edit(tmp_path, "l1", description=f"Edit {len(prompts)}")
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(prompts) == 2
+    assert (line.research_status, line.research_note) == ("idle", None)
+    assert line.sources == []
+
+
+async def test_a_source_the_user_added_meanwhile_wins(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        _edit(tmp_path, "l1", sources=[_source("user", "mine")])
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert [s.id for s in line.sources] == ["mine"]
+    assert (line.research_status, line.research_note) == ("done", None)
+    assert line.research_search_suggestions is None
+
+
+@pytest.mark.parametrize("priced_with", ["manual price", "source"])
+async def test_a_failure_on_a_line_the_user_priced_meanwhile_is_not_reported(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch, priced_with: str
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        if priced_with == "source":
+            _edit(tmp_path, "l1", sources=[_source("user", "mine")])
+        else:
+            _edit(tmp_path, "l1", manual_unit_price=42, manual_note="Phone quote")
+        raise RuntimeError("quota exceeded")
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert (line.research_status, line.research_note) == ("done", None)
+
+
+async def test_a_line_deleted_while_its_search_runs_is_skipped(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def remove(current: Estimate | None) -> Estimate:
+        assert current is not None
+        current.lines = [ln for ln in current.lines if ln.id != "l1"]
+        return current
+
+    async def search(prompt: str) -> SearchResult:
+        if "Rack server" in prompt:
+            store.mutate(tmp_path, "PR-1", remove)
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [
+        EstimateLine(id="l1", description="Rack server"),
+        EstimateLine(id="l2", description="Rail kit"),
+    ])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    estimate = store.load(tmp_path, "PR-1")
+    assert estimate is not None
+    assert [ln.id for ln in estimate.lines] == ["l2"]
+    assert estimate.lines[0].research_status == "done"
+
+
+async def test_an_estimate_deleted_while_its_search_runs_stays_deleted(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        store.delete(tmp_path, "PR-1")
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert store.load(tmp_path, "PR-1") is None
+
+
+# --- one run at a time owns a line ------------------------------------------
+
+@pytest.mark.parametrize("late", ["done", "failed"])
+async def test_a_superseded_run_cannot_change_a_line_a_newer_run_finished(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        # While the old run waits for its reply, a newer run takes the line and finishes it.
+        _edit(
+            tmp_path, "l1", research_run_id="new-run", research_status="done",
+            sources=[_source("agent", "newer")],
+        )
+        if late == "failed":
+            raise RuntimeError("boom")
+        return _reply(price=999.0)
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path, run_id="old-run")
+
+    await runner.run(tmp_path, "PR-1", started, "old-run", fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert [s.id for s in line.sources] == ["newer"]
+    assert (line.research_status, line.research_note) == ("done", None)
+
+
+async def test_a_superseded_run_cannot_finish_a_line_a_newer_run_is_researching(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        _edit(tmp_path, "l1", research_run_id="new-run")
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path, run_id="old-run")
+
+    await runner.run(tmp_path, "PR-1", started, "old-run", fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert (line.research_status, line.research_run_id) == ("running", "new-run")
+    assert line.sources == []
+
+
+async def test_a_run_does_not_research_a_line_it_no_longer_owns(
+    tmp_path: Path, fake_provider
+) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path, run_id="old-run")
+    _edit(tmp_path, "l1", research_run_id="new-run")
+
+    await runner.run(tmp_path, "PR-1", started, "old-run", fake_provider, CONTEXT)
+
+    assert fake_provider.prompts == []
+    assert _line(tmp_path, "l1").research_status == "running"
+
+
+# --- long runs --------------------------------------------------------------
+
+async def test_queued_lines_do_not_go_stale_while_they_wait(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [datetime(2026, 10, 2, 12, 0, tzinfo=UTC)]
+    monkeypatch.setattr(runner, "_now", lambda: clock[0])
+    stale: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        # Every search takes a minute and a half, so ten lines take far longer
+        # than the five minutes after which a silent run is given up for lost.
+        clock[0] += timedelta(seconds=90)
+        estimate = store.load(tmp_path, "PR-1")
+        assert estimate is not None
+        stale.extend(ln.id for ln in estimate.lines if ln.research_is_stale(now=clock[0]))
+        return SearchResult(text="[]")
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id=f"l{i}", description=f"Item {i}") for i in range(10)])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert clock[0] - datetime(2026, 10, 2, 12, 0, tzinfo=UTC) == timedelta(minutes=15)
+    assert stale == []
+    estimate = store.load(tmp_path, "PR-1")
+    assert estimate is not None
+    assert {ln.research_status for ln in estimate.lines} == {"done"}
+
+
+async def test_the_heartbeat_leaves_other_runs_and_finished_lines_alone(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = datetime(2026, 10, 2, 11, 0, tzinfo=UTC).isoformat()
+    monkeypatch.setattr(runner, "_now", lambda: datetime(2026, 10, 2, 12, 0, tzinfo=UTC))
+    _save(tmp_path, [
+        EstimateLine(id="mine", description="Rack server"),
+        EstimateLine(
+            id="theirs", description="Rail kit", research_status="running",
+            research_started_at=earlier, research_run_id="other-run",
+        ),
+        EstimateLine(
+            id="finished", description="Cable", research_status="done",
+            research_started_at=earlier, research_run_id=RUN,
+            manual_unit_price=5, manual_note="why",
+        ),
+    ])
+    started = _start(tmp_path, line_ids=["mine"])
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert _line(tmp_path, "theirs").research_started_at == earlier
+    assert _line(tmp_path, "finished").research_started_at == earlier
+
+
+async def test_the_store_is_never_used_on_the_event_loop(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    fake_provider.replies["Rack server"] = _reply()
+    started = _start(tmp_path)
+
+    loop_thread = threading.get_ident()
+    on_the_loop: list[str] = []
+    for name in ("exists", "load", "mutate"):
+        def watched(*args: object, _real=getattr(store, name), _name: str = name) -> object:
+            if threading.get_ident() == loop_thread:
+                on_the_loop.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(store, name, watched)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+    monkeypatch.undo()
+
+    assert on_the_loop == []
+    assert _line(tmp_path, "l1").research_status == "done"
+
+
+async def test_a_run_cannot_finish_a_line_that_was_reset_meanwhile(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def search(prompt: str) -> SearchResult:
+        # Reset by an edit, as when the part number of a line with a lost run changes.
+        _edit(tmp_path, "l1", research_status="idle")
+        return _reply()
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert line.research_status == "idle"
+    assert line.sources == []

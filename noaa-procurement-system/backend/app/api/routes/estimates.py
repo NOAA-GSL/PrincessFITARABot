@@ -77,9 +77,13 @@ def _validation_detail(error: ValidationError) -> str:
 
 
 def _schedule_research(
-    background_tasks: BackgroundTasks, output_dir: Path, estimate: Estimate, line_ids: list[str]
+    background_tasks: BackgroundTasks,
+    output_dir: Path,
+    estimate: Estimate,
+    line_ids: list[str],
+    run_id: str,
 ) -> None:
-    """Research the given lines once the response has been sent."""
+    """Research the lines marked for run ``run_id`` once the response has been sent."""
     if not line_ids:
         return
     background_tasks.add_task(
@@ -87,6 +91,7 @@ def _schedule_research(
         output_dir,
         estimate.intake_id,
         line_ids,
+        run_id,
         get_cached_llm_provider(),
         runner.context_for(output_dir, estimate.intake_id, estimate),
     )
@@ -171,6 +176,7 @@ def seed_estimate(
     _require_intake(intake_id, output_dir)
     lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
     research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
+    run_id = _new_id()
     started: list[str] = []
 
     def apply(current: Estimate | None) -> Estimate:
@@ -181,7 +187,7 @@ def seed_estimate(
             )
         now = datetime.now(UTC).isoformat()
         if research:
-            started.extend(runner.mark_running(lines))
+            started.extend(runner.mark_running(lines, run_id))
         return Estimate(
             intake_id=intake_id,
             lines=lines,
@@ -191,7 +197,7 @@ def seed_estimate(
         )
 
     estimate = store.mutate(output_dir, intake_id, apply)
-    _schedule_research(background_tasks, output_dir, estimate, started)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
     return EstimateResponse.from_estimate(estimate)
 
 
@@ -211,17 +217,18 @@ def start_research(
     output_dir = Path(settings.OUTPUT_DIR)
     if not store.exists(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    run_id = _new_id()
     started: list[str] = []
 
     def apply(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
-        started.extend(
-            runner.mark_running(estimate.lines, line_ids=request.line_ids, force=request.force)
-        )
+        started.extend(runner.mark_running(
+            estimate.lines, run_id, line_ids=request.line_ids, force=request.force
+        ))
         return estimate
 
     estimate = store.mutate(output_dir, intake_id, apply)
-    _schedule_research(background_tasks, output_dir, estimate, started)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
     return EstimateResponse.from_estimate(estimate)
 
 

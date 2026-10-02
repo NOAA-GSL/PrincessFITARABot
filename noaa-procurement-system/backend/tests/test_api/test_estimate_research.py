@@ -156,10 +156,15 @@ def test_line_updates_cannot_set_research_fields(
     ).json()["lines"][0]["id"]
     line = client.patch(
         f"/api/estimates/PR-1/lines/{line_id}",
-        json={"research_status": "done", "research_search_suggestions": "<script>x</script>"},
+        json={
+            "research_status": "done", "research_search_suggestions": "<script>x</script>",
+            "research_run_id": "mine", "research_started_at": "2026-10-02T00:00:00+00:00",
+        },
     ).json()["lines"][0]
     assert line["research_status"] == "idle"
     assert line["research_search_suggestions"] is None
+    assert line["research_run_id"] is None
+    assert line["research_started_at"] is None
 
 
 # --- vendor exclusion -------------------------------------------------------
@@ -311,3 +316,56 @@ def test_a_retry_does_not_replace_a_source_the_user_corrected(
     line = client.get("/api/estimates/PR-1").json()["lines"][0]
     assert [s["unit_price"] for s in line["sources"]] == [6000.0]
     assert len(agent_mode.prompts) == asked
+
+
+# --- runs ---------------------------------------------------------------------
+
+def test_each_research_request_is_its_own_run(
+    client: TestClient, temp_output_dir: Path, agent_mode
+) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir)
+    agent_mode.replies["Rack server"] = _reply()
+    seeded = client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"}).json()
+    first = {ln["research_run_id"] for ln in seeded["lines"]}
+    assert len(first) == 1
+    assert None not in first
+
+    retried = client.post("/api/estimates/PR-1/research", json={}).json()
+    server, rails = retried["lines"]
+    # Only the line with nothing found is researched again, as a new run.
+    assert rails["research_status"] == "running"
+    assert rails["research_run_id"] not in first
+    assert server["research_run_id"] in first
+
+
+def test_a_line_edited_through_the_api_mid_run_gets_nothing_from_the_old_item(
+    client: TestClient, temp_output_dir: Path, agent_mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_intake(temp_output_dir, quote_id=None)
+    client.post("/api/estimates/PR-1/seed", json={})
+    line_id = client.post(LINES, json={"description": "Rack server"}).json()["lines"][0]["id"]
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            # The user corrects the item while the agent is still searching for the old one.
+            edited = client.patch(
+                f"{LINES}/{line_id}", json={"description": "Tower server", "part_number": "TS-1"}
+            )
+            assert edited.status_code == 200
+            return _reply(6100.0)
+        return SearchResult(text="[]")
+
+    monkeypatch.setattr(agent_mode, "search", search)
+
+    client.post("/api/estimates/PR-1/research", json={})
+
+    line = client.get("/api/estimates/PR-1").json()["lines"][0]
+    assert line["sources"] == []
+    assert len(prompts) == 2
+    assert "Tower server" in prompts[1]
+    assert (line["research_status"], line["research_note"]) == (
+        "done", "No independent pricing found",
+    )

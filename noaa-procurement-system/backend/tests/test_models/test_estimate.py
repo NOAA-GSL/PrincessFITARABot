@@ -311,3 +311,27 @@ def test_response_ready_again_once_a_lost_run_is_reported_failed() -> None:
     response = EstimateResponse.from_estimate(_estimate([line]))
     assert response.lines[0].research_status == "failed"
     assert response.ready is True
+
+
+def test_a_malformed_start_time_counts_as_stale() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running", research_started_at="yesterday",
+    )
+    assert line.research_is_stale() is True
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].research_status == "failed"
+
+
+def test_a_start_time_without_a_zone_is_read_as_utc() -> None:
+    now = datetime(2026, 10, 2, 12, 3, tzinfo=UTC)
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at="2026-10-02T12:00:00",
+    )
+    assert line.research_is_stale(now=now) is False
+    line.research_started_at = "2026-10-02T11:50:00"
+    assert line.research_is_stale(now=now) is True
+
+
+def test_a_line_has_no_research_run_until_one_takes_it() -> None:
+    assert EstimateLine(id="l1", description="Widget").research_run_id is None
