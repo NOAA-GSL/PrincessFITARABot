@@ -6,6 +6,7 @@ import type {
   EstimateLineInput,
   EstimateLineUpdate,
   PriceSourceInput,
+  ResearchRequest,
 } from '@/types';
 
 export const estimatesApi = {
@@ -22,6 +23,11 @@ export const estimatesApi = {
 
   seed: async (intakeId: string, request: EstimateSeedRequest): Promise<EstimateResponse> => {
     const response = await apiClient.post<EstimateResponse>(`/estimates/${intakeId}/seed`, request);
+    return response.data;
+  },
+
+  research: async (intakeId: string, request: ResearchRequest = {}): Promise<EstimateResponse> => {
+    const response = await apiClient.post<EstimateResponse>(`/estimates/${intakeId}/research`, request);
     return response.data;
   },
 

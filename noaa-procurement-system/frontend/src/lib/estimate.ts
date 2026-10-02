@@ -1,4 +1,4 @@
-import type { PriceBasis, SourceType } from '@/types';
+import type { EstimateResponse, PriceBasis, SourceType } from '@/types';
 
 export const SOURCE_TYPES: { value: SourceType; label: string }[] = [
   { value: 'gsa_advantage', label: 'GSA Advantage' },
@@ -42,4 +42,9 @@ export function todayIso(): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${d.getFullYear()}-${month}-${day}`;
+}
+
+/** True while the agent is still researching any line. */
+export function isResearching(estimate: EstimateResponse | null | undefined): boolean {
+  return !!estimate?.lines.some((line) => line.research_status === 'running');
 }

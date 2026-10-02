@@ -51,6 +51,8 @@ const ESTIMATE_SEEDED = {
   lines: [{
     id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
     sources: [], manual_unit_price: null, manual_note: null,
+    research_status: 'idle', research_started_at: null, research_note: null,
+    research_search_suggestions: null,
     suggested_unit_price: null, selected_unit_price: null, price_basis: null,
     extended_price: null, priced: false,
   }],
