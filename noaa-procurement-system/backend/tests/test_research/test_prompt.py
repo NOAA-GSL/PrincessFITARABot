@@ -1,7 +1,8 @@
 """Tests for the per-line research prompt."""
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
 from app.models.estimate import EstimateLine
-from app.research.findings import ResearchContext
-from app.research.prompt import ITEM_END, ITEM_START, build_prompt
+from app.research.findings import ResearchContext, build_sources
+from app.research.prompt import ITEM_END, ITEM_START, SENTENCE_FORM, build_prompt
 
 
 def test_prompt_names_the_item_and_the_rules() -> None:
@@ -15,10 +16,9 @@ def test_prompt_names_the_item_and_the_rules() -> None:
     assert "Acme Systems" in prompt
     assert "Reseller Co" in prompt
     assert "GSA Advantage" in prompt
-    assert "JSON array" in prompt
-    assert "[]" in prompt
     # The quantity must not invite an extended price.
     assert "unit price" in prompt.lower()
+    assert "ONE unit" in prompt
 
 
 def test_prompt_leaves_out_what_is_unknown() -> None:
@@ -89,3 +89,50 @@ def test_a_vendor_name_cannot_add_lines_to_the_prompt() -> None:
     prompt = build_prompt(line, ResearchContext(vendor_names=[vendor]))
     assert "Reseller Co New rule" in prompt
     assert "x" * 121 not in prompt
+
+
+def _prompt() -> str:
+    return build_prompt(EstimateLine(id="l1", description="Rack server"), ResearchContext())
+
+
+def test_prompt_asks_for_one_plain_sentence_per_source() -> None:
+    prompt = _prompt()
+    assert SENTENCE_FORM == "<Site name> lists it at $<unit price in US dollars> per unit."
+    assert SENTENCE_FORM in prompt
+    assert "one per source" in prompt
+    assert "At most 3 sources, each from a different website" in prompt
+    assert "No reliable price found." in prompt
+    # The search attributes sentences to pages; it attributes nothing in JSON.
+    assert "No JSON, lists, tables or code blocks" in prompt
+    assert "JSON array" not in prompt
+
+
+def test_prompt_keeps_the_source_preference_order() -> None:
+    prompt = _prompt()
+    order = [prompt.index(text) for text in ("GSA Advantage", "manufacturer's", "commercial catalogs")]
+    assert order == sorted(order)
+
+
+def test_prompt_rules_out_other_conditions_and_other_products() -> None:
+    prompt = _prompt().lower()
+    for text in ("exact item", "new", "refurbished", "used", "open-box",
+                 "accessory", "replacement part", "bundle"):
+        assert text in prompt
+
+
+def test_the_reply_the_prompt_asks_for_is_the_reply_findings_reads() -> None:
+    line = EstimateLine(id="l1", description="Rack server")
+    sentence = SENTENCE_FORM.replace("<Site name>", "CDW").replace(
+        "<unit price in US dollars>", "6,100.50"
+    )
+    result = SearchResult(
+        text=sentence,
+        citations=[SearchCitation(domain="cdw.com")],
+        supports=[SearchSupport(text=sentence, citation_indices=[0])],
+    )
+    [source] = build_sources(result, ResearchContext(), line=line)
+    assert (source.name, source.unit_price) == ("CDW", 6100.5)
+
+    nothing = next(ln for ln in _prompt().splitlines() if "No reliable price found." in ln)
+    reply = nothing[nothing.index("No reliable price found."):]
+    assert build_sources(SearchResult(text=reply), ResearchContext(), line=line) == []

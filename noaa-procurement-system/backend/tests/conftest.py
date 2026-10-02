@@ -69,7 +69,7 @@ class FakeSearchProvider:
                 if isinstance(reply, Exception):
                     raise reply
                 return reply
-        return SearchResult(text="[]")
+        return SearchResult(text="No reliable price found.")
 
 
 @pytest.fixture

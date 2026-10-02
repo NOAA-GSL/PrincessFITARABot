@@ -1,6 +1,11 @@
 """The search prompt for one estimate line."""
 from app.models.estimate import EstimateLine
-from app.research.findings import MAX_SOURCES, ResearchContext
+from app.research.findings import MAX_SOURCES, NOTHING_FOUND_REPLY, ResearchContext
+
+# One sentence per source, in a fixed form. The search ties each sentence of a
+# plain-text reply to the pages it came from; it ties nothing to a reply in
+# JSON, so the form matters as much as the content.
+SENTENCE_FORM = "<Site name> lists it at $<unit price in US dollars> per unit."
 
 _RULES = f"""\
 You are doing market research for a US government Independent Government Cost
@@ -16,16 +21,17 @@ Rules:
 - Report the price for ONE unit in US dollars, never an extended price.
 - Only report a price you actually found on a page for this exact item, or its
   exact part number. If you are not sure it is the same item, leave it out.
+- The price must be for the item new: not refurbished, used or open-box.
+- Never report the price of an accessory, a replacement part or a bundle.
 - At most {MAX_SOURCES} sources, each from a different website.
-- Do not invent prices or web addresses.
+- Do not invent prices.
 
-Reply with only a JSON array. Each element has these keys:
-  "source_name": the site or catalog name
-  "url": the page where the price is shown
-  "unit_price": a number
-  "source_type": one of "gsa_advantage", "manufacturer_list", "commercial_catalog", "other"
-  "note": one short sentence on what the price covers
-If you find no reliable price, reply with [].
+Reply in plain sentences, one per source, each on its own line, exactly in
+this form:
+{SENTENCE_FORM}
+No JSON, lists, tables or code blocks, and nothing before or after the
+sentences. If you find no reliable price, reply with only this sentence:
+{NOTHING_FOUND_REPLY}
 """
 
 # The item text comes from a vendor's quote, so it is fenced off as data.

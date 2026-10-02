@@ -1,11 +1,11 @@
 """Tests for turning a search reply into validated price sources."""
-import json
 from datetime import date
 
 import httpx
 import pytest
 
-from app.llm.base import SearchCitation, SearchResult
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
+from app.models.estimate import EstimateLine
 from app.research import findings
 from app.research.findings import ResearchContext, UnreadableReply, build_sources
 
@@ -14,127 +14,456 @@ real_resolve_redirect = findings.resolve_redirect
 
 TODAY = date(2026, 10, 2)
 REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"
+LINE = EstimateLine(id="l1", description="Smart-UPS 1500VA LCD 120V", part_number="SMT1500C")
 
 
-def _candidate(**overrides: object) -> dict:
-    return {
-        "source_name": "CDW",
-        "url": "https://www.cdw.com/product/rs-900/123",
-        "unit_price": 6100.5,
-        "source_type": "commercial_catalog",
-        "note": "List price",
-        **overrides,
-    }
+def _cite(domain: str, n: int = 0) -> SearchCitation:
+    # As Vertex reports a page: the title is the domain, the uri a redirect.
+    return SearchCitation(domain=domain, title=domain, uri=f"{REDIRECT}{n}")
 
 
-def _result(candidates: list[dict], domains: tuple[str, ...] = ("cdw.com",)) -> SearchResult:
+def _sentence(site: str, price: str) -> str:
+    return f"{site} lists it at {price} per unit."
+
+
+def _result(*found: tuple[str, str, str]) -> SearchResult:
+    """A reply of one fully attributed sentence per (site name, price, domain)."""
+    sentences = [_sentence(site, price) for site, price, _ in found]
     return SearchResult(
-        text=json.dumps(candidates),
-        citations=[SearchCitation(domain=d, title=d, uri=REDIRECT) for d in domains],
+        text="\n".join(sentences),
+        citations=[_cite(domain, n) for n, (_, _, domain) in enumerate(found)],
+        supports=[SearchSupport(text, [n]) for n, text in enumerate(sentences)],
     )
 
 
-def _build(result: SearchResult, vendor: str | None = None) -> list:
+def _real_result() -> SearchResult:
+    """A reply Vertex gave for an APC SMT1500C, with its grounding as returned."""
+    return SearchResult(
+        text=(
+            "Creation Networks lists it at $1095.00 per unit.\n"
+            "B&H Photo Video lists it at $679.00 per unit.\n"
+            "Matrix Solutions Inc. lists it at $729.29 per unit."
+        ),
+        citations=[
+            _cite("creationnetworks.net", 0),
+            _cite("matrixsolutionsinc.com", 1),
+            _cite("bhphotovideo.com", 2),
+        ],
+        supports=[
+            # Attributed to two pages; only one is the site the sentence names.
+            SearchSupport("Creation Networks lists it at $1095.00 per unit.", [0, 1]),
+            SearchSupport("B&H Photo Video lists it at $679.00 per unit.", [2]),
+            # A partial segment: the site name is not part of it.
+            SearchSupport("lists it at $729.29 per unit.", [1]),
+        ],
+    )
+
+
+def _build(
+    result: SearchResult, vendor: str | None = None, line: EstimateLine = LINE
+) -> list:
     context = ResearchContext(vendor_names=[vendor] if vendor else [])
-    return build_sources(result, context, today=TODAY)
+    return build_sources(result, context, line=line, today=TODAY)
 
 
-def test_a_grounded_candidate_becomes_an_agent_source() -> None:
-    [source] = _build(_result([_candidate()]))
-    assert source.found_by == "agent"
-    assert source.name == "CDW"
-    assert source.unit_price == 6100.5
-    assert source.source_type == "commercial_catalog"
-    assert source.as_of_date == "2026-10-02"
-    assert source.note == "List price"
-    assert source.reference == "https://www.cdw.com/product/rs-900/123"
-    assert source.id
+# --- a real reply -----------------------------------------------------------
+
+def test_a_real_reply_becomes_agent_sources_cited_to_the_attributed_sites() -> None:
+    sources = _build(_real_result())
+    assert [(s.name, s.unit_price, s.reference) for s in sources] == [
+        ("Creation Networks", 1095.0, "https://creationnetworks.net/"),
+        ("B&H Photo Video", 679.0, "https://bhphotovideo.com/"),
+        ("Matrix Solutions Inc.", 729.29, "https://matrixsolutionsinc.com/"),
+    ]
+    for source in sources:
+        assert source.found_by == "agent"
+        assert source.source_type == "commercial_catalog"
+        assert source.as_of_date == "2026-10-02"
+        assert source.note is None
+        assert source.id
 
 
-def test_reply_wrapped_in_a_code_fence_is_read() -> None:
-    result = _result([_candidate()])
-    result.text = f"Here you go:\n```json\n{result.text}\n```\n"
-    assert len(_build(result)) == 1
+def test_a_real_reply_is_cited_to_the_pages_the_search_returned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pages = {
+        f"{REDIRECT}0": "https://www.creationnetworks.net/apc-smt1500c/",
+        f"{REDIRECT}1": (
+            "https://matrixsolutionsinc.com/"
+            "apc-smt1500c-smart-ups-1500va-lcd-120v-with-smartconnect/"
+        ),
+        f"{REDIRECT}2": "https://www.bhphotovideo.com/c/product/1500/apc_smt1500c.html",
+    }
+    monkeypatch.setattr(findings, "resolve_redirect", pages.get)
+    sources = _build(_real_result())
+    assert [s.reference for s in sources] == [
+        pages[f"{REDIRECT}0"], pages[f"{REDIRECT}2"], pages[f"{REDIRECT}1"],
+    ]
 
 
-@pytest.mark.parametrize("text", ["no json here", "{\"a\": 1}", "[1, 2", ""])
-def test_a_reply_that_is_not_a_json_array_is_unreadable(text: str) -> None:
-    with pytest.raises(UnreadableReply):
-        _build(SearchResult(text=text))
+# --- reading the reply ------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("line", "price"),
+    [
+        ("CDW lists it at $1095.00 per unit.", 1095.0),
+        ("   CDW lists it at $1095.00 per unit.  ", 1095.0),
+        ("CDW lists it at $1095.00 per unit", 1095.0),
+        ("CDW lists it at $1,095.00 per unit.", 1095.0),
+        ("CDW lists it at $1095 per unit.", 1095.0),
+        ("CDW lists it at $ 1,095.00 per unit.", 1095.0),
+        ("CDW lists it at $1,234,567.89 per unit.", 1234567.89),
+        ("- CDW lists it at $1095.00 per unit.", 1095.0),
+        ("* CDW lists it at $1095.00 per unit.", 1095.0),
+        ("1. CDW lists it at $1095.00 per unit.", 1095.0),
+    ],
+)
+def test_a_sentence_is_read_however_it_is_dressed(line: str, price: float) -> None:
+    result = SearchResult(
+        text=line, citations=[_cite("cdw.com")], supports=[SearchSupport(line, [0])],
+    )
+    [source] = _build(result)
+    assert (source.name, source.unit_price) == ("CDW", price)
 
 
-def test_an_empty_array_means_nothing_was_found() -> None:
-    assert _build(_result([])) == []
-
-
-def test_a_candidate_from_a_site_the_search_did_not_return_is_dropped() -> None:
-    assert _build(_result([_candidate(url="https://made-up.example.com/x")])) == []
-
-
-def test_subdomains_of_a_cited_site_count() -> None:
-    result = _result([_candidate(url="https://shop.cdw.com/p/1")])
-    assert len(_build(result)) == 1
-
-
-@pytest.mark.parametrize("url", ["ftp://cdw.com/x", "cdw.com/x", "", None, 12])
-def test_a_candidate_without_a_web_address_is_dropped(url: object) -> None:
-    assert _build(_result([_candidate(url=url)])) == []
-
-
-@pytest.mark.parametrize("price", [0, -5, 1e12, "free", None])
-def test_a_candidate_with_an_unusable_price_is_dropped(price: object) -> None:
-    assert _build(_result([_candidate(unit_price=price)])) == []
-
-
-def test_a_price_written_as_text_is_read() -> None:
-    [source] = _build(_result([_candidate(unit_price="$13,276.99")]))
-    assert source.unit_price == 13276.99
+def test_lines_that_are_not_price_sentences_are_ignored() -> None:
+    result = _result(("CDW", "$6100.50", "cdw.com"))
+    result.text = f"Here is what I found:\r\n\r\n{result.text}\r\nPrices checked today."
+    assert [s.unit_price for s in _build(result)] == [6100.5]
 
 
 @pytest.mark.parametrize(
-    ("vendor", "candidate"),
+    "text",
+    ["No reliable price found.", "no reliable price found", "  \n", "",
+     "I searched several catalogs. No reliable price was found for this item."],
+)
+def test_a_reply_that_reports_nothing_found_gives_no_sources(text: str) -> None:
+    assert _build(SearchResult(text=text)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
     [
-        ("CDW Government LLC", _candidate()),
-        ("Acme Reseller, Inc.", _candidate(source_name="Acme Reseller")),
+        "I could not complete the search.",
+        "[]",
+        '[{"source_name": "CDW", "url": "https://www.cdw.com/p/1", "unit_price": 6100}]',
+        "CDW has it for $1095.00.",
+        # Two sentences run together are not one source with a long name.
+        "CDW lists it at $5.00 per unit. Dell lists it at $6.00 per unit.",
     ],
 )
-def test_the_quoting_vendor_is_never_a_source(vendor: str, candidate: dict) -> None:
-    assert _build(_result([candidate]), vendor=vendor) == []
+def test_a_reply_with_no_price_sentence_and_no_answer_is_unreadable(text: str) -> None:
+    result = SearchResult(
+        text=text, citations=[_cite("cdw.com")], supports=[SearchSupport(text, [0])],
+    )
+    with pytest.raises(UnreadableReply):
+        _build(result)
+
+
+def test_only_the_first_ten_sentences_are_read() -> None:
+    unattributed = [_sentence(f"Shop {n}", "$5.00") for n in range(10)]
+    last = _sentence("CDW", "$6100.50")
+    eleven = SearchResult(
+        text="\n".join([*unattributed, last]),
+        citations=[_cite("cdw.com")], supports=[SearchSupport(last, [0])],
+    )
+    assert _build(eleven) == []
+    ten = SearchResult(
+        text="\n".join([*unattributed[:9], last]),
+        citations=[_cite("cdw.com")], supports=[SearchSupport(last, [0])],
+    )
+    assert len(_build(ten)) == 1
+
+
+# --- which page a sentence is attributed to ---------------------------------
+
+def test_a_sentence_the_search_did_not_attribute_is_dropped() -> None:
+    result = _result(("CDW", "$6100.50", "cdw.com"), ("Dell", "$5900.00", "dell.com"))
+    result.supports = result.supports[:1]
+    assert [s.name for s in _build(result)] == ["CDW"]
+
+
+def test_a_reply_with_no_supports_at_all_gives_no_sources() -> None:
+    # What comes back when the grounding is empty: every sentence is unattributed.
+    result = _result(("CDW", "$6100.50", "cdw.com"))
+    result.supports = []
+    assert _build(result) == []
+
+
+def test_a_support_must_carry_the_sentences_price() -> None:
+    # Part of the sentence, but not the part that states the price.
+    result = _result(("CDW", "$6100.50", "cdw.com"))
+    result.supports = [SearchSupport("CDW lists it", [0])]
+    assert _build(result) == []
+
+
+def test_a_support_for_another_sentence_with_the_same_price_does_not_count() -> None:
+    cdw, dell = _sentence("CDW", "$679.00"), _sentence("Dell", "$679.00")
+    result = SearchResult(
+        text=f"{cdw}\n{dell}",
+        citations=[_cite("dell.com")],
+        supports=[SearchSupport(dell, [0])],
+    )
+    assert [s.name for s in _build(result)] == ["Dell"]
+
+
+def test_a_support_spanning_the_sentence_and_more_counts() -> None:
+    result = _result(("CDW", "$6100.50", "cdw.com"))
+    result.supports = [SearchSupport(f"Here is what I found:\n{result.text}\n", [0])]
+    assert len(_build(result)) == 1
+
+
+def test_with_several_pages_the_one_the_sentence_names_is_used() -> None:
+    [first, *_] = _build(_real_result())
+    assert (first.name, first.reference) == ("Creation Networks", "https://creationnetworks.net/")
+
+
+def test_with_several_pages_and_none_named_by_the_sentence_it_is_dropped() -> None:
+    result = _result(("Tech Outlet", "$6100.50", "cdw.com"))
+    result.citations.append(_cite("dell.com", 1))
+    result.supports = [SearchSupport(result.text, [0, 1])]
+    assert _build(result) == []
+
+
+def test_with_several_pages_named_by_the_sentence_it_is_dropped() -> None:
+    result = _result(("CDW", "$6100.50", "cdw.com"))
+    result.citations.append(_cite("cdwg.com", 1))
+    result.supports = [SearchSupport(result.text, [0, 1])]
+    assert _build(result) == []
+
+
+def test_pages_gathered_from_several_supports_are_weighed_together() -> None:
+    result = _result(("Tech Outlet", "$6100.50", "cdw.com"))
+    result.citations.append(_cite("dell.com", 1))
+    result.supports = [
+        SearchSupport(result.text, [0]),
+        SearchSupport("lists it at $6100.50 per unit.", [1, 0]),
+    ]
+    assert _build(result) == []
+
+
+def test_two_pages_of_one_site_are_one_site() -> None:
+    result = _result(("Tech Outlet", "$6100.50", "cdw.com"))
+    result.citations.append(_cite("www.cdw.com", 1))
+    result.supports = [SearchSupport(result.text, [0, 1])]
+    [source] = _build(result)
+    assert source.reference == "https://cdw.com/"
+
+
+def test_a_citation_with_no_domain_attributes_nothing() -> None:
+    result = _result(("Tech Outlet", "$6100.50", ""))
+    assert _build(result) == []
+
+    # Next to a real page it is ignored, leaving that page as the only one.
+    result.citations.append(_cite("cdw.com", 1))
+    result.supports = [SearchSupport(result.text, [0, 1])]
+    [source] = _build(result)
+    assert source.reference == "https://cdw.com/"
+
+
+def test_indices_outside_the_citations_are_ignored() -> None:
+    result = _result(("Tech Outlet", "$6100.50", "cdw.com"))
+    result.supports = [SearchSupport(result.text, [7, -1])]
+    assert _build(result) == []
+    result.supports = [SearchSupport(result.text, [7, 0, -1, 0])]
+    assert len(_build(result)) == 1
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["cdw", "localhost", "evil.example\\@cdw.com", "user@cdw.com", "cdw .com", "cdw.com\n", "[cdw.com",
+     "cdw.com/p/1", "cdw.com:8443", "cdw.com?x=1"],
+)
+def test_a_citation_whose_domain_is_not_a_plain_host_attributes_nothing(domain: str) -> None:
+    assert _build(_result(("CDW", "$6100.50", domain))) == []
+
+
+# --- the source that is kept ------------------------------------------------
+
+@pytest.mark.parametrize("price", ["$0", "$0.00", "$0.001", "$1000000000.01", "$" + "9" * 400])
+def test_a_price_outside_the_bounds_is_dropped_and_the_rest_kept(price: str) -> None:
+    result = _result(("Dell", price, "dell.com"), ("CDW", "$6100.50", "cdw.com"))
+    assert [s.name for s in _build(result)] == ["CDW"]
 
 
 def test_one_source_per_site_and_at_most_three() -> None:
-    domains = ("cdw.com", "gsaadvantage.gov", "dell.com", "bhphotovideo.com")
-    candidates = [_candidate(url=f"https://{d}/p", source_name=d) for d in domains]
-    candidates.insert(1, _candidate(url="https://www.cdw.com/other", source_name="CDW again"))
-    sources = _build(_result(candidates, domains))
-    assert [s.name for s in sources] == ["cdw.com", "gsaadvantage.gov", "dell.com"]
+    result = _result(
+        ("CDW", "$6100.50", "cdw.com"),
+        ("CDW Outlet", "$5000.00", "www.cdw.com"),
+        ("GSA Advantage", "$5900.00", "gsaadvantage.gov"),
+        ("Dell", "$6000.00", "dell.com"),
+        ("B&H Photo Video", "$6200.00", "bhphotovideo.com"),
+    )
+    assert [s.name for s in _build(result)] == ["CDW", "GSA Advantage", "Dell"]
 
 
-def test_an_unknown_source_type_becomes_other() -> None:
-    [source] = _build(_result([_candidate(source_type="blog")]))
-    assert source.source_type == "other"
+def test_lookalike_sites_are_different_sites() -> None:
+    result = _result(("First", "$5.00", "cdw.com"), ("Second", "$6.00", "notcdw.com"))
+    assert [s.name for s in _build(result)] == ["First", "Second"]
 
 
-def test_a_long_note_is_cut() -> None:
-    [source] = _build(_result([_candidate(note="x" * 500)]))
-    assert len(source.note) == 200
+def test_a_long_site_name_is_cut() -> None:
+    [source] = _build(_result(("C" * 300, "$5.00", "cdw.com")))
+    assert len(source.name) == 120
 
 
-def test_the_resolved_page_is_stored_when_it_is_on_the_same_site(
+@pytest.mark.parametrize(
+    ("domain", "source_type"),
+    [
+        ("gsaadvantage.gov", "gsa_advantage"),
+        ("www.gsaadvantage.gov", "gsa_advantage"),
+        ("gsa.gov", "gsa_advantage"),
+        ("buy.gsa.gov", "gsa_advantage"),
+        ("notgsa.gov", "commercial_catalog"),
+        ("gsa.gov.example.com", "commercial_catalog"),
+        ("gsaadvantage.gov.example.com", "commercial_catalog"),
+        ("cdw.com", "commercial_catalog"),
+    ],
+)
+def test_a_gsa_site_is_a_gsa_source(domain: str, source_type: str) -> None:
+    [source] = _build(_result(("Some Site", "$5.00", domain)))
+    assert source.source_type == source_type
+
+
+@pytest.mark.parametrize(
+    ("manufacturer", "domain", "source_type"),
+    [
+        ("APC", "apc.com", "manufacturer_list"),
+        ("APC by Schneider Electric", "www.apc.com", "manufacturer_list"),
+        ("Dell Inc.", "store.dell.com", "manufacturer_list"),
+        ("Dell", "delltechnologies.com", "manufacturer_list"),
+        ("APC", "cdw.com", "commercial_catalog"),
+        # Too short to tell a manufacturer from a coincidence.
+        ("HP", "hp.com", "commercial_catalog"),
+        (None, "apc.com", "commercial_catalog"),
+        # GSA wins: a schedule listing is not the manufacturer's own list price.
+        ("GSA", "gsa.gov", "gsa_advantage"),
+    ],
+)
+def test_the_manufacturers_own_site_is_a_manufacturer_source(
+    manufacturer: str | None, domain: str, source_type: str
+) -> None:
+    line = EstimateLine(id="l1", description="Smart-UPS", manufacturer=manufacturer)
+    [source] = _build(_result(("Some Site", "$5.00", domain)), line=line)
+    assert source.source_type == source_type
+
+
+# --- the quoting vendor -----------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("vendor", "domain", "site_name"),
+    [
+        ("CDW Government LLC", "cdw.com", "CDW"),
+        ("Acme Reseller, Inc.", "example-shop.com", "Acme Reseller"),
+        ("VWR International, LLC", "us.vwr.com", "Lab Catalog"),
+        ("Insight Public Sector, Inc.", "ips.insight.com", "Online Catalog"),
+        ("Amazon Web Services, Inc.", "aws.amazon.com", "Marketplace"),
+        ("CDW Government LLC", "www.cdw.com", "Some Catalog"),
+        # The site runs two of the vendor's words together, or adds to its name.
+        ("Thermo Fisher Scientific Inc.", "www.thermofisher.com", "Online Catalog"),
+        ("Dell", "www.delltechnologies.com", "Online Catalog"),
+        # Only the site name gives the vendor away, written differently from the quote.
+        ("Thermo Fisher Scientific Inc.", "example-shop.com", "ThermoFisher"),
+        ("Dell", "example-shop.com", "DellTechnologies Outlet"),
+        # The site name's first word is the vendor's, on a site that does not name it.
+        ("Insight Public Sector, Inc.", "www.cdw.com", "Insight Enterprises"),
+    ],
+)
+def test_the_quoting_vendor_is_never_a_source(vendor: str, domain: str, site_name: str) -> None:
+    result = _result((site_name, "$5.00", domain))
+    assert len(_build(result)) == 1
+    assert _build(result, vendor=vendor) == []
+
+
+def test_an_unrelated_vendor_does_not_exclude_a_source() -> None:
+    assert len(_build(_result(("CDW", "$5.00", "cdw.com")), vendor="Acme Reseller")) == 1
+    assert len(_build(_result(("VWR", "$5.00", "us.vwr.com")), vendor="Acme Reseller")) == 1
+
+
+def test_every_linked_vendor_is_excluded() -> None:
+    result = _result(
+        ("CDW", "$5.00", "cdw.com"),
+        ("Dell", "$6.00", "www.dell.com"),
+        ("GSA Advantage", "$7.00", "gsaadvantage.gov"),
+    )
+    context = ResearchContext(vendor_names=["CDW Government LLC", "Dell Marketing L.P."])
+    sources = build_sources(result, context, line=LINE, today=TODAY)
+    assert [s.name for s in sources] == ["GSA Advantage"]
+
+
+# --- the stored reference ---------------------------------------------------
+
+@pytest.mark.parametrize(
+    "page",
+    ["https://www.cdw.com/product/rs-900/123", "http://shop.cdw.com/p/1", "https://cdw.com/"],
+)
+def test_the_resolved_page_is_stored_when_it_is_on_the_cited_site(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    [source] = _build(_result(("CDW", "$5.00", "cdw.com")))
+    assert source.reference == page
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        None,
+        "https://elsewhere.example/x",
+        "https://notcdw.com/x",
+        "https://cdw.com.evil.example/x",
+        "ftp://cdw.com/x",
+        "https://evil.example\\@cdw.com/x",
+        "https://user@cdw.com/x",
+        "https://cdw.com/a b",
+        "https://cdw.com/a\nb",
+        "https://cdw.com/a\x00b",
+        "https://[cdw.com/x",
+        "https://com/x",
+    ],
+)
+def test_the_sites_front_page_is_stored_when_the_lookup_gives_nothing_usable(
+    page: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    [source] = _build(_result(("CDW", "$5.00", "WWW.cdw.com")))
+    assert source.reference == "https://www.cdw.com/"
+
+
+def test_a_citation_with_no_redirect_is_cited_to_the_sites_front_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        findings, "resolve_redirect", lambda uri: "https://www.cdw.com/product/real-page"
+    looked_up: list[str] = []
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: looked_up.append(uri))
+    result = _result(("CDW", "$5.00", "cdw.com"))
+    result.citations[0].uri = None
+    [source] = _build(result)
+    assert source.reference == "https://cdw.com/"
+    assert looked_up == []
+
+
+def test_no_redirect_is_looked_up_for_a_sentence_that_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_up: list[str] = []
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: looked_up.append(uri))
+    dropped = _result(
+        ("CDW", "$1000000000000", "cdw.com"),
+        ("Dell", "$0", "dell.com"),
+        ("Acme Reseller", "$5.00", "acmereseller.com"),
+        ("Unattributed", "$5.00", "example.com"),
     )
-    [source] = _build(_result([_candidate()]))
-    assert source.reference == "https://www.cdw.com/product/real-page"
+    dropped.supports = dropped.supports[:3]
+    assert _build(dropped, vendor="Acme Reseller, Inc.") == []
+    assert looked_up == []
+
+    # A second price from a site already used is dropped before any lookup too.
+    kept = _build(_result(("CDW", "$5.00", "cdw.com"), ("CDW again", "$6.00", "www.cdw.com")))
+    assert len(kept) == 1
+    assert len(looked_up) == 1
 
 
-def test_a_redirect_to_another_site_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://elsewhere.example/x")
-    [source] = _build(_result([_candidate()]))
-    assert source.reference == "https://www.cdw.com/product/rs-900/123"
-
+# --- the redirect lookup ----------------------------------------------------
 
 def test_resolve_redirect_reads_the_location_without_following(
     monkeypatch: pytest.MonkeyPatch,
@@ -150,195 +479,10 @@ def test_resolve_redirect_reads_the_location_without_following(
     assert calls[0]["follow_redirects"] is False
 
 
-def test_resolve_redirect_only_asks_the_grounding_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: pytest.fail("must not be called"))
-    assert real_resolve_redirect("https://evil.example.com/redirect") is None
-
-
-def test_resolve_redirect_gives_up_quietly(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(url: str, **kwargs: object) -> httpx.Response:
-        raise httpx.ConnectError("blocked")
-
-    monkeypatch.setattr(httpx, "get", boom)
-    assert real_resolve_redirect(REDIRECT) is None
-    monkeypatch.setattr(httpx, "get", lambda url, **k: httpx.Response(200))
-    assert real_resolve_redirect(REDIRECT) is None
-
-
-# --- reading the reply ------------------------------------------------------
-
-def _cite(domain: str, n: int) -> SearchCitation:
-    return SearchCitation(domain=domain, title=domain, uri=f"{REDIRECT}{n}")
-
-
-def test_brackets_in_the_prose_do_not_hide_the_array() -> None:
-    result = _result([_candidate()])
-    result.text = f"The listing [1] shows the price.\n{result.text}\nSources: [1] cdw.com, [2]"
-    assert len(_build(result)) == 1
-
-
-def test_an_array_inside_an_object_is_read() -> None:
-    result = _result([_candidate()])
-    result.text = f'{{"results": {result.text}}}'
-    assert len(_build(result)) == 1
-
-
-def test_a_json_fence_is_preferred_over_an_earlier_array() -> None:
-    earlier = json.dumps([_candidate(url="https://dell.com/p", source_name="Dell")])
-    fenced = json.dumps([_candidate()])
-    result = SearchResult(
-        text=f"First guess: {earlier}\n```json\n{fenced}\n```\nSee [1].",
-        citations=[_cite("cdw.com", 1), _cite("dell.com", 2)],
-    )
-    assert [s.name for s in _build(result)] == ["CDW"]
-
-
-def test_an_empty_array_after_prose_means_nothing_was_found() -> None:
-    assert _build(SearchResult(text="Nothing reliable came up [1].\n[]")) == []
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["see [1] and [2]", "[1, 2]", "[1, {\"a\": 2}]", "```json\n{\"a\": 1}\n```", "[{\"a\": 1}"],
-)
-def test_a_reply_with_no_array_of_candidates_is_unreadable(text: str) -> None:
-    with pytest.raises(UnreadableReply):
-        _build(SearchResult(text=text))
-
-
-def test_one_malformed_candidate_does_not_spoil_the_reply() -> None:
-    candidates = [
-        _candidate(url="https://[cdw.com/x"),
-        _candidate(url="https://dell.com/p", source_name="Dell", source_type=["catalog"]),
-        _candidate(url="https://gsaadvantage.gov/p", source_name="GSA", source_type={"a": 1}),
-        _candidate(),
-    ]
-    sources = _build(_result(candidates, ("cdw.com", "dell.com", "gsaadvantage.gov")))
-    assert [(s.name, s.source_type) for s in sources] == [
-        ("Dell", "other"), ("GSA", "other"), ("CDW", "commercial_catalog"),
-    ]
-
-
-def test_only_the_first_ten_candidates_are_read() -> None:
-    junk = [_candidate(url="https://made-up.example.com/x")] * 10
-    assert _build(_result([*junk, _candidate()])) == []
-    assert len(_build(_result([*junk[:9], _candidate()]))) == 1
-
-
-# --- web addresses ----------------------------------------------------------
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://evil.example\\@cdw.com/x",
-        "https://evil.example\\.cdw.com/x",
-        "https://user@cdw.com/x",
-        "https://user:secret@cdw.com/x",
-        "https://cdw.com/a b",
-        "https://cdw.com/a\nb",
-        "https://cdw.com/a\tb",
-        "https://cdw.com/a\x00b",
-        "https://cdw.com/a\x7fb",
-    ],
-)
-def test_a_candidate_with_a_suspect_address_is_dropped(url: str) -> None:
-    assert _build(_result([_candidate(url=url)])) == []
-
-
-@pytest.mark.parametrize("url", ["https://com/x", "https://localhost/x", "https://cdw/x"])
-def test_a_host_without_a_dot_is_never_a_cited_site(url: str) -> None:
-    assert _build(_result([_candidate(url=url)], ("cdw.com", "localhost", "cdw"))) == []
-
-
-def test_a_lookalike_site_is_not_the_cited_site() -> None:
-    assert _build(_result([_candidate(url="https://notcdw.com/p")])) == []
-    assert _build(_result([_candidate(url="https://cdw.com/p")], ("notcdw.com",))) == []
-    assert _build(_result([_candidate(url="https://cdw.com.evil.example/p")])) == []
-
-
-def test_lookalike_sites_are_not_duplicates_of_each_other() -> None:
-    candidates = [
-        _candidate(url="https://cdw.com/p", source_name="First"),
-        _candidate(url="https://notcdw.com/p", source_name="Second"),
-    ]
-    sources = _build(_result(candidates, ("cdw.com", "notcdw.com")))
-    assert [s.name for s in sources] == ["First", "Second"]
-
-
-def test_a_redirect_to_a_lookalike_site_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://notcdw.com/x")
-    [source] = _build(_result([_candidate()]))
-    assert source.reference == "https://www.cdw.com/product/rs-900/123"
-
-
-# --- which page is cited ----------------------------------------------------
-
-def test_with_several_citations_for_a_site_the_models_address_is_kept(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pages = {
-        f"{REDIRECT}1": "https://www.cdw.com/product/some-other-item",
-        f"{REDIRECT}2": "https://www.cdw.com/product/yet-another-item",
-    }
-    monkeypatch.setattr(findings, "resolve_redirect", pages.get)
-    result = _result([_candidate()])
-    result.citations = [_cite("cdw.com", 1), _cite("cdw.com", 2)]
-    [source] = _build(result)
-    assert source.reference == "https://www.cdw.com/product/rs-900/123"
-
-
-def test_with_several_citations_the_page_matching_the_models_address_is_used(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pages = {
-        f"{REDIRECT}1": "https://www.cdw.com/product/some-other-item",
-        # The same page as the candidate's url, as the search reported it.
-        f"{REDIRECT}2": "https://cdw.com/product/rs-900/123/",
-    }
-    monkeypatch.setattr(findings, "resolve_redirect", pages.get)
-    result = _result([_candidate()])
-    result.citations = [_cite("cdw.com", 1), _cite("cdw.com", 2)]
-    [source] = _build(result)
-    assert source.reference == "https://cdw.com/product/rs-900/123/"
-
-
-def test_at_most_three_citations_are_resolved_for_a_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    looked_up: list[str] = []
-    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: looked_up.append(uri))
-    result = _result([_candidate()])
-    result.citations = [_cite("cdw.com", n) for n in range(5)]
-    [source] = _build(result)
-    assert len(looked_up) == 3
-    assert source.reference == "https://www.cdw.com/product/rs-900/123"
-
-
-def test_no_redirect_is_looked_up_for_a_candidate_that_is_dropped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    looked_up: list[str] = []
-    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: looked_up.append(uri))
-    dropped = [
-        _candidate(unit_price=1e12),
-        _candidate(unit_price=0),
-        _candidate(source_name="Acme Reseller"),
-        _candidate(url="https://made-up.example.com/x"),
-    ]
-    assert _build(_result(dropped), vendor="Acme Reseller, Inc.") == []
-    assert looked_up == []
-
-    # A second price from a site already used is dropped before any lookup too.
-    kept = _build(_result([_candidate(), _candidate(url="https://www.cdw.com/other")]))
-    assert len(kept) == 1
-    assert len(looked_up) == 1
-
-
-# --- the redirect lookup ----------------------------------------------------
-
 @pytest.mark.parametrize(
     "uri",
     [
+        "https://evil.example.com/redirect",
         "https://evil.google.com/grounding-api-redirect/abc",
         "https://cloud.google.com/grounding-api-redirect/abc",
         "https://vertexaisearch.cloud.google.com.evil.example/x",
@@ -366,8 +510,12 @@ def test_resolve_redirect_contacts_only_the_grounding_host_over_https(
     assert contacted == []
 
 
-@pytest.mark.parametrize("error", [httpx.InvalidURL("bad"), ValueError("bad"), httpx.ReadTimeout("slow")])
-def test_resolve_redirect_survives_a_bad_address_or_reply(
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ConnectError("blocked"), httpx.ReadTimeout("slow"), httpx.InvalidURL("bad"),
+     ValueError("bad")],
+)
+def test_resolve_redirect_gives_up_quietly(
     error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(url: str, **kwargs: object) -> httpx.Response:
@@ -377,45 +525,12 @@ def test_resolve_redirect_survives_a_bad_address_or_reply(
     assert real_resolve_redirect(REDIRECT) is None
 
 
-# --- the quoting vendor -----------------------------------------------------
-
-@pytest.mark.parametrize(
-    ("vendor", "url", "source_name"),
-    [
-        ("VWR International, LLC", "https://us.vwr.com/store/item/1", "Lab Catalog"),
-        ("Insight Public Sector, Inc.", "https://ips.insight.com/p/1", "Online Catalog"),
-        ("Amazon Web Services, Inc.", "https://aws.amazon.com/marketplace/p/1", "Marketplace"),
-        ("CDW Government LLC", "https://www.cdw.com/product/1", "Some Catalog"),
-        # The site runs two of the vendor's words together, or adds to its name.
-        ("Thermo Fisher Scientific Inc.", "https://www.thermofisher.com/p/1", "Online Catalog"),
-        ("Dell", "https://www.delltechnologies.com/p/1", "Online Catalog"),
-        # The source's first word is the vendor's, on a site that does not name it.
-        ("Insight Public Sector, Inc.", "https://www.cdw.com/product/1", "Insight Enterprises"),
-    ],
-)
-def test_the_vendor_is_recognised_by_any_part_of_its_site_or_name(
-    vendor: str, url: str, source_name: str
+def test_resolve_redirect_needs_a_redirect_to_a_web_address(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    domain = url.split("/")[2].removeprefix("www.")
-    result = _result([_candidate(url=url, source_name=source_name)], (domain,))
-    assert len(_build(result)) == 1
-    assert _build(result, vendor=vendor) == []
-
-
-def test_an_unrelated_vendor_does_not_exclude_a_source() -> None:
-    assert len(_build(_result([_candidate()]), vendor="Acme Reseller")) == 1
-    result = _result([_candidate(url="https://us.vwr.com/p/1", source_name="VWR")], ("vwr.com",))
-    assert len(_build(result, vendor="Acme Reseller")) == 1
-
-
-def test_every_linked_vendor_is_excluded() -> None:
-    candidates = [
-        _candidate(),
-        _candidate(url="https://www.dell.com/p", source_name="Dell"),
-        _candidate(url="https://gsaadvantage.gov/p", source_name="GSA Advantage"),
-    ]
-    context = ResearchContext(vendor_names=["CDW Government LLC", "Dell Marketing L.P."])
-    sources = build_sources(
-        _result(candidates, ("cdw.com", "dell.com", "gsaadvantage.gov")), context, today=TODAY
+    monkeypatch.setattr(httpx, "get", lambda url, **k: httpx.Response(200))
+    assert real_resolve_redirect(REDIRECT) is None
+    monkeypatch.setattr(
+        httpx, "get", lambda url, **k: httpx.Response(302, headers={"location": "/local"})
     )
-    assert [s.name for s in sources] == ["GSA Advantage"]
+    assert real_resolve_redirect(REDIRECT) is None

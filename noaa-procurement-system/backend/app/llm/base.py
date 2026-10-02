@@ -8,10 +8,23 @@ from app.models import ExtractedQuoteData
 
 @dataclass
 class SearchCitation:
-    """A web page the provider's search returned."""
+    """A web page the provider's search returned.
+
+    ``domain`` is empty for a result that is not a web page or names no site.
+    Such a citation keeps its place in the list so that support indices stay
+    valid, and vouches for nothing.
+    """
     domain: str
     title: str | None = None
     uri: str | None = None
+
+
+@dataclass
+class SearchSupport:
+    """A passage of the reply and the pages the search attributes it to."""
+    text: str
+    # Positions in SearchResult.citations.
+    citation_indices: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -21,6 +34,8 @@ class SearchResult:
     citations: list[SearchCitation] = field(default_factory=list)
     # HTML the search provider requires to be shown next to grounded results.
     search_suggestions_html: str | None = None
+    # Which passages of the text the search itself ties to which citations.
+    supports: list[SearchSupport] = field(default_factory=list)
 
 
 class LLMProvider(ABC):

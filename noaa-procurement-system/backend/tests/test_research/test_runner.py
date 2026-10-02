@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.estimates import store
-from app.llm.base import SearchCitation, SearchResult
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
 from app.models.estimate import Estimate, EstimateLine, PriceSource
 from app.research import runner
 from app.research.findings import ResearchContext
@@ -17,13 +17,16 @@ CONTEXT = ResearchContext(vendor_names=["Acme Reseller"])
 RUN = "run-1"
 
 
+NOTHING = "No reliable price found."
+
+
 def _reply(domain: str = "cdw.com", price: float = 100.0) -> SearchResult:
+    """One price sentence, attributed by the search to a page on ``domain``."""
+    sentence = f"{domain} lists it at ${price:.2f} per unit."
     return SearchResult(
-        text=json.dumps([{
-            "source_name": domain, "url": f"https://{domain}/p/1", "unit_price": price,
-            "source_type": "commercial_catalog", "note": "List price",
-        }]),
+        text=sentence,
         citations=[SearchCitation(domain=domain, uri=None)],
+        supports=[SearchSupport(text=sentence, citation_indices=[0])],
         search_suggestions_html="<div>g</div>",
     )
 
@@ -245,7 +248,7 @@ async def test_at_most_three_lines_run_at_once(
         peak = max(peak, running)
         await asyncio.sleep(0.01)
         running -= 1
-        return SearchResult(text="[]")
+        return SearchResult(text=NOTHING)
 
     monkeypatch.setattr(fake_provider, "search", tracked)
     _save(tmp_path, [EstimateLine(id=f"l{i}", description=f"Item {i}") for i in range(7)])
@@ -381,7 +384,7 @@ async def test_a_failure_for_an_item_edited_mid_run_is_not_reported(
         if len(prompts) == 1:
             _edit(tmp_path, "l1", description="Tower server")
             raise RuntimeError("boom")
-        return SearchResult(text="[]")
+        return SearchResult(text=NOTHING)
 
     monkeypatch.setattr(fake_provider, "search", search)
     _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
@@ -573,7 +576,7 @@ async def test_queued_lines_do_not_go_stale_while_they_wait(
         estimate = store.load(tmp_path, "PR-1")
         assert estimate is not None
         stale.extend(ln.id for ln in estimate.lines if ln.research_is_stale(now=clock[0]))
-        return SearchResult(text="[]")
+        return SearchResult(text=NOTHING)
 
     monkeypatch.setattr(fake_provider, "search", search)
     _save(tmp_path, [EstimateLine(id=f"l{i}", description=f"Item {i}") for i in range(10)])
@@ -654,3 +657,18 @@ async def test_a_run_cannot_finish_a_line_that_was_reset_meanwhile(
     line = _line(tmp_path, "l1")
     assert line.research_status == "idle"
     assert line.sources == []
+
+
+async def test_the_line_tells_findings_who_makes_the_item(tmp_path: Path, fake_provider) -> None:
+    _save(tmp_path, [
+        EstimateLine(id="l1", description="Rack server", manufacturer="Dell"),
+        EstimateLine(id="l2", description="Tower server"),
+    ])
+    fake_provider.replies["Rack server"] = _reply("dell.com")
+    fake_provider.replies["Tower server"] = _reply("dell.com")
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert _line(tmp_path, "l1").sources[0].source_type == "manufacturer_list"
+    assert _line(tmp_path, "l2").sources[0].source_type == "commercial_catalog"

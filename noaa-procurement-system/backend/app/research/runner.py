@@ -235,7 +235,7 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
             provider.search(build_prompt(line, context)), LINE_TIMEOUT_SECONDS
         )
         # build_sources may look up a redirect over HTTP; keep it off the loop.
-        sources = await asyncio.to_thread(build_sources, result, context)
+        sources = await asyncio.to_thread(build_sources, result, context, line=line)
     except TimeoutError:
         return _Outcome("failed", "Research timed out")
     except UnreadableReply:

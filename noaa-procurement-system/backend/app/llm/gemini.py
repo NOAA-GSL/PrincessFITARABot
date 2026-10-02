@@ -5,7 +5,7 @@ import logging
 from typing import Any
 
 from app.config import get_settings
-from app.llm.base import LLMProvider, SearchCitation, SearchResult
+from app.llm.base import LLMProvider, SearchCitation, SearchResult, SearchSupport
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class GeminiProvider(LLMProvider):
         """Answer a prompt with Grounding with Google Search.
 
         Documentation source: google-genai 2.23.0 types (GoogleSearch,
-        GroundingMetadata) and a live call to Vertex AI.
+        GroundingMetadata, GroundingSupport) and live calls to Vertex AI.
         Last verified: 2026-10-02
         """
         # The SDK call blocks; keep it off the event loop.
@@ -85,22 +85,35 @@ class GeminiProvider(LLMProvider):
         )
         candidates = response.candidates or []
         metadata = candidates[0].grounding_metadata if candidates else None
+        # Every chunk becomes a citation, in order: supports refer to chunks by
+        # position. A chunk that is not a web page or has no domain gets an
+        # empty domain; its title is free text and is not used in its place.
         citations = [
             SearchCitation(
-                domain=chunk.web.domain,
+                domain=chunk.web.domain or "",
                 title=chunk.web.title,
                 uri=chunk.web.uri,
             )
+            if chunk.web
+            else SearchCitation(domain="")
             for chunk in (metadata.grounding_chunks or [] if metadata else [])
-            # A chunk with no domain cannot vouch for any site; the title is
-            # free text and is not used in its place.
-            if chunk.web and chunk.web.domain
+        ]
+        # Vertex ties passages of the reply to the chunks that back them. A
+        # support with no text or no chunks attributes nothing.
+        supports = [
+            SearchSupport(
+                text=support.segment.text,
+                citation_indices=list(support.grounding_chunk_indices),
+            )
+            for support in (metadata.grounding_supports or [] if metadata else [])
+            if support.segment and support.segment.text and support.grounding_chunk_indices
         ]
         entry = metadata.search_entry_point if metadata else None
         return SearchResult(
             text=response.text or "",
             citations=citations,
             search_suggestions_html=entry.rendered_content if entry else None,
+            supports=supports,
         )
 
     def _call(self, prompt: str, max_output_tokens: int = 1000) -> str:

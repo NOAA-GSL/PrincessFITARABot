@@ -1,11 +1,13 @@
 """Turn a search-grounded reply into validated price sources.
 
-The model reports prices as JSON in its reply text. A price is kept only when
-it is cited to a site the search really returned, so the model cannot credit a
-price to a page it never saw. This is a site-level check: nothing opens the
-page to confirm the price on it.
+The model reports each price as one plain sentence. The search provider says
+which pages it used for which passages of the reply, and that attribution, not
+anything the model typed, decides where a price is cited: a sentence the
+search did not tie to a page is dropped. The model's own web addresses are
+never used; it is not asked for any.
+
+This is a site-level check. Nothing opens the page to confirm the price on it.
 """
-import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -17,32 +19,39 @@ import httpx
 from pydantic import ValidationError
 
 from app.llm.base import SearchCitation, SearchResult
-from app.models.estimate import PriceSource, SourceType
+from app.models.estimate import EstimateLine, PriceSource, SourceType
 
 logger = logging.getLogger(__name__)
 
 MAX_SOURCES = 3
-MAX_NOTE_LENGTH = 200
 MAX_NAME_LENGTH = 120
-# Shorter names and host labels are too common to identify a vendor.
+# Shorter names and host labels are too common to identify a company.
 MIN_NAME_LENGTH = 3
 # Vertex reports each cited page as a redirect through this host.
 GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
-# Only the start of a reply is read, and only a few redirects are looked up for
-# each source, so a long or hostile reply cannot cause many requests.
-MAX_CANDIDATES = 10
-MAX_REDIRECT_LOOKUPS = 3
+# Only the start of a reply is read, so a long or hostile reply cannot cause
+# many requests.
+MAX_SENTENCES = 10
+# What the prompt asks the model to say when it finds nothing.
+NOTHING_FOUND_REPLY = "No reliable price found."
+_NOTHING_FOUND = "no reliable price"
+_GSA_SITES = ("gsaadvantage.gov", "gsa.gov")
 
 _COMPANY_SUFFIXES = re.compile(
     r"\b(inc|incorporated|llc|ltd|corp|corporation|co|company)\b\.?", re.IGNORECASE
 )
-_SOURCE_TYPES = {t.value for t in SourceType}
-_JSON_FENCE = re.compile(r"```json\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _UNSAFE_IN_URL = re.compile(r"[\s\\\x00-\x1f\x7f]")
+# "<Site name> lists it at $<price> per unit." The name cannot contain a "$",
+# so two sentences run together on one line are not read as one.
+_SENTENCE = re.compile(
+    r"(?P<site>[^$]+?)\s+lists it at\s+(?P<price>\$\s?[0-9][0-9,]*(?:\.[0-9]+)?)\s+per unit\.?",
+    re.IGNORECASE,
+)
+_LIST_MARKER = re.compile(r"^(?:[-*\u2022]|[0-9]+[.)])\s+")
 
 
 class UnreadableReply(ValueError):
-    """The reply did not contain a JSON array of candidates."""
+    """The reply has no price sentence and does not say that nothing was found."""
 
 
 @dataclass
@@ -51,6 +60,23 @@ class ResearchContext:
     # The vendors whose quotes are linked to the procurement. Never independent
     # sources.
     vendor_names: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _Sentence:
+    """One price the model reported."""
+    # The sentence as written, trimmed.
+    text: str
+    site: str
+    # The price as written, "$" included: "$1,095.00".
+    price: str
+
+
+@dataclass
+class _Site:
+    """A site the search attributes a sentence to, with the first page it gave for it."""
+    domain: str
+    citation: SearchCitation
 
 
 def _web_host(url: object, schemes: tuple[str, ...] = ("http", "https")) -> str | None:
@@ -90,36 +116,6 @@ def resolve_redirect(uri: str) -> str | None:
     return None
 
 
-def _candidate_list(text: str) -> list[dict] | None:
-    """The first JSON array in ``text`` whose items are all objects."""
-    decoder = json.JSONDecoder()
-    start = text.find("[")
-    while start != -1:
-        try:
-            value, _ = decoder.raw_decode(text, start)
-        except json.JSONDecodeError:
-            value = None
-        if isinstance(value, list) and all(isinstance(item, dict) for item in value):
-            return value
-        start = text.find("[", start + 1)
-    return None
-
-
-def parse_candidates(text: str) -> list[dict]:
-    """Extract the JSON array of candidates from the reply text.
-
-    A fenced ``json`` block is read first. Otherwise the reply is scanned, so
-    brackets in the surrounding prose ("see [1]") do not hide the array.
-    """
-    fenced = _JSON_FENCE.search(text)
-    candidates = _candidate_list(fenced.group(1)) if fenced else None
-    if candidates is None:
-        candidates = _candidate_list(text)
-    if candidates is None:
-        raise UnreadableReply("no JSON array of candidates in the reply")
-    return candidates
-
-
 def _domain(url: object) -> str | None:
     host = _web_host(url)
     # A bare label ("com", "localhost") is not a site.
@@ -130,34 +126,6 @@ def _domain(url: object) -> str | None:
 
 def _same_site(a: str, b: str) -> bool:
     return a == b or a.endswith("." + b) or b.endswith("." + a)
-
-
-def _same_page(a: str, b: str) -> bool:
-    """Whether two addresses name one page, ignoring scheme, www and a trailing slash."""
-    def key(url: str) -> tuple[str | None, str, str]:
-        parts = urlsplit(url)
-        return _domain(url), parts.path.rstrip("/"), parts.query
-
-    return _domain(a) is not None and key(a) == key(b)
-
-
-def _reference(url: str, domain: str, citations: list[SearchCitation]) -> str:
-    """The address to store for a kept candidate.
-
-    The page the search returned is better than the address the model typed,
-    but only when it is known to be the same page: the site was cited once, or
-    one of its cited pages is the model's address.
-    """
-    uris = list(dict.fromkeys(c.uri for c in citations))
-    cited_once = len(uris) == 1
-    for uri in [u for u in uris if u][:MAX_REDIRECT_LOOKUPS]:
-        resolved = resolve_redirect(uri)
-        resolved_domain = _domain(resolved)
-        if resolved is None or resolved_domain is None or not _same_site(resolved_domain, domain):
-            continue
-        if cited_once or _same_page(resolved, url):
-            return resolved
-    return url
 
 
 def _compact(name: str) -> str:
@@ -180,86 +148,164 @@ def _site_labels(domain: str) -> list[str]:
     return [label for label in labels if len(label) >= MIN_NAME_LENGTH]
 
 
+def _names_site(name: str, domain: str) -> bool:
+    """Whether a company or site name is the name of the site at ``domain``.
+
+    "B&H Photo Video" names bhphotovideo.com, and "Dell" names
+    delltechnologies.com: the compacted name and a host label contain one
+    another.
+    """
+    compact = _compact(name)
+    if len(compact) < MIN_NAME_LENGTH:
+        return False
+    return any(label in compact or compact in label for label in _site_labels(domain))
+
+
 def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
     """Best-effort check that a source is the quoting vendor, by name or by site."""
     vendor = _compact(vendor_name)
     if len(vendor) < MIN_NAME_LENGTH:
         return False
-    labels = _site_labels(domain)
-    source = _compact(source_name)
     # The whole name: "cdw" is in "cdwgovernment", "acmereseller" is acmereseller.com.
-    names = [*labels, source] if len(source) >= MIN_NAME_LENGTH else labels
-    if any(name in vendor or vendor in name for name in names):
+    if _names_site(vendor_name, domain):
+        return True
+    source = _compact(source_name)
+    if len(source) >= MIN_NAME_LENGTH and (source in vendor or vendor in source):
         return True
     # The first word: "Insight Public Sector" is ips.insight.com and "Insight Enterprises".
     first = _words(vendor_name)[:1]
-    return bool(first) and first[0] in [*labels, *_words(source_name)[:1]]
+    return bool(first) and first[0] in [*_site_labels(domain), *_words(source_name)[:1]]
 
 
-def _price(value: object) -> float | None:
-    if isinstance(value, bool):
+def _price_sentences(text: str) -> list[_Sentence]:
+    """The price sentences in a reply, one per line, in order.
+
+    Other lines are ignored. A reply with none is unreadable unless it is
+    empty or says that nothing was found.
+    """
+    sentences: list[_Sentence] = []
+    for raw in text.splitlines():
+        line = _LIST_MARKER.sub("", raw.strip())
+        match = _SENTENCE.fullmatch(line)
+        if match:
+            sentences.append(_Sentence(line, match["site"].strip(), match["price"]))
+    if not sentences and text.strip() and _NOTHING_FOUND not in text.lower():
+        raise UnreadableReply("no price sentence in the reply")
+    return sentences
+
+
+def _amount(price: str) -> float:
+    return float(re.sub(r"[$,\s]", "", price))
+
+
+def _citation_domain(citation: SearchCitation) -> str | None:
+    """The site a citation vouches for, or None when it names no plain host."""
+    host = citation.domain.lower()
+    return _domain(f"https://{host}/") if _web_host(f"https://{host}/") == host else None
+
+
+def _attributed_sites(sentence: _Sentence, result: SearchResult) -> list[_Site]:
+    """The sites the search attributes ``sentence`` to, in the order it gave them.
+
+    A support attributes the sentence when it states the sentence's price as
+    the sentence writes it and is part of the sentence, or the sentence is
+    part of it. Supports are passages of the reply, so they can be shorter
+    than a sentence or span several.
+    """
+    sites: list[_Site] = []
+    for support in result.supports:
+        passage = support.text.strip()
+        if sentence.price not in passage:
+            continue
+        if passage not in sentence.text and sentence.text not in passage:
+            continue
+        for index in support.citation_indices:
+            if not 0 <= index < len(result.citations):
+                continue
+            domain = _citation_domain(result.citations[index])
+            # A citation with no usable domain vouches for nothing. Further
+            # pages of a site already found add nothing either.
+            if domain is None or any(_same_site(domain, site.domain) for site in sites):
+                continue
+            sites.append(_Site(domain, result.citations[index]))
+    return sites
+
+
+def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
+    """The one site a sentence can be cited to, or None when that is not clear."""
+    sites = _attributed_sites(sentence, result)
+    if not sites:
+        logger.info("Dropped a price from %r: not attributed to a page by the search",
+                    sentence.site)
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value.replace("$", "").replace(",", "").strip())
-        except ValueError:
-            return None
-    return None
+    if len(sites) == 1:
+        return sites[0]
+    named = [site for site in sites if _names_site(sentence.site, site.domain)]
+    if len(named) != 1:
+        logger.info(
+            "Dropped a price from %r: attributed to %s, and %d of them match its name",
+            sentence.site, ", ".join(site.domain for site in sites), len(named),
+        )
+        return None
+    return named[0]
+
+
+def _source_type(domain: str, line: EstimateLine) -> SourceType:
+    if any(domain == gsa or domain.endswith("." + gsa) for gsa in _GSA_SITES):
+        return SourceType.GSA_ADVANTAGE
+    if line.manufacturer and _names_site(line.manufacturer, domain):
+        return SourceType.MANUFACTURER_LIST
+    return SourceType.COMMERCIAL_CATALOG
+
+
+def _front_page(citation: SearchCitation) -> str:
+    return f"https://{citation.domain.lower()}/"
+
+
+def _reference(site: _Site) -> str:
+    """The address to store: the page the search used, or failing that its site."""
+    resolved = resolve_redirect(site.citation.uri) if site.citation.uri else None
+    resolved_domain = _domain(resolved)
+    if resolved is None or resolved_domain is None:
+        return _front_page(site.citation)
+    return resolved if _same_site(resolved_domain, site.domain) else _front_page(site.citation)
 
 
 def build_sources(
-    result: SearchResult, context: ResearchContext, *, today: date | None = None
+    result: SearchResult,
+    context: ResearchContext,
+    *,
+    line: EstimateLine,
+    today: date | None = None,
 ) -> list[PriceSource]:
-    """Validated agent-found sources from one search reply, best first."""
-    cited: dict[str, list[SearchCitation]] = {}
-    for citation in result.citations:
-        if citation.domain:
-            cited.setdefault(citation.domain.lower().removeprefix("www."), []).append(citation)
+    """Validated agent-found sources for ``line`` from one search reply, in reply order."""
     as_of_date = (today or datetime.now().astimezone().date()).isoformat()
     sources: list[PriceSource] = []
     seen: list[str] = []
-    for candidate in parse_candidates(result.text)[:MAX_CANDIDATES]:
+    for sentence in _price_sentences(result.text)[:MAX_SENTENCES]:
         if len(sources) == MAX_SOURCES:
             break
-        url = candidate.get("url")
-        url = url.strip() if isinstance(url, str) else None
-        domain = _domain(url)
-        name = str(candidate.get("source_name") or domain or "").strip()
-        price = _price(candidate.get("unit_price"))
-        if url is None or domain is None or price is None or not name:
+        site = _cited_site(sentence, result)
+        if site is None:
             continue
-        citations = [c for d, found in cited.items() if _same_site(domain, d) for c in found]
-        if not citations:
-            logger.info("Dropped a price cited to %s: the search did not return it", domain)
+        if any(_is_vendor(vendor, sentence.site, site.domain) for vendor in context.vendor_names):
             continue
-        if any(_is_vendor(vendor, name, domain) for vendor in context.vendor_names):
+        if any(_same_site(site.domain, domain) for domain in seen):
             continue
-        if any(_same_site(domain, d) for d in seen):
-            continue
-
-        source_type = candidate.get("source_type")
-        note = candidate.get("note")
         try:
             source = PriceSource(
                 id=uuid4().hex[:12],
                 found_by="agent",
-                source_type=(
-                    source_type
-                    if isinstance(source_type, str) and source_type in _SOURCE_TYPES
-                    else "other"
-                ),
-                name=name[:MAX_NAME_LENGTH],
-                reference=url,
-                unit_price=price,
+                source_type=_source_type(site.domain, line),
+                name=sentence.site[:MAX_NAME_LENGTH],
+                reference=_front_page(site.citation),
+                unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,
-                note=str(note)[:MAX_NOTE_LENGTH] if note else None,
             )
         except ValidationError:
             continue
-        # Looked up last: no request is made for a candidate that is dropped.
-        source.reference = _reference(url, domain, citations)
+        # Looked up last: no request is made for a sentence that is dropped.
+        source.reference = _reference(site)
         sources.append(source)
-        seen.append(domain)
+        seen.append(site.domain)
     return sources

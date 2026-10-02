@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.llm.base import SearchCitation, SearchResult
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
 
 
 def _write_intake(output_dir: Path, quote_id: str | None = "q-1") -> None:
@@ -32,12 +32,12 @@ def _write_quote(output_dir: Path) -> None:
 
 
 def _reply(price: float = 6100.0) -> SearchResult:
+    """One price sentence from CDW, attributed by the search to a page on cdw.com."""
+    sentence = f"CDW lists it at ${price:.2f} per unit."
     return SearchResult(
-        text=json.dumps([{
-            "source_name": "CDW", "url": "https://www.cdw.com/p/1", "unit_price": price,
-            "source_type": "commercial_catalog", "note": "List price",
-        }]),
+        text=sentence,
         citations=[SearchCitation(domain="cdw.com")],
+        supports=[SearchSupport(text=sentence, citation_indices=[0])],
     )
 
 
@@ -176,14 +176,12 @@ def test_the_current_quotes_vendor_is_excluded_from_an_estimate_not_seeded_from_
     _write_quote(temp_output_dir)   # from Acme Reseller
     client.post("/api/estimates/PR-1/seed", json={})
     client.post("/api/estimates/PR-1/lines", json={"description": "Rack server"})
+    vendor = "Acme Reseller lists it at $7000.00 per unit."
+    other = "CDW lists it at $6100.00 per unit."
     agent_mode.replies["Rack server"] = SearchResult(
-        text=json.dumps([
-            {"source_name": "Acme Reseller", "url": "https://www.acmereseller.com/p/1",
-             "unit_price": 7000, "source_type": "commercial_catalog", "note": "Web price"},
-            {"source_name": "CDW", "url": "https://www.cdw.com/p/1", "unit_price": 6100,
-             "source_type": "commercial_catalog", "note": "List price"},
-        ]),
+        text=f"{vendor}\n{other}",
         citations=[SearchCitation(domain="acmereseller.com"), SearchCitation(domain="cdw.com")],
+        supports=[SearchSupport(vendor, [0]), SearchSupport(other, [1])],
     )
 
     client.post("/api/estimates/PR-1/research", json={})
@@ -288,7 +286,7 @@ def test_other_line_edits_keep_what_the_agent_found(
         ({"name": "CDW-G", "note": "Checked", "source_type": "other",
           "as_of_date": "2026-10-01"}, "agent"),
         # Sent, but not changed.
-        ({"unit_price": 6100.0, "reference": "https://www.cdw.com/p/1"}, "agent"),
+        ({"unit_price": 6100.0, "reference": "https://cdw.com/"}, "agent"),
     ],
 )
 def test_changing_what_an_agent_source_says_makes_it_the_users(
@@ -356,7 +354,7 @@ def test_a_line_edited_through_the_api_mid_run_gets_nothing_from_the_old_item(
             )
             assert edited.status_code == 200
             return _reply(6100.0)
-        return SearchResult(text="[]")
+        return SearchResult(text="No reliable price found.")
 
     monkeypatch.setattr(agent_mode, "search", search)
 
