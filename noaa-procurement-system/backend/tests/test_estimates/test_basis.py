@@ -49,6 +49,7 @@ def test_quote_total_prefers_the_stated_total() -> None:
 
 def test_quote_total_sums_the_lines_otherwise() -> None:
     assert basis.quote_total({"line_items": [{"total": 1.5}, {"total": 2.0}]}) == 3.5
+    assert basis.quote_total({"line_items": [{"total": 0.1}, {"total": 0.2}]}) == 0.3
     assert basis.quote_total({"line_items": []}) is None
     assert basis.quote_total(None) is None
 

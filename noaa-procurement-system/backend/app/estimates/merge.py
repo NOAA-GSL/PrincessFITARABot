@@ -17,7 +17,7 @@ from app.estimates.quote_data import load_quote_extracted
 from app.models.estimate import EstimateResponse
 
 # Quote fields that may be merged into generation data. Deliberately excludes
-# ``line_items`` and ``total_amount``. ``raw_text`` is kept because the
+# ``line_items`` and ``total_amount``; the opted-out path sets those itself. ``raw_text`` is kept because the
 # narrative prompts use it for product context.
 QUOTE_MERGE_FIELDS = (
     "vendor_name",
@@ -117,7 +117,8 @@ def _from_quote(data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     if extracted is None or not basis.quote_has_prices(extracted):
         raise EstimateNotReadyError(
             "This procurement is priced from its vendor quote, but the quote has no "
-            "prices. Complete the Estimate step first."
+            "prices. Fix the quote's prices, or switch back to the independent "
+            "estimate on the Estimate step."
         )
     # The quote is the basis now, so its prices stay in the free text.
     for key in QUOTE_MERGE_FIELDS:

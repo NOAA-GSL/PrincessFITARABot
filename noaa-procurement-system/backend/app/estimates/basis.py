@@ -36,6 +36,8 @@ def quote_total(extracted: dict[str, Any] | None) -> float | None:
     else:
         items = extracted.get("line_items") or []
         total = float(sum(item.get("total") or 0 for item in items))
+    # Summed line totals can carry float noise; the estimate path works in cents too.
+    total = round(total, 2)
     return total if total > 0 else None
 
 
