@@ -3,6 +3,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from app.models.intake import IntakePriceBasis
+
 
 class PackageStatus(str, Enum):
     PENDING = "pending"
@@ -46,6 +48,9 @@ class PackageResponse(BaseModel):
     # Summary fields populated by the list endpoint from the linked intake's quote
     vendor_name: str | None = None
     total_amount: float | None = None
+    # What the documents were priced from. Packages generated before the
+    # estimate opt-out existed have none recorded.
+    price_basis: IntakePriceBasis | None = None
 
 
 class PackageListResponse(BaseModel):
