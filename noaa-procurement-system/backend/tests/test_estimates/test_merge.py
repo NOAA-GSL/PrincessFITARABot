@@ -179,3 +179,76 @@ def test_input_dict_is_not_mutated(tmp_path: Path) -> None:
     intake = dict(INTAKE)
     build_generation_data("PR-1", intake, tmp_path)
     assert intake == INTAKE
+
+
+# --- opted out of the independent estimate ----------------------------------
+
+OPTED_OUT = {**INTAKE, "price_basis": "vendor_quote"}
+
+
+def test_opted_out_takes_prices_and_total_from_the_quote(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    data = build_generation_data("PR-1", OPTED_OUT, tmp_path)
+    assert data["line_items"] == [{
+        "description": "Rack server", "part_number": "RS-900", "quantity": 2,
+        "unit_price": 7777.77, "total": 15555.54, "extended_price": 15555.54,
+    }]
+    assert data["total_amount"] == 15555.54
+    assert data["estimated_value"] == "15555.54"
+    assert data["price_basis"] == "vendor_quote"
+    assert data["vendor_name"] == "Acme Reseller"
+    assert data["quote_number"] == "Q-77"
+
+
+def test_opted_out_leaves_the_quote_free_text_as_it_is(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    data = build_generation_data("PR-1", OPTED_OUT, tmp_path)
+    assert data["product_description"] == "Rack server, $7,777.77 each"
+    assert "$7,777.77" in data["raw_text"]
+
+
+def test_opted_out_needs_no_estimate(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    assert store.load(tmp_path, "PR-1") is None
+    assert build_generation_data("PR-1", OPTED_OUT, tmp_path)["total_amount"] == 15555.54
+
+
+def test_opted_out_ignores_an_estimate_that_exists(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [EstimateLine(id="l1", description="Rack server", quantity=2, sources=[
+        PriceSource(id="s1", source_type="gsa_advantage", name="GSA", reference="https://gsa.gov/x",
+                    unit_price=6100.0, as_of_date="2026-09-30"),
+    ])])
+    assert build_generation_data("PR-1", OPTED_OUT, tmp_path)["total_amount"] == 15555.54
+
+
+def test_opted_out_without_a_priced_quote_is_not_ready(tmp_path: Path) -> None:
+    with pytest.raises(EstimateNotReadyError, match="quote has no prices"):
+        build_generation_data("PR-1", OPTED_OUT, tmp_path)
+
+
+def test_opted_out_sums_the_lines_when_the_quote_has_no_total(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    quote_file = tmp_path / "quote-analysis" / "q-1.json"
+    quote = json.loads(quote_file.read_text())
+    quote["extracted_data"]["total_amount"] = None
+    quote_file.write_text(json.dumps(quote))
+    data = build_generation_data("PR-1", OPTED_OUT, tmp_path)
+    assert data["total_amount"] == 15555.54
+    assert data["estimated_value"] == "15555.54"
+
+
+def test_opt_out_is_ignored_in_agent_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment that gains the agent asks for an estimate again."""
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
+    _write_quote(tmp_path)
+    with pytest.raises(EstimateNotReadyError, match="no cost estimate"):
+        build_generation_data("PR-1", OPTED_OUT, tmp_path)
+
+
+def test_independent_estimate_is_named_in_the_generation_data(tmp_path: Path) -> None:
+    _save_estimate(tmp_path, [EstimateLine(id="l1", description="Rack server", quantity=2, sources=[
+        PriceSource(id="s1", source_type="gsa_advantage", name="GSA", reference="https://gsa.gov/x",
+                    unit_price=6100.0, as_of_date="2026-09-30"),
+    ])])
+    assert build_generation_data("PR-1", INTAKE, tmp_path)["price_basis"] == "independent_estimate"
