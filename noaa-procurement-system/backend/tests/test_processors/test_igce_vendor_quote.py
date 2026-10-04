@@ -57,3 +57,22 @@ def test_independent_estimate_has_no_statement(filler_factory) -> None:
     out = filler_factory(_data()).fill_igce()
     assert out is not None
     assert _basis_cell(out) == "BASIS FOR ESTIMATE\nTwo servers for the lab."
+
+
+def test_basis_cell_wraps_and_grows_with_the_statement(filler_factory) -> None:
+    from openpyxl import load_workbook
+
+    out = filler_factory(_data(price_basis="vendor_quote")).fill_igce()
+    summary = load_workbook(out)["Summary"]
+    assert summary["A29"].alignment.wrap_text is True
+    # Heading, a statement that wraps once, and the user's line.
+    assert summary.row_dimensions[29].height >= 15 * 4
+
+
+def test_lines_height() -> None:
+    from app.processors.form_filler import _lines_height
+
+    assert _lines_height("", width_chars=95) == 15.0
+    assert _lines_height("a" * 95, width_chars=95) == 30.0
+    assert _lines_height("a" * 96, width_chars=95) == 45.0
+    assert _lines_height("x\ny", width_chars=95) == 45.0
