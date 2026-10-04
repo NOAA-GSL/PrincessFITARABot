@@ -211,7 +211,7 @@ async def update_intake(
 
     # The opt-out is a decision about one quote. Choosing another one ends it
     # unless the same update opts out again.
-    quote_changed = "quote_id" in update_data and update_data["quote_id"] != previous_quote_id
+    quote_changed = data.get("quote_id") != previous_quote_id
     if quote_changed and request.price_basis is None:
         data["price_basis"] = basis.INDEPENDENT_ESTIMATE
 

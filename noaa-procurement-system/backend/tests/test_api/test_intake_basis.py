@@ -208,10 +208,15 @@ def test_list_under_agent_mode_shows_the_estimate_not_the_quote_total(
     _link_quote(client)
     assert _opt_out(client).status_code == 200
     client.post("/api/estimates/PR-1/seed", json={})
+    body = client.post(
+        "/api/estimates/PR-1/lines", json={"description": "Widget", "quantity": 3}
+    ).json()
+    line_id = body["lines"][0]["id"]
+    client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE)
     monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
     response = client.get("/api/intake")
     assert response.status_code == 200
-    assert response.json()["intakes"][0]["data"]["estimated_value"] is None
+    assert response.json()["intakes"][0]["data"]["estimated_value"] == "4501.50"
 
 
 def test_missing_quote_file_after_opting_out_gives_no_value(
