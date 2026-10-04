@@ -16,7 +16,8 @@ def test_update_accepts_the_two_bases_only() -> None:
         IntakeUpdate(price_basis="guess")
 
 
-def test_opt_out_is_honoured_in_manual_mode() -> None:
+def test_opt_out_is_honoured_in_manual_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "manual")
     assert basis.effective_price_basis({"price_basis": "vendor_quote"}) == "vendor_quote"
 
 
@@ -50,6 +51,13 @@ def test_quote_total_sums_the_lines_otherwise() -> None:
     assert basis.quote_total({"line_items": [{"total": 1.5}, {"total": 2.0}]}) == 3.5
     assert basis.quote_total({"line_items": []}) is None
     assert basis.quote_total(None) is None
+
+
+def test_quote_without_a_positive_total_has_no_prices() -> None:
+    assert basis.quote_total({"line_items": [{"total": 0}]}) is None
+    assert basis.quote_total({"line_items": [{"description": "A"}]}) is None
+    assert basis.quote_has_prices({"line_items": [{"total": 0}]}) is False
+    assert basis.quote_total({"total_amount": 0, "line_items": [{"total": 2.0}]}) == 2.0
 
 
 def test_statement_names_what_is_known() -> None:

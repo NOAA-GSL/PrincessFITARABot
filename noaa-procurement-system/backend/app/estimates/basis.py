@@ -23,22 +23,20 @@ def effective_price_basis(intake_data: dict[str, Any]) -> IntakePriceBasis:
 
 
 def quote_has_prices(extracted: dict[str, Any] | None) -> bool:
-    """True when an analysed quote carries line items or a total to price from."""
-    if not extracted:
-        return False
-    return bool(extracted.get("line_items")) or bool(extracted.get("total_amount"))
+    """True when an analysed quote has a positive total, stated or summed."""
+    return quote_total(extracted) is not None
 
 
 def quote_total(extracted: dict[str, Any] | None) -> float | None:
-    """The quote's total as stated, or the sum of its line items."""
+    """The quote's positive total as stated, or the sum of its line items."""
     if not extracted:
         return None
     if extracted.get("total_amount"):
-        return float(extracted["total_amount"])
-    items = extracted.get("line_items") or []
-    if not items:
-        return None
-    return float(sum(item.get("total") or 0 for item in items))
+        total = float(extracted["total_amount"])
+    else:
+        items = extracted.get("line_items") or []
+        total = float(sum(item.get("total") or 0 for item in items))
+    return total if total > 0 else None
 
 
 def vendor_quote_statement(data: dict[str, Any]) -> str:
