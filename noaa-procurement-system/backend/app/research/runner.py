@@ -236,6 +236,9 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
         )
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         sources = await asyncio.to_thread(build_sources, result, context, line=line)
+        if not sources:
+            # The reply is the only clue to why a line went unpriced.
+            logger.info("No sources for line %s from reply: %r", line.id, result.text[:300])
     except TimeoutError:
         return _Outcome("failed", "Research timed out")
     except UnreadableReply:

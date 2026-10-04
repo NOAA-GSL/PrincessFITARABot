@@ -135,6 +135,19 @@ async def test_nothing_found_is_done_with_a_note(tmp_path: Path, fake_provider) 
     assert line.research_search_suggestions is None
 
 
+async def test_nothing_found_logs_the_reply(tmp_path: Path, fake_provider, caplog) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    fake_provider.replies["Rack server"] = SearchResult(text="No reliable price found.")
+    started = _start(tmp_path)
+
+    with caplog.at_level("INFO", logger="app.research.runner"):
+        await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert any(
+        "l1" in r.message and "No reliable price found." in r.message for r in caplog.records
+    ), [r.message for r in caplog.records]
+
+
 async def test_one_failing_line_does_not_stop_the_others(tmp_path: Path, fake_provider) -> None:
     _save(tmp_path, [
         EstimateLine(id="bad", description="Broken widget"),
