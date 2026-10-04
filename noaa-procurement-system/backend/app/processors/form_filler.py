@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from app import defaults
+from app.estimates.basis import VENDOR_QUOTE, vendor_quote_statement
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +94,12 @@ class NOAAFormFiller:
                 pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
             self._set_cell(summary, "C12", pop)
 
-            # Basis for estimate
-            self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{self.data.get('basis_of_estimate', '')}")
+            # Basis for estimate. A package priced from the vendor quote says
+            # so first, ahead of anything the person wrote.
+            basis_text = self.data.get("basis_of_estimate") or ""
+            if self.data.get("price_basis") == VENDOR_QUOTE:
+                basis_text = f"{vendor_quote_statement(self.data)}\n{basis_text}".rstrip()
+            self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{basis_text}")
 
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
