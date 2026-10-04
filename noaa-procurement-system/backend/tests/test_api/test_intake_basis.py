@@ -84,7 +84,10 @@ def test_opt_out_is_409_when_the_quote_has_no_prices(
     _create_intake(client)
     _write_quote(temp_output_dir, total_amount=None, line_items=[])
     _link_quote(client)
-    assert _opt_out(client).status_code == 409
+    response = _opt_out(client)
+    assert response.status_code == 409
+    assert "quote with prices" in response.json()["detail"]
+    assert client.get("/api/intake/PR-1").json()["data"]["price_basis"] == "independent_estimate"
 
 
 def test_opt_out_can_link_the_quote_in_the_same_update(
@@ -153,3 +156,74 @@ def test_estimated_value_ignores_the_opt_out_in_agent_mode(
     client.post("/api/estimates/PR-1/seed", json={})
     monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
     assert client.get("/api/intake/PR-1").json()["data"]["estimated_value"] is None
+
+
+def test_choosing_another_quote_ends_the_opt_out(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _create_intake(client)
+    _write_quote(temp_output_dir)
+    _link_quote(client)
+    assert _opt_out(client).status_code == 200
+    _write_quote(temp_output_dir, "q-2")
+    response = client.put("/api/intake/PR-1", json={"quote_id": "q-2"})
+    assert response.status_code == 200
+    assert response.json()["data"]["price_basis"] == "independent_estimate"
+
+
+def test_resending_the_same_quote_keeps_the_opt_out(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _create_intake(client)
+    _write_quote(temp_output_dir)
+    _link_quote(client)
+    assert _opt_out(client).status_code == 200
+    response = client.put("/api/intake/PR-1", json={"quote_id": "q-1"})
+    assert response.status_code == 200
+    assert response.json()["data"]["price_basis"] == "vendor_quote"
+
+
+def test_switching_quote_and_opting_out_together_is_checked(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _create_intake(client)
+    _write_quote(temp_output_dir)
+    _link_quote(client)
+    assert _opt_out(client).status_code == 200
+    _write_quote(temp_output_dir, "q-2", total_amount=None, line_items=[])
+    response = client.put(
+        "/api/intake/PR-1", json={"quote_id": "q-2", "price_basis": "vendor_quote"}
+    )
+    assert response.status_code == 409
+    data = client.get("/api/intake/PR-1").json()["data"]
+    assert data["quote_id"] == "q-1"
+    assert data["price_basis"] == "vendor_quote"
+
+
+def test_list_under_agent_mode_shows_the_estimate_not_the_quote_total(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_intake(client)
+    _write_quote(temp_output_dir)
+    _link_quote(client)
+    assert _opt_out(client).status_code == 200
+    client.post("/api/estimates/PR-1/seed", json={})
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
+    response = client.get("/api/intake")
+    assert response.status_code == 200
+    assert response.json()["intakes"][0]["data"]["estimated_value"] is None
+
+
+def test_missing_quote_file_after_opting_out_gives_no_value(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _create_intake(client)
+    _write_quote(temp_output_dir)
+    _link_quote(client)
+    assert _opt_out(client).status_code == 200
+    (temp_output_dir / "quote-analysis" / "q-1.json").unlink()
+    response = client.get("/api/intake/PR-1")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["estimated_value"] is None
+    assert data["price_basis"] == "vendor_quote"

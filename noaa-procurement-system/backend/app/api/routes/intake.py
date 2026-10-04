@@ -198,8 +198,10 @@ async def update_intake(
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Update intake session data."""
-    sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
+    previous_quote_id = data.get("quote_id")
 
     # Update with provided fields
     update_data = request.model_dump(exclude_unset=True)
@@ -207,14 +209,20 @@ async def update_intake(
         if value is not None:
             data[key] = value
 
+    # The opt-out is a decision about one quote. Choosing another one ends it
+    # unless the same update opts out again.
+    quote_changed = "quote_id" in update_data and update_data["quote_id"] != previous_quote_id
+    if quote_changed and request.price_basis is None:
+        data["price_basis"] = basis.INDEPENDENT_ESTIMATE
+
     if request.price_basis == basis.VENDOR_QUOTE:
-        _require_opt_out_allowed(data, Path(settings.OUTPUT_DIR))
+        _require_opt_out_allowed(data, output_dir)
 
     data["updated_at"] = datetime.now(UTC).isoformat()
 
     save_intake(intake_id, data, sessions_dir)
 
-    return _intake_response(data, Path(settings.OUTPUT_DIR))
+    return _intake_response(data, output_dir)
 
 
 @router.delete("/intake/{intake_id}", response_model=SuccessResponse)
