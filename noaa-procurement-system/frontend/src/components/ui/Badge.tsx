@@ -44,5 +44,5 @@ export function FileTypeBadge({ fileType }: { fileType: string }) {
 /** Shown only for a package priced from the vendor quote; the default basis needs no label. */
 export function PriceBasisBadge({ basis }: { basis: IntakePriceBasis | null | undefined }) {
   if (basis !== 'vendor_quote') return null;
-  return <span className={clsx(BASE, 'bg-amber-100 text-amber-800')}>Priced from vendor quote</span>;
+  return <span className={clsx(BASE, 'whitespace-nowrap bg-amber-100 text-amber-800')}>Priced from vendor quote</span>;
 }
