@@ -6,12 +6,14 @@ import { useHealth } from '@/hooks/useHealth';
 import { useUpdateIntake } from '@/hooks/useIntake';
 import { useQuote } from '@/hooks/useQuotes';
 import { effectivePriceBasis } from '@/lib/priceBasis';
-import type { IntakeData, IntakePriceBasis } from '@/types';
+import type { ExtractedQuoteData, IntakeData, IntakePriceBasis } from '@/types';
 
 interface EstimateSectionProps {
   intakeId: string;
   quoteId: string | null;
   intake: IntakeData;
+  /** A newer copy of the quote than the saved one, for the summary only. */
+  quote?: ExtractedQuoteData;
 }
 
 /**
@@ -19,7 +21,7 @@ interface EstimateSectionProps {
  * manual. An opted-out intake shows what it will be priced from instead.
  * Shared by the wizard's Estimate step and the quick-start review screen.
  */
-export function EstimateSection({ intakeId, quoteId, intake }: EstimateSectionProps) {
+export function EstimateSection({ intakeId, quoteId, intake, quote: quoteOverride }: EstimateSectionProps) {
   const health = useHealth();
   const researchMode = health.data?.research_mode;
   const quoteQuery = useQuote(quoteId ?? undefined);
@@ -62,13 +64,14 @@ export function EstimateSection({ intakeId, quoteId, intake }: EstimateSectionPr
   if (basis === 'vendor_quote') {
     return (
       <VendorQuoteSummary
-        quote={quote}
+        quote={quoteOverride ?? quote}
         busy={updateIntake.isPending}
         onUseEstimate={() => setBasis('independent_estimate')}
       />
     );
   }
 
+  // The opt-out stays on the saved quote: the backend validates that one when it accepts it.
   return (
     <div className="space-y-4">
       <EstimateEditor intakeId={intakeId} quoteId={quoteId} />

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../../mocks/server';
@@ -214,6 +214,52 @@ describe('QuickStartReview', () => {
     await userEvent.setup().click(generateButton());
     await waitFor(() => expect(onGenerate).toHaveBeenCalled());
     expect(onGenerate.mock.calls[0][0].intake).not.toHaveProperty('price_basis');
+  });
+
+  it('shows the saved quote edit in the summary as well as the estimated value', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    const region = await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    const user = userEvent.setup();
+    const total = screen.getByLabelText(/total amount/i);
+    await user.clear(total);
+    await user.type(total, '50000');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$50,000.00'));
+    expect(region).toHaveTextContent('$50,000.00');
+  });
+
+  it('says the quote has no prices when an opted-out quote loses them', async () => {
+    server.use(quoteQ1);
+    renderReview({
+      intake: { ...intakeFull, price_basis: 'vendor_quote' },
+      quote: { ...quoteFull, total_amount: null, line_items: [] },
+    }, unreadyEstimate);
+    await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByText(/the quote has no prices to price from/i)).toBeInTheDocument();
+  });
+
+  it('keeps Generate disabled while a switch back to an independent estimate is in flight', async () => {
+    server.use(
+      quoteQ1,
+      http.put(`${API}/intake/PR-1`, async () => {
+        await delay(300);
+        return HttpResponse.json({
+          id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'Widgets', status: 'draft',
+          data: { ...intakeFull, price_basis: 'independent_estimate' },
+          created_at: '2026-01-01', updated_at: '2026-01-01',
+        });
+      }),
+    );
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /use an independent estimate instead/i }));
+
+    await waitFor(() => expect(generateButton()).toBeDisabled());
+    // The prop is static here, so once the PUT lands the screen is opted out again.
+    await waitFor(() => expect(generateButton()).toBeEnabled());
   });
 
   it('keeps Generate disabled for an unpriced estimate that is not opted out', async () => {

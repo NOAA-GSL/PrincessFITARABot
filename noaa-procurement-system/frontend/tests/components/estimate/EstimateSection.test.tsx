@@ -149,6 +149,21 @@ describe('EstimateSection', () => {
     await waitFor(() => expect(put).toEqual({ price_basis: 'independent_estimate' }));
   });
 
+  it('summarises a supplied quote in place of the fetched one when opted out', async () => {
+    server.use(unpricedEstimate, quoteHandler());
+    const edited = { ...QUOTE.extracted_data, vendor_name: 'Edited Co', total_amount: 50000 };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <EstimateSection intakeId="PR-1" quoteId="q1" intake={{ ...INTAKE, price_basis: 'vendor_quote' }} quote={edited} />
+      </QueryClientProvider>,
+    );
+    const region = await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(region).toHaveTextContent('Edited Co');
+    expect(region).toHaveTextContent('$50,000.00');
+    expect(region).not.toHaveTextContent('Acme');
+  });
+
   it('shows the editor, not the summary, for an opted-out intake in agent mode', async () => {
     server.use(health('agent'), unpricedEstimate, quoteHandler());
     renderSection({ ...INTAKE, price_basis: 'vendor_quote' });

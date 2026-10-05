@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router';
+import { useIsMutating } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -11,6 +12,7 @@ import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
+import { intakeUpdateKey } from '@/hooks/useIntake';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
@@ -62,6 +64,8 @@ export function QuickStartReview({
     : estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
   const estimateReady = estimateTotal !== null;
   const researching = !optedOut && isResearching(estimateQuery.data);
+  // A switch of price basis still in flight is not final.
+  const isChangingBasis = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
   // The total describes the last saved state; wait for edits in flight to land.
   const estimateSaving = useEstimateIsSaving(intakeId);
 
@@ -106,7 +110,7 @@ export function QuickStartReview({
     return !intakeForm.watch(g as keyof IntakeData);
   });
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
-  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired || !estimateReady || estimateSaving;
+  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired || !estimateReady || estimateSaving || isChangingBasis;
 
   function flagged(field: ReviewGap) {
     if (!gaps.includes(field)) return undefined;
@@ -400,7 +404,7 @@ export function QuickStartReview({
       <Card>
         <CardHeader><CardTitle>Independent cost estimate</CardTitle></CardHeader>
         <CardBody>
-          <EstimateSection intakeId={intakeId} quoteId={quoteId} intake={intake} />
+          <EstimateSection intakeId={intakeId} quoteId={quoteId} intake={intake} quote={quoteState} />
         </CardBody>
       </Card>
 
@@ -426,13 +430,7 @@ export function QuickStartReview({
         </Link>
         <div className="flex flex-col items-end gap-1">
           <span className="text-xs text-gray-500">
-            {optedOut
-              ? 'Priced from the vendor quote. If you edited the quote, click "Save" in the quote card first.'
-              : estimateReady
-                ? 'If you edited the quote, click "Save" in the quote card first.'
-                : researching
-                  ? 'Prices are still being researched.'
-                  : 'Finish the cost estimate to enable Generate.'}
+            {generateStatus({ optedOut, estimateReady, researching })}
           </span>
           <Button onClick={submit} disabled={isGenerating || gapsRemaining}>
             {isGenerating ? 'Generating…' : 'Generate package'}
@@ -441,6 +439,19 @@ export function QuickStartReview({
       </div>
     </div>
   );
+}
+
+function generateStatus(
+  { optedOut, estimateReady, researching }: { optedOut: boolean; estimateReady: boolean; researching: boolean },
+): string {
+  const saveReminder = 'If you edited the quote, click "Save" in the quote card first.';
+  if (optedOut) {
+    return estimateReady
+      ? `Priced from the vendor quote. ${saveReminder}`
+      : 'The quote has no prices to price from. Add them, or use an independent estimate.';
+  }
+  if (estimateReady) return saveReminder;
+  return researching ? 'Prices are still being researched.' : 'Finish the cost estimate to enable Generate.';
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
