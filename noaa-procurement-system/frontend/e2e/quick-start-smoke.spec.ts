@@ -45,6 +45,41 @@ const ANALYSIS_RESP = {
   },
 };
 
+// Estimate seeded from the quote: one unpriced line.
+const ESTIMATE_SEEDED = {
+  intake_id: INTAKE_ID,
+  lines: [{
+    id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
+    sources: [], manual_unit_price: null, manual_note: null,
+    suggested_unit_price: null, selected_unit_price: null, price_basis: null,
+    extended_price: null, priced: false,
+  }],
+  seeded_from_quote_id: QUOTE_ID,
+  created_at: '2026-05-03T00:00:00',
+  updated_at: '2026-05-03T00:00:00',
+  revision: 1,
+  base_year_total: 0,
+  ready: false,
+};
+
+// The same estimate after the user adds one independent source.
+const ESTIMATE_PRICED = {
+  ...ESTIMATE_SEEDED,
+  lines: [{
+    ...ESTIMATE_SEEDED.lines[0],
+    sources: [{
+      id: 's1', source_type: 'gsa_advantage', name: 'GSA Advantage',
+      reference: 'https://www.gsaadvantage.gov/item/123', unit_price: 6100,
+      as_of_date: '2026-05-01', note: null, found_by: 'user',
+    }],
+    suggested_unit_price: 6100, selected_unit_price: 6100, price_basis: 'median',
+    extended_price: 12200, priced: true,
+  }],
+  revision: 2,
+  base_year_total: 12200,
+  ready: true,
+};
+
 const PACKAGE_RESP = {
   id: PKG_ID,
   intake_id: INTAKE_ID,
@@ -59,6 +94,20 @@ const PACKAGE_RESP = {
 };
 
 test('quick-start happy path lands on PackageDetails', async ({ page }) => {
+  let estimate: typeof ESTIMATE_SEEDED | null = null;
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    if (estimate) await route.fulfill({ status: 200, json: estimate });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    estimate = ESTIMATE_SEEDED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/lines/l1/sources`, async (route) => {
+    estimate = ESTIMATE_PRICED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') return route.fulfill({ status: 200, json: INTAKE_RESP });
     return route.fulfill({ status: 200, json: { intakes: [], total: 0, page: 1, per_page: 20 } });
@@ -93,6 +142,17 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   // Section 508 is always reported as a gap on the review step (computeGaps
   // seeds it unconditionally), and Generate stays disabled until it's answered.
   await page.locator('#rev-508-yes').check();
+
+  // The estimate seeded from the quote has no prices, so Generate is still
+  // disabled until the line gets an independent source.
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeDisabled();
+  await page.getByRole('button', { name: /show details for rack server/i }).click();
+  await page.getByRole('button', { name: /^add source$/i }).click();
+  await page.getByLabel(/source name/i).fill('GSA Advantage');
+  await page.getByLabel(/link or reference/i).fill('https://www.gsaadvantage.gov/item/123');
+  await page.locator('#new-src-l1-price').fill('6100');
+  await page.getByRole('button', { name: /^add source$/i }).last().click();
+  await expect(page.getByText(/estimate is ready/i)).toBeVisible();
 
   await page.getByRole('button', { name: /generate package/i }).click();
 

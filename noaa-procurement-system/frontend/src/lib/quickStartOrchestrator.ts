@@ -1,5 +1,6 @@
 import { intakeApi } from '@/api/intake';
 import { quotesApi } from '@/api/quotes';
+import { estimatesApi } from '@/api/estimates';
 import type { ExtractedQuoteData, QuoteAnalysisResponse } from '@/types';
 
 export type Severity = 'ok' | 'sparse' | 'failed';
@@ -20,6 +21,17 @@ export interface OrchestratorInput {
   title: string;
   file: File;
   onProgress: (step: ProgressStep) => void;
+}
+
+/** A failure after the intake was created; carries its ID so the UI can recover. */
+export class QuickStartError extends Error {
+  readonly intakeId: string;
+
+  constructor(message: string, intakeId: string) {
+    super(message);
+    this.name = 'QuickStartError';
+    this.intakeId = intakeId;
+  }
 }
 
 export function classifySeverity(quoteAnalysis: QuoteAnalysisResponse): Severity {
@@ -48,11 +60,22 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
 
   onProgress('analyze');
   const analysis = await quotesApi.analyze(upload.id);
+  const severity = classifySeverity(analysis);
+
+  // Seed the estimate with the quote's items. Prices are not copied; the user
+  // prices each line from independent sources on the review screen.
+  if (severity !== 'failed') {
+    try {
+      await estimatesApi.seed(intake.id, { quote_id: upload.id, replace: true });
+    } catch {
+      throw new QuickStartError('Could not prepare the estimate from the quote.', intake.id);
+    }
+  }
 
   return {
     intakeId: intake.id,
     quoteId: upload.id,
     extracted: analysis.extracted_data ?? null,
-    severity: classifySeverity(analysis),
+    severity,
   };
 }

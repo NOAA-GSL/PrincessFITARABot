@@ -37,8 +37,8 @@ class IntakeUpdate(BaseModel):
     office: str | None = None
     field_delegate: str | None = None
 
-    # Wizard progress (1..4)
-    current_step: int | None = Field(default=None, ge=1, le=4)
+    # Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
+    current_step: int | None = Field(default=None, ge=1, le=5)
 
     # Quote reference
     quote_file: str | None = None
@@ -57,7 +57,8 @@ class IntakeUpdate(BaseModel):
     # defaults from the procurement data. A procurement may span several.
     noaalink_categories: list[str] | None = None
 
-    # Cost information
+    # Cost information. When the intake has an estimate, estimated_value is
+    # derived from it on every read and any stored value is ignored.
     estimated_value: str | None = None
     delivery_schedule: str | None = None
 
@@ -119,7 +120,7 @@ class IntakeData(IntakeUpdate):
     procurement_name: str
     contract_type: ContractType = ContractType.FFP
     requirement_type: RequirementType = RequirementType.IT
-    current_step: int = Field(default=1, ge=1, le=4)
+    current_step: int = Field(default=1, ge=1, le=5)
 
 
 class IntakeResponse(BaseModel):

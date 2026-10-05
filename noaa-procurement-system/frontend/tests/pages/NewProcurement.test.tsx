@@ -1,29 +1,53 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Routes, Route } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
-import NewProcurement from '@/pages/NewProcurement';
+import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
+import App from '@/App';
 
 const API = '*/api';
 
-function renderRoute(initialPath: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function intakeResponse(data: Record<string, unknown> = {}) {
+  return {
+    id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'X',
+    status: 'draft', created_at: '2026-01-01', updated_at: '2026-01-01',
+    data: {
+      requisition_number: 'PR-1', procurement_name: 'X',
+      contract_type: 'FFP', requirement_type: 'IT', ...data,
+    },
+  };
+}
+
+const intakeHandler = (data: Record<string, unknown> = {}) =>
+  http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse(data)));
+const noEstimate = http.get(`${API}/estimates/PR-1`, () => new HttpResponse(null, { status: 404 }));
+const estimateHandler = (estimate = makeEstimate()) =>
+  http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(estimate));
+const noQuotes = http.get(`${API}/quotes`, () => HttpResponse.json({ quotes: [], total: 0 }));
+
+// The client of the most recent render, for tests that look at or change the cache.
+let qc: QueryClient;
+
+function renderRoute(
+  initialPath: string,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
+  qc = client;
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
-          <Route path="/new" element={<NewProcurement />} />
-          <Route path="/new/:intakeId" element={<NewProcurement />} />
-          <Route path="/new/:intakeId/compliance" element={<NewProcurement />} />
-          <Route path="/new/:intakeId/quotes" element={<NewProcurement />} />
-          <Route path="/new/:intakeId/generate" element={<NewProcurement />} />
+          <Route path="/*" element={<App />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('NewProcurement routing', () => {
   it('renders the IntakeForm on /new', () => {
@@ -31,15 +55,321 @@ describe('NewProcurement routing', () => {
     expect(screen.getByText(/Procurement basics/i)).toBeInTheDocument();
   });
 
+  it('no longer asks for an estimated value on the Intake step', () => {
+    renderRoute('/new');
+    expect(screen.queryByLabelText(/estimated value/i)).not.toBeInTheDocument();
+  });
+
+  it('renders the Items step on /new/:id/items', async () => {
+    server.use(intakeHandler(), noEstimate, noQuotes);
+    renderRoute('/new/PR-1/items');
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+  });
+
+  it('redirects the old /quotes URL to Items', async () => {
+    server.use(intakeHandler(), noEstimate, noQuotes);
+    renderRoute('/new/PR-1/quotes');
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+  });
+
+  it('renders the Estimate step on /new/:id/estimate', async () => {
+    server.use(intakeHandler(), estimateHandler());
+    renderRoute('/new/PR-1/estimate');
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(screen.getByText('Rack server')).toBeInTheDocument();
+  });
+
   it('renders the ComplianceForm on /new/:id/compliance', async () => {
-    server.use(
-      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({
-        id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'X',
-        status: 'draft', created_at: '2026-01-01', updated_at: '2026-01-01',
-        data: { requisition_number: 'PR-1', procurement_name: 'X', contract_type: 'FFP', requirement_type: 'IT', current_step: 2 },
-      })),
-    );
+    server.use(intakeHandler({ current_step: 4 }), estimateHandler());
     renderRoute('/new/PR-1/compliance');
     await waitFor(() => expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument());
+  });
+
+  it.each(['estimate', 'compliance', 'generate'])(
+    'sends /%s back to Items when the intake has no estimate',
+    async (path) => {
+      server.use(intakeHandler(), noEstimate, noQuotes);
+      renderRoute(`/new/PR-1/${path}`);
+      expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    },
+  );
+});
+
+describe('NewProcurement — estimate that cannot be loaded', () => {
+  it('shows an error with a retry, and does not fall back to Items', async () => {
+    let calls = 0;
+    server.use(
+      intakeHandler(),
+      http.get(`${API}/estimates/PR-1`, () => {
+        calls += 1;
+        return calls === 1
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json(makeEstimate());
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+
+    expect(await screen.findByText(/couldn't load the cost estimate/i)).toBeInTheDocument();
+    // Offering "Use this quote" here could seed over an estimate that exists.
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('applies on the Items step too', async () => {
+    server.use(
+      intakeHandler(), noQuotes,
+      http.get(`${API}/estimates/PR-1`, () => new HttpResponse(null, { status: 500 })),
+    );
+    renderRoute('/new/PR-1/items');
+    expect(await screen.findByText(/couldn't load the cost estimate/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('NewProcurement — intake that cannot be loaded', () => {
+  it('shows an error when the first load fails', async () => {
+    server.use(http.get(`${API}/intake/PR-1`, () => new HttpResponse(null, { status: 500 })), estimateHandler());
+    renderRoute('/new/PR-1/estimate');
+    expect(await screen.findByText(/couldn't load intake/i)).toBeInTheDocument();
+  });
+
+  it('keeps the page when a later refetch fails', async () => {
+    server.use(intakeHandler(), estimateHandler());
+    renderRoute('/new/PR-1/estimate');
+    await screen.findByText('Rack server');
+
+    server.use(http.get(`${API}/intake/PR-1`, () => new HttpResponse(null, { status: 500 })));
+    await act(() => qc.invalidateQueries({ queryKey: ['intake', 'PR-1'] }));
+    await waitFor(() => expect(qc.getQueryState(['intake', 'PR-1'])?.status).toBe('error'));
+
+    expect(screen.getByText('Rack server')).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't load intake/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('NewProcurement — Items step', () => {
+  it('lets a draft saved before estimates existed reuse its chosen quote', async () => {
+    let seeded: unknown = null;
+    server.use(
+      intakeHandler({ quote_id: 'q1', current_step: 4 }), noEstimate,
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1 },
+        }],
+        total: 1,
+      })),
+      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
+        seeded = await request.json();
+        return HttpResponse.json(makeEstimate({ seeded_from_quote_id: 'q1' }));
+      }),
+      http.put(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ quote_id: 'q1', current_step: 3 }))),
+    );
+    // The old step-4 URL was Generate; the draft is sent to Items.
+    renderRoute('/new/PR-1/generate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /use this quote/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(seeded).toEqual({ quote_id: 'q1', replace: true });
+  });
+
+  it('"Enter items by hand" seeds an empty estimate and moves to Estimate', async () => {
+    let seeded: unknown = null;
+    let put: any = null;
+    server.use(
+      intakeHandler(), noEstimate, noQuotes,
+      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
+        seeded = await request.json();
+        return HttpResponse.json(makeEstimate({ lines: [] }));
+      }),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json();
+        return HttpResponse.json(intakeResponse({ current_step: 3 }));
+      }),
+    );
+    renderRoute('/new/PR-1/items');
+
+    await userEvent.click(await screen.findByRole('button', { name: /enter items by hand/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(seeded).toEqual({ replace: false });
+    expect(put).toEqual({ current_step: 3 });
+  });
+
+  it('"Use this quote" seeds the estimate from the quote and moves to Estimate', async () => {
+    let seeded: unknown = null;
+    let put: any = null;
+    server.use(
+      intakeHandler(), noEstimate,
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1 },
+        }],
+        total: 1,
+      })),
+      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
+        seeded = await request.json();
+        return HttpResponse.json(makeEstimate({ seeded_from_quote_id: 'q1' }));
+      }),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json();
+        return HttpResponse.json(intakeResponse({ quote_id: 'q1', current_step: 3 }));
+      }),
+    );
+    renderRoute('/new/PR-1/items');
+
+    await userEvent.click(await screen.findByRole('button', { name: /use this quote/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(seeded).toEqual({ quote_id: 'q1', replace: true });
+    expect(put).toEqual({ quote_id: 'q1', current_step: 3 });
+  });
+
+  it('asks before replacing an estimate that already has lines', async () => {
+    let seeded = false;
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    server.use(
+      intakeHandler(), estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1 },
+        }],
+        total: 1,
+      })),
+      http.post(`${API}/estimates/PR-1/seed`, () => { seeded = true; return HttpResponse.json(makeEstimate()); }),
+    );
+    renderRoute('/new/PR-1/items');
+
+    await userEvent.click(await screen.findByRole('button', { name: /use this quote/i }));
+
+    expect(window.confirm).toHaveBeenCalledOnce();
+    expect(seeded).toBe(false);
+    expect(screen.getByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+  });
+});
+
+describe('NewProcurement — Items step, Next', () => {
+  it('stays on Items, without an unhandled rejection, when saving the step fails', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      let puts = 0;
+      server.use(
+        intakeHandler(), estimateHandler(), noQuotes,
+        http.put(`${API}/intake/PR-1`, () => { puts += 1; return new HttpResponse(null, { status: 500 }); }),
+      );
+      renderRoute('/new/PR-1/items');
+
+      await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+      await waitFor(() => expect(puts).toBe(1));
+      // Next is disabled while the save is pending; enabled again means it settled.
+      await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
+      // A rejection nobody handled is reported after the current tasks finish.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+      expect(screen.queryByText(/independent cost estimate/i)).not.toBeInTheDocument();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+});
+
+describe('NewProcurement — Estimate step', () => {
+  it('blocks Next until the estimate is ready', async () => {
+    server.use(intakeHandler(), estimateHandler(makeEstimate({ lines: [makeLine()] })));
+    renderRoute('/new/PR-1/estimate');
+    await screen.findByText('Rack server');
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  });
+
+  it('moves to Compliance when the estimate is ready', async () => {
+    let put: any = null;
+    server.use(
+      intakeHandler(), estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json();
+        return HttpResponse.json(intakeResponse({ current_step: 4 }));
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    await waitFor(() => expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument());
+    expect(put).toEqual({ current_step: 4 });
+  });
+});
+
+describe('NewProcurement — Estimate step, saves in flight', () => {
+  it('holds Next until an estimate change has been saved', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const ready = makeEstimate({ lines: [makePricedLine()] });
+    server.use(
+      intakeHandler(), estimateHandler(ready),
+      http.patch(`${API}/estimates/PR-1/lines/l1`, async () => {
+        await held;
+        return HttpResponse.json(ready);
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    // The estimate on screen still says ready; only the save in flight holds Next.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled());
+
+    release();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
+  });
+});
+
+describe('NewProcurement — Generate step', () => {
+  it('returns to Estimate with a message when the backend says the estimate is not ready', async () => {
+    server.use(
+      intakeHandler({ current_step: 5 }), estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.post(`${API}/packages/generate`, () =>
+        HttpResponse.json({ detail: 'The cost estimate is not ready.' }, { status: 409 })),
+    );
+    renderRoute('/new/PR-1/generate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^generate$/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+  });
+
+  it('reloads the estimate when the backend says it is not ready', async () => {
+    // The cached estimate says ready; the backend has since seen it change.
+    let changed = false;
+    server.use(
+      intakeHandler({ current_step: 5 }),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate(changed
+        ? { lines: [makeLine()], revision: 2 }
+        : { lines: [makePricedLine()] }))),
+      http.post(`${API}/packages/generate`, () => {
+        changed = true;
+        return HttpResponse.json({ detail: 'The cost estimate is not ready.' }, { status: 409 });
+      }),
+    );
+    // As in the app, a loaded estimate is not refetched on its own for a while,
+    // so showing the Estimate step again does not reload it.
+    renderRoute('/new/PR-1/generate', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+
+    await userEvent.click(await screen.findByRole('button', { name: /^generate$/i }));
+
+    expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
+    expect(await screen.findByText('Not priced')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
   });
 });

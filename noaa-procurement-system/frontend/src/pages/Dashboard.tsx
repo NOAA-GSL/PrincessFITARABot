@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PackageStatusBadge, IntakeStatusBadge } from '@/components/ui/Badge';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatDate, formatEstimatedValue } from '@/lib/format';
 import { currentStepToUrl } from '@/lib/resume';
 import { toast } from '@/lib/toast';
 import type { IntakeResponse, PackageResponse } from '@/types';
@@ -126,7 +126,7 @@ export default function Dashboard() {
                     <td className="px-3 py-2 text-sm font-medium text-noaa-blue">{i.requisition_number}</td>
                     <td className="px-3 py-2 text-sm text-gray-900">{i.procurement_name}</td>
                     <td className="px-3 py-2 text-sm text-gray-600">{i.data.contract_type} / {i.data.requirement_type}</td>
-                    <td className="px-3 py-2 text-sm text-gray-600">{i.data.estimated_value ? `$${i.data.estimated_value}` : '—'}</td>
+                    <td className="px-3 py-2 text-sm text-gray-600">{formatEstimatedValue(i.data.estimated_value)}</td>
                     <td className="px-3 py-2 text-sm"><IntakeStatusBadge status={i.status} /></td>
                     <td className="px-3 py-2 text-sm text-gray-500">{formatDate(i.updated_at)}</td>
                     <td className="px-3 py-2 text-sm">

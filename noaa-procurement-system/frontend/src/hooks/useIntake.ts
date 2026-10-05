@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { intakeApi, CreateIntakeRequest, UpdateIntakeRequest } from '@/api/intake';
+import { estimateKey } from './estimateKey';
 import { intakesKey } from './useIntakes';
 
 export const intakeKey = (id: string) => ['intake', id] as const;
@@ -16,8 +17,11 @@ export function useCreateIntake() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: CreateIntakeRequest) => intakeApi.create(data),
-    onSuccess: () => {
+    onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: intakesKey });
+      // An id can be used again after a delete. The new intake's estimate starts
+      // again at revision 1, which a cached higher revision would shadow.
+      qc.removeQueries({ queryKey: estimateKey(created.id) });
     },
   });
 }
@@ -40,6 +44,8 @@ export function useDeleteIntake() {
     onSuccess: (_, id) => {
       qc.invalidateQueries({ queryKey: intakesKey });
       qc.removeQueries({ queryKey: intakeKey(id) });
+      // The backend deletes the estimate with its intake.
+      qc.removeQueries({ queryKey: estimateKey(id) });
     },
   });
 }

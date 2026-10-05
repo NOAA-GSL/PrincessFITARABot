@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app import defaults
 from app.config import Settings, get_settings
+from app.estimates import store as estimate_store
 from app.models import (
     IntakeCreate,
     IntakeData,
@@ -45,6 +46,27 @@ def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
         json.dump(data, f, indent=2)
 
 
+def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
+    """Build the API response for a stored intake record.
+
+    When the intake has an estimate, ``estimated_value`` is derived from it and
+    the stored value is ignored.
+    """
+    fields = {k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
+    has_estimate, value = estimate_store.derived_estimated_value(output_dir, data["id"])
+    if has_estimate:
+        fields["estimated_value"] = value
+    return IntakeResponse(
+        id=data["id"],
+        requisition_number=data["requisition_number"],
+        procurement_name=data["procurement_name"],
+        status=data.get("status", "draft"),
+        data=IntakeData(**fields),
+        created_at=data["created_at"],
+        updated_at=data["updated_at"],
+    )
+
+
 @router.get("/intake", response_model=IntakeListResponse)
 async def list_intakes(
     page: int = 1,
@@ -60,19 +82,7 @@ async def list_intakes(
         try:
             with intake_file.open("r") as f:
                 data = json.load(f)
-            records.append(
-                IntakeResponse(
-                    id=data["id"],
-                    requisition_number=data["requisition_number"],
-                    procurement_name=data["procurement_name"],
-                    status=data.get("status", "draft"),
-                    data=IntakeData(
-                        **{k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
-                    ),
-                    created_at=data["created_at"],
-                    updated_at=data["updated_at"],
-                )
-            )
+            records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
             continue
@@ -126,6 +136,9 @@ async def create_intake(
     }
 
     save_intake(intake_id, session_data, sessions_dir)
+    # The ID is the requisition number, so this may replace an earlier intake.
+    # A new intake starts with no estimate rather than inheriting the old one.
+    estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return IntakeResponse(
         id=intake_id,
@@ -147,15 +160,7 @@ async def get_intake(
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     data = load_intake(intake_id, sessions_dir)
 
-    return IntakeResponse(
-        id=data["id"],
-        requisition_number=data["requisition_number"],
-        procurement_name=data["procurement_name"],
-        status=data.get("status", "draft"),
-        data=IntakeData(**{k: v for k, v in data.items() if k not in ["id", "status", "created_at", "updated_at"]}),
-        created_at=data["created_at"],
-        updated_at=data["updated_at"],
-    )
+    return _intake_response(data, Path(settings.OUTPUT_DIR))
 
 
 @router.put("/intake/{intake_id}", response_model=IntakeResponse)
@@ -178,15 +183,7 @@ async def update_intake(
 
     save_intake(intake_id, data, sessions_dir)
 
-    return IntakeResponse(
-        id=data["id"],
-        requisition_number=data["requisition_number"],
-        procurement_name=data["procurement_name"],
-        status=data.get("status", "draft"),
-        data=IntakeData(**{k: v for k, v in data.items() if k not in ["id", "status", "created_at", "updated_at"]}),
-        created_at=data["created_at"],
-        updated_at=data["updated_at"],
-    )
+    return _intake_response(data, Path(settings.OUTPUT_DIR))
 
 
 @router.delete("/intake/{intake_id}", response_model=SuccessResponse)
@@ -202,5 +199,6 @@ async def delete_intake(
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
 
     intake_file.unlink()
+    estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return SuccessResponse(message=f"Intake session {intake_id} deleted")
