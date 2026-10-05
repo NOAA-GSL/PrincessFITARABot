@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Routes, Route } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
@@ -311,6 +311,48 @@ describe('NewProcurement — Estimate step', () => {
     renderRoute('/new/PR-1/estimate');
     expect(await screen.findByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
+  });
+
+  it('moves an opted-out intake on to Compliance', async () => {
+    let put: any = null;
+    server.use(
+      intakeHandler({ quote_id: 'q1', price_basis: 'vendor_quote' }),
+      estimateHandler(makeEstimate({ lines: [makeLine()], ready: false })),
+      quoteQ1,
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json();
+        return HttpResponse.json(intakeResponse({ quote_id: 'q1', price_basis: 'vendor_quote', current_step: 4 }));
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+    const next = await screen.findByRole('button', { name: /^next$/i });
+    await waitFor(() => expect(next).toBeEnabled());
+
+    await userEvent.click(next);
+
+    await waitFor(() => expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument());
+    expect(put).toEqual({ current_step: 4 });
+  });
+
+  it('keeps Next disabled while a switch back to an independent estimate is in flight', async () => {
+    server.use(
+      intakeHandler({ quote_id: 'q1', price_basis: 'vendor_quote' }),
+      estimateHandler(makeEstimate({ lines: [makeLine()], ready: false })),
+      quoteQ1,
+      http.put(`${API}/intake/PR-1`, async () => {
+        await delay(300);
+        return HttpResponse.json(intakeResponse({ quote_id: 'q1', price_basis: 'independent_estimate' }));
+      }),
+    );
+    renderRoute('/new/PR-1/estimate');
+    await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
+
+    await userEvent.click(screen.getByRole('button', { name: /use an independent estimate instead/i }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled());
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
   });
 
   it('offers the opt-out on the Estimate step in manual mode', async () => {

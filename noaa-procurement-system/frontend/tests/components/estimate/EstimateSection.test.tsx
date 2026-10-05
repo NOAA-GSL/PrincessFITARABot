@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../../mocks/server';
 import { makeEstimate, makeLine } from '../../mocks/estimate';
@@ -154,6 +154,52 @@ describe('EstimateSection', () => {
     renderSection({ ...INTAKE, price_basis: 'vendor_quote' });
     expect(await screen.findByText('Rack server')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: /priced from the vendor quote/i })).not.toBeInTheDocument();
+  });
+
+  it('waits for the health check before showing the editor', async () => {
+    server.use(
+      http.get(`${API}/health`, async () => {
+        await delay(200);
+        return HttpResponse.json({
+          status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+          llm_provider: 'gemini', research_mode: 'manual',
+        });
+      }),
+      unpricedEstimate, quoteHandler(),
+    );
+    renderSection({ ...INTAKE, price_basis: 'vendor_quote' });
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Loading')).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument();
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
+  });
+
+  it('shows the editor once the health check answers for an intake priced by estimate', async () => {
+    server.use(
+      http.get(`${API}/health`, async () => {
+        await delay(200);
+        return HttpResponse.json({
+          status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+          llm_provider: 'gemini', research_mode: 'manual',
+        });
+      }),
+      unpricedEstimate, quoteHandler(),
+    );
+    renderSection();
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('says so, with a retry, when the health check fails', async () => {
+    server.use(
+      http.get(`${API}/health`, () => HttpResponse.json({ detail: 'down' }, { status: 500 })),
+      unpricedEstimate, quoteHandler(),
+    );
+    renderSection();
+    expect(await screen.findByText(/couldn't check how prices are researched/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.queryByText('Rack server')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /skip the independent estimate/i })).not.toBeInTheDocument();
   });
 
   it('reports a refused opt-out', async () => {

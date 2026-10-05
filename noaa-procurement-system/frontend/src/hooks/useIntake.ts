@@ -26,9 +26,12 @@ export function useCreateIntake() {
   });
 }
 
+export const intakeUpdateKey = (id: string) => ['intake', id, 'update'] as const;
+
 export function useUpdateIntake(id: string) {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: intakeUpdateKey(id),
     mutationFn: (data: UpdateIntakeRequest) => intakeApi.update(id, data),
     onSuccess: (updated) => {
       qc.setQueryData(intakeKey(id), updated);

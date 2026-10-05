@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Button } from '@/components/ui/Button';
 import { formatCurrency } from '@/lib/format';
 import { quoteHasPrices, quoteTotal, vendorQuoteStatement } from '@/lib/priceBasis';
@@ -19,6 +20,7 @@ interface OptOutControlProps {
 
 /** Offers the vendor-quote opt-out. Rendered only where price research is manual. */
 export function OptOutControl({ quote, loading, busy, onSkip }: OptOutControlProps) {
+  const reasonId = useId();
   const reason = loading
     ? 'Loading the quote…'
     : !quote
@@ -41,11 +43,11 @@ export function OptOutControl({ quote, loading, busy, onSkip }: OptOutControlPro
       <div className="flex flex-col items-end gap-1">
         <Button
           type="button" variant="ghost" size="sm" disabled={!!reason || busy} title={reason}
-          aria-describedby={reason ? 'opt-out-reason' : undefined} onClick={handleSkip}
+          aria-describedby={reason ? reasonId : undefined} onClick={handleSkip}
         >
           Skip the independent estimate
         </Button>
-        {reason && <p id="opt-out-reason" className="text-xs text-gray-500">{reason}</p>}
+        {reason && <p id={reasonId} className="text-xs text-gray-500">{reason}</p>}
       </div>
     </div>
   );

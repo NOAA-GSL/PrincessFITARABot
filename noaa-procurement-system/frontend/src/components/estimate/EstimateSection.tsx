@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/Button';
+import { Spinner } from '@/components/ui/Spinner';
 import { EstimateEditor } from './EstimateEditor';
 import { OptOutControl, VendorQuoteSummary } from './VendorQuoteBasis';
 import { useHealth } from '@/hooks/useHealth';
@@ -34,6 +36,27 @@ export function EstimateSection({ intakeId, quoteId, intake }: EstimateSectionPr
     } catch {
       /* toast handled globally, including the 409 detail */
     }
+  }
+
+  // Until /health answers the price basis is unknown; showing the editor now
+  // would flash it for an opted-out intake.
+  if (health.isPending) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-gray-700" role="status">
+        <Spinner className="h-4 w-4" />
+        Checking how prices are researched...
+      </p>
+    );
+  }
+  if (health.isError) {
+    return (
+      <div className="flex items-center gap-3 text-sm text-gray-700">
+        <p>Couldn't check how prices are researched.</p>
+        <Button type="button" variant="ghost" size="sm" onClick={() => health.refetch()}>
+          Retry
+        </Button>
+      </div>
+    );
   }
 
   if (basis === 'vendor_quote') {

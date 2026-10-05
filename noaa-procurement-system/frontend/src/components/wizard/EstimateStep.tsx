@@ -1,6 +1,8 @@
+import { useIsMutating } from '@tanstack/react-query';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { useEstimateIsSaving } from '@/hooks/useEstimate';
+import { intakeUpdateKey } from '@/hooks/useIntake';
 import { WizardNav } from './WizardNav';
 import type { IntakeData } from '@/types';
 
@@ -18,6 +20,8 @@ interface EstimateStepProps {
 export function EstimateStep({ intakeId, quoteId, intake, ready, onNext, onBack, isSubmitting }: EstimateStepProps) {
   // `ready` describes the last saved state; wait for edits in flight to land.
   const isSaving = useEstimateIsSaving(intakeId);
+  // `ready` also follows the price basis, so a switch still in flight is not final.
+  const isChangingBasis = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
   return (
     <div className="space-y-4">
       <Card>
@@ -28,7 +32,7 @@ export function EstimateStep({ intakeId, quoteId, intake, ready, onNext, onBack,
           <EstimateSection intakeId={intakeId} quoteId={quoteId} intake={intake} />
         </CardBody>
       </Card>
-      <WizardNav onBack={onBack} onNext={onNext} nextDisabled={!ready || isSaving} isSubmitting={isSubmitting} />
+      <WizardNav onBack={onBack} onNext={onNext} nextDisabled={!ready || isSaving || isChangingBasis} isSubmitting={isSubmitting} />
     </div>
   );
 }
