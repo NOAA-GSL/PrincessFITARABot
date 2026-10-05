@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../../mocks/server';
 import { makeEstimate, makeLine } from '../../mocks/estimate';
+import { reportMutationError } from '@/lib/queryClient';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
 import type { IntakeData } from '@/types';
 
@@ -31,10 +32,13 @@ const health = (research_mode: 'agent' | 'manual') =>
 
 const unpricedEstimate = http.get(`${API}/estimates/PR-1`, () =>
   HttpResponse.json(makeEstimate({ lines: [makeLine()] })));
-const quoteHandler = (quote = QUOTE) => http.get(`${API}/quotes/q1`, () => HttpResponse.json(quote));
+const quoteHandler = (quote: object = QUOTE) => http.get(`${API}/quotes/q1`, () => HttpResponse.json(quote));
 
 function renderSection(intake: IntakeData = INTAKE) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    mutationCache: new MutationCache({ onError: reportMutationError }),
+  });
   return render(
     <QueryClientProvider client={qc}>
       <EstimateSection intakeId="PR-1" quoteId={intake.quote_id ?? null} intake={intake} />
@@ -68,12 +72,13 @@ describe('EstimateSection', () => {
     expect(await screen.findByText('Rack server')).toBeInTheDocument();
     await waitFor(() => expect(skipButton()).toBeDisabled());
     expect(skipButton()).toHaveAttribute('title', expect.stringMatching(/no analysed quote/i));
+    expect(screen.getByText(/no analysed quote/i)).toBeVisible();
   });
 
   it('disables the opt-out when the quote has no prices', async () => {
     server.use(unpricedEstimate, quoteHandler({
       ...QUOTE, extracted_data: { ...QUOTE.extracted_data, total_amount: null },
-    } as unknown as typeof QUOTE));
+    }));
     renderSection();
     expect(await screen.findByText('Rack server')).toBeInTheDocument();
     await waitFor(() => expect(skipButton()).toBeDisabled());
@@ -166,5 +171,6 @@ describe('EstimateSection', () => {
     await waitFor(() => expect(skipButton()).toBeEnabled());
     await userEvent.setup().click(skipButton());
     await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringMatching(/researched automatically/i)));
+    expect(error).toHaveBeenCalledTimes(1);
   });
 });

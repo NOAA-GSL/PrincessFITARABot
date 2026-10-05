@@ -1,5 +1,3 @@
-import { isAxiosError } from 'axios';
-import toast from 'react-hot-toast';
 import { EstimateEditor } from './EstimateEditor';
 import { OptOutControl, VendorQuoteSummary } from './VendorQuoteBasis';
 import { useHealth } from '@/hooks/useHealth';
@@ -29,17 +27,12 @@ export function EstimateSection({ intakeId, quoteId, intake }: EstimateSectionPr
 
   async function setBasis(next: IntakePriceBasis) {
     try {
-      // Quick-start links the quote to the intake only at generation, and the
-      // backend accepts an opt-out only for an intake with a priced quote, so
-      // the opt-out links it as it goes.
+      // The backend accepts an opt-out only for an intake with a priced quote.
+      // Sending the id lets it validate the quote shown here, as a safeguard.
       const link = next === 'vendor_quote' && quoteId ? { quote_id: quoteId } : {};
       await updateIntake.mutateAsync({ price_basis: next, ...link });
-    } catch (err) {
-      // The backend refuses an opt-out it cannot honour and says why.
-      const detail = isAxiosError(err) && err.response?.status === 409
-        ? (err.response.data as { detail?: string })?.detail
-        : undefined;
-      toast.error(detail ?? "Couldn't change how the package is priced. Please try again.");
+    } catch {
+      /* toast handled globally, including the 409 detail */
     }
   }
 
@@ -57,7 +50,7 @@ export function EstimateSection({ intakeId, quoteId, intake }: EstimateSectionPr
     <div className="space-y-4">
       <EstimateEditor intakeId={intakeId} quoteId={quoteId} />
       {researchMode === 'manual' && (
-        <OptOutControl quote={quote} busy={updateIntake.isPending} onSkip={() => setBasis('vendor_quote')} />
+        <OptOutControl quote={quote} loading={quoteQuery.isLoading} busy={updateIntake.isPending} onSkip={() => setBasis('vendor_quote')} />
       )}
     </div>
   );

@@ -1,6 +1,6 @@
-import type { ExtractedQuoteData, IntakeData, IntakePriceBasis } from '@/types';
+import type { ExtractedQuoteData, HealthResponse, IntakeData, IntakePriceBasis } from '@/types';
 
-type ResearchMode = 'agent' | 'manual';
+type ResearchMode = HealthResponse['research_mode'];
 
 /**
  * The quote's total as stated, or the sum of its line items; null unless that
@@ -8,7 +8,7 @@ type ResearchMode = 'agent' | 'manual';
  */
 export function quoteTotal(quote: ExtractedQuoteData | null | undefined): number | null {
   if (!quote) return null;
-  const raw = quote.total_amount || quote.line_items.reduce((sum, item) => sum + (item.total || 0), 0);
+  const raw = quote.total_amount || (quote.line_items ?? []).reduce((sum, item) => sum + (item.total || 0), 0);
   const total = Math.round(raw * 100) / 100;
   return total > 0 ? total : null;
 }

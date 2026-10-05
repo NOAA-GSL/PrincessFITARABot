@@ -11,13 +11,17 @@ const CONFIRM_OPT_OUT =
 interface OptOutControlProps {
   /** The linked quote's extracted data; null when there is none or it could not be loaded. */
   quote: ExtractedQuoteData | null;
+  /** True while the quote is still being fetched. */
+  loading: boolean;
   busy: boolean;
   onSkip: () => void;
 }
 
 /** Offers the vendor-quote opt-out. Rendered only where price research is manual. */
-export function OptOutControl({ quote, busy, onSkip }: OptOutControlProps) {
-  const reason = !quote
+export function OptOutControl({ quote, loading, busy, onSkip }: OptOutControlProps) {
+  const reason = loading
+    ? 'Loading the quote…'
+    : !quote
     ? 'No analysed quote is linked to this procurement'
     : !quoteHasPrices(quote)
       ? 'The linked quote has no prices'
@@ -34,9 +38,15 @@ export function OptOutControl({ quote, busy, onSkip }: OptOutControlProps) {
         Can't price this from independent sources? The package can be priced from the vendor quote
         instead, and the IGCE will say so.
       </p>
-      <Button type="button" variant="ghost" size="sm" disabled={!!reason || busy} title={reason} onClick={handleSkip}>
-        Skip the independent estimate
-      </Button>
+      <div className="flex flex-col items-end gap-1">
+        <Button
+          type="button" variant="ghost" size="sm" disabled={!!reason || busy} title={reason}
+          aria-describedby={reason ? 'opt-out-reason' : undefined} onClick={handleSkip}
+        >
+          Skip the independent estimate
+        </Button>
+        {reason && <p id="opt-out-reason" className="text-xs text-gray-500">{reason}</p>}
+      </div>
     </div>
   );
 }
