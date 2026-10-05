@@ -271,4 +271,40 @@ describe('QuickStartReview — ITIA auto-fill', () => {
     await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200,000.00'));
     expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
   });
+
+  const QUOTE_RESP = { quote_id: 'q1', status: 'completed', extracted_data: quoteFull };
+  const quoteQ1 = http.get(`${API}/quotes/q1`, () => HttpResponse.json(QUOTE_RESP));
+
+  it('enables Generate for an opted-out intake without a priced estimate', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    expect(await screen.findByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByText(/priced from the vendor quote/i, { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('shows the quote total as the estimated value when opted out', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$45,000.00');
+  });
+
+  it('does not send the price basis with the review form', async () => {
+    const onGenerate = vi.fn();
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' }, onGenerate }, unreadyEstimate);
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.setup().click(generateButton());
+    await waitFor(() => expect(onGenerate).toHaveBeenCalled());
+    expect(onGenerate.mock.calls[0][0].intake).not.toHaveProperty('price_basis');
+  });
+
+  it('keeps Generate disabled for an unpriced estimate that is not opted out', async () => {
+    server.use(quoteQ1);
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: /skip the independent estimate/i })).toBeInTheDocument();
+  });
 });

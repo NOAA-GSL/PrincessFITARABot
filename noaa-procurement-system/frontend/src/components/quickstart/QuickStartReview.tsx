@@ -8,12 +8,14 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
-import { EstimateEditor } from '@/components/estimate/EstimateEditor';
+import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
+import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
+import { quoteTotal } from '@/lib/priceBasis';
 import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
@@ -49,11 +51,17 @@ export function QuickStartReview({
   const intakeForm = useForm<IntakeData>({ defaultValues: intake });
   const { setValue } = intakeForm;
 
-  // The estimated value is the estimate's total; Generate waits for it.
+  const [quoteState, setQuoteState] = useState<ExtractedQuoteData>(quote);
+
+  // The estimated value is the estimate's total, or the quote's while the
+  // intake is opted out of the independent estimate; Generate waits for one.
   const estimateQuery = useEstimate(intakeId);
-  const estimateTotal = estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
+  const optedOut = useEffectivePriceBasis(intake) === 'vendor_quote';
+  const estimateTotal = optedOut
+    ? quoteTotal(quoteState)
+    : estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
   const estimateReady = estimateTotal !== null;
-  const researching = isResearching(estimateQuery.data);
+  const researching = !optedOut && isResearching(estimateQuery.data);
   // The total describes the last saved state; wait for edits in flight to land.
   const estimateSaving = useEstimateIsSaving(intakeId);
 
@@ -66,7 +74,6 @@ export function QuickStartReview({
     if (itiaTouched) return;
     setValue('itia_number', deriveItiaNumber(estimateTotal, defaultItiaNumber, itiaThresholdUsd));
   }, [itiaTouched, estimateTotal, defaultItiaNumber, itiaThresholdUsd, setValue]);
-  const [quoteState, setQuoteState] = useState<ExtractedQuoteData>(quote);
   const [quoteDirty, setQuoteDirty] = useState(false);
   const [intakeDirtyFlag, setIntakeDirtyFlag] = useState(false);
 
@@ -109,8 +116,9 @@ export function QuickStartReview({
 
   function submit() {
     intakeForm.handleSubmit((values) => {
-      // estimated_value is derived from the estimate by the backend; never send it.
-      const { estimated_value: _derived, ...rest } = values;
+      // estimated_value is derived by the backend and price_basis has its own
+      // control; never send either from this form.
+      const { estimated_value: _derived, price_basis: _basis, ...rest } = values;
       onGenerate({
         intake: rest,
         intakeDirty: intakeDirtyFlag,
@@ -392,7 +400,7 @@ export function QuickStartReview({
       <Card>
         <CardHeader><CardTitle>Independent cost estimate</CardTitle></CardHeader>
         <CardBody>
-          <EstimateEditor intakeId={intakeId} quoteId={quoteId} />
+          <EstimateSection intakeId={intakeId} quoteId={quoteId} intake={intake} />
         </CardBody>
       </Card>
 
@@ -418,11 +426,13 @@ export function QuickStartReview({
         </Link>
         <div className="flex flex-col items-end gap-1">
           <span className="text-xs text-gray-500">
-            {estimateReady
-              ? 'If you edited the quote, click "Save" in the quote card first.'
-              : researching
-                ? 'Prices are still being researched.'
-                : 'Finish the cost estimate to enable Generate.'}
+            {optedOut
+              ? 'Priced from the vendor quote. If you edited the quote, click "Save" in the quote card first.'
+              : estimateReady
+                ? 'If you edited the quote, click "Save" in the quote card first.'
+                : researching
+                  ? 'Prices are still being researched.'
+                  : 'Finish the cost estimate to enable Generate.'}
           </span>
           <Button onClick={submit} disabled={isGenerating || gapsRemaining}>
             {isGenerating ? 'Generating…' : 'Generate package'}
