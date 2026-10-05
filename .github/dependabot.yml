@@ -47,6 +47,9 @@ updates:
       # vitest 4 cannot read jsdom 30.1 Blobs (fixed in vitest 5); see https://github.com/NOAA-GSL/PrincessFITARABot/issues/99
       - dependency-name: "jsdom"
         versions: [">=30.1.0"]
+      # @types/node tracks the Node 22 runtime; the Node 24 move is coordinated in #98
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   # ---- Backend: FastAPI service (pip / PEP 621 pyproject.toml) ----
   - package-ecosystem: "pip"
@@ -89,3 +92,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Node image majors are taken as a coordinated LTS move (see #98), not on schedule
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
