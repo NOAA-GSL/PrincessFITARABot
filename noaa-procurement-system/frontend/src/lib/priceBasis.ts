@@ -8,7 +8,8 @@ type ResearchMode = 'agent' | 'manual';
  */
 export function quoteTotal(quote: ExtractedQuoteData | null | undefined): number | null {
   if (!quote) return null;
-  const total = quote.total_amount || quote.line_items.reduce((sum, item) => sum + (item.total || 0), 0);
+  const raw = quote.total_amount || quote.line_items.reduce((sum, item) => sum + (item.total || 0), 0);
+  const total = Math.round(raw * 100) / 100;
   return total > 0 ? total : null;
 }
 

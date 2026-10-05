@@ -31,6 +31,10 @@ describe('quoteTotal', () => {
     ] }))).toBe(3.5);
     expect(quoteTotal(quote({ total_amount: 0, line_items: [{ description: 'A', quantity: 1, unit_price: 2, total: 2 }] }))).toBe(2);
     expect(quoteTotal(quote({ line_items: [{ description: 'A', quantity: 1, unit_price: 0, total: 0 }] }))).toBeNull();
+    expect(quoteTotal(quote({ line_items: [
+      { description: 'A', quantity: 1, unit_price: 0.1, total: 0.1 },
+      { description: 'B', quantity: 1, unit_price: 0.2, total: 0.2 },
+    ] }))).toBe(0.3);
     expect(quoteTotal(quote())).toBeNull();
     expect(quoteTotal(null)).toBeNull();
   });
