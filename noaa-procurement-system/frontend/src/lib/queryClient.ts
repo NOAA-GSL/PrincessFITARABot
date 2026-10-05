@@ -15,6 +15,12 @@ function describe(error: unknown): string {
   return (error as Error)?.message ?? 'Unknown error';
 }
 
+/** The app's report of a failed mutation. Exported so tests can build a client that behaves alike. */
+export function reportMutationError(error: unknown) {
+  console.error('Mutation error:', error);
+  toast.error(describe(error));
+}
+
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -29,10 +35,5 @@ export const queryClient = new QueryClient({
       // Queries render their own inline error UI; no toast (avoids loops).
     },
   }),
-  mutationCache: new MutationCache({
-    onError: (error) => {
-      console.error('Mutation error:', error);
-      toast.error(describe(error));
-    },
-  }),
+  mutationCache: new MutationCache({ onError: reportMutationError }),
 });

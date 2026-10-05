@@ -73,6 +73,7 @@ def generate_package(
         # Snapshot of the estimate total these documents are generated from.
         # Later edits to the estimate must not relabel an existing package.
         "total_amount": intake_data["total_amount"],
+        "price_basis": intake_data["price_basis"],
     }
 
     # Save package metadata

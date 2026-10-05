@@ -1,19 +1,23 @@
 """Build the data the form filler consumes at generation time.
 
-The estimate supplies every price. The linked quote contributes descriptive
-fields only; its line items and total never reach the form filler, and money
-amounts are removed from its free text.
+By default the estimate supplies every price. The linked quote contributes
+descriptive fields only; its line items and total never reach the form
+filler, and money amounts are removed from its free text.
+
+A procurement opted out of the independent estimate (see app.estimates.basis)
+is priced from the quote instead: its line items and total are used as they
+are, its free text is left alone, and the IGCE says so.
 """
 import re
 from pathlib import Path
 from typing import Any
 
-from app.estimates import store
+from app.estimates import basis, store
 from app.estimates.quote_data import load_quote_extracted
 from app.models.estimate import EstimateResponse
 
 # Quote fields that may be merged into generation data. Deliberately excludes
-# ``line_items`` and ``total_amount``. ``raw_text`` is kept because the
+# ``line_items`` and ``total_amount``; the opted-out path sets those itself. ``raw_text`` is kept because the
 # narrative prompts use it for product context.
 QUOTE_MERGE_FIELDS = (
     "vendor_name",
@@ -62,7 +66,14 @@ class EstimateNotReadyError(Exception):
 def build_generation_data(
     intake_id: str, intake_data: dict[str, Any], output_dir: Path
 ) -> dict[str, Any]:
-    """Return intake data merged with estimate pricing and quote descriptions."""
+    """Return intake data merged with pricing and quote descriptions.
+
+    ``price_basis`` in the result says where the prices came from.
+    """
+    data = dict(intake_data)
+    if basis.effective_price_basis(data) == basis.VENDOR_QUOTE:
+        return _from_quote(data, output_dir)
+
     estimate = store.load(output_dir, intake_id)
     if estimate is None:
         raise EstimateNotReadyError(
@@ -74,8 +85,6 @@ def build_generation_data(
             "The cost estimate is not ready: every line needs a cited source, "
             "or a price with a reason. Complete the Estimate step first."
         )
-
-    data = dict(intake_data)
 
     extracted = load_quote_extracted(output_dir, data.get("quote_id")) or {}
     for key in QUOTE_MERGE_FIELDS:
@@ -98,4 +107,37 @@ def build_generation_data(
     ]
     data["total_amount"] = response.base_year_total
     data["estimated_value"] = f"{response.base_year_total:.2f}"
+    data["price_basis"] = basis.INDEPENDENT_ESTIMATE
+    return data
+
+
+def _from_quote(data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    """Generation data for a procurement priced from its vendor quote."""
+    extracted = load_quote_extracted(output_dir, data.get("quote_id"))
+    if extracted is None or not basis.quote_has_prices(extracted):
+        raise EstimateNotReadyError(
+            "This procurement is priced from its vendor quote, but the quote has no "
+            "prices. Fix the quote's prices, or switch back to the independent "
+            "estimate on the Estimate step."
+        )
+    # The quote is the basis now, so its prices stay in the free text.
+    for key in QUOTE_MERGE_FIELDS:
+        value = extracted.get(key)
+        if value is not None and data.get(key) is None:
+            data[key] = value
+    data["line_items"] = [
+        {
+            "description": item.get("description"),
+            "part_number": item.get("part_number"),
+            "quantity": item.get("quantity", 1),
+            "unit_price": item.get("unit_price"),
+            "total": item.get("total"),
+            "extended_price": item.get("total"),
+        }
+        for item in extracted.get("line_items") or []
+    ]
+    total = basis.quote_total(extracted)
+    data["total_amount"] = total
+    data["estimated_value"] = f"{total:.2f}"
+    data["price_basis"] = basis.VENDOR_QUOTE
     return data

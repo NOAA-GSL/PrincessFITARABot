@@ -226,3 +226,51 @@ test('quick-start with agent research needs no hand-entered prices', async ({ pa
 
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
 });
+
+// The intake once the user has opted out of the independent estimate.
+const INTAKE_OPTED_OUT = {
+  ...INTAKE_RESP,
+  data: { ...INTAKE_RESP.data, quote_id: QUOTE_ID, price_basis: 'vendor_quote' },
+};
+
+test('quick-start can be priced from the vendor quote where research is manual', async ({ page }) => {
+  let intake: typeof INTAKE_RESP = INTAKE_RESP;
+  let estimate: typeof ESTIMATE_SEEDED | null = null;
+  await page.route('**/api/health', (route) => route.fulfill({ status: 200, json: HEALTH_MANUAL }));
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    if (estimate) await route.fulfill({ status: 200, json: estimate });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    estimate = ESTIMATE_SEEDED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+
+  await stubIntakeQuoteAndPackage(page);
+  // Registered after the shared stub so it takes precedence: the update
+  // records the opt-out and later reads return it.
+  await page.route(`**/api/intake/${INTAKE_ID}`, async (route, req) => {
+    if (req.method() === 'PUT') {
+      const body = req.postDataJSON() as { price_basis?: string };
+      if (body.price_basis === 'vendor_quote') intake = INTAKE_OPTED_OUT;
+      return route.fulfill({ status: 200, json: intake });
+    }
+    return route.fulfill({ status: 200, json: intake });
+  });
+
+  page.on('dialog', (dialog) => dialog.accept());
+  await startQuickStart(page);
+
+  await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible();
+  await page.locator('#rev-508-yes').check();
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeDisabled();
+
+  await page.getByRole('button', { name: /skip the independent estimate/i }).click();
+
+  await expect(page.getByRole('region', { name: /priced from the vendor quote/i })).toBeVisible();
+  await expect(page.getByText(/based on vendor quote from Acme/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeEnabled();
+
+  await page.getByRole('button', { name: /generate package/i }).click();
+  await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
+});

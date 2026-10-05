@@ -9,7 +9,9 @@ from pydantic import ValidationError
 
 from app import defaults
 from app.config import Settings, get_settings
+from app.estimates import basis
 from app.estimates import store as estimate_store
+from app.estimates.quote_data import load_quote_extracted
 from app.models import (
     IntakeCreate,
     IntakeData,
@@ -18,6 +20,7 @@ from app.models import (
     IntakeUpdate,
     SuccessResponse,
 )
+from app.research import mode
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -49,13 +52,18 @@ def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
 def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
     """Build the API response for a stored intake record.
 
-    When the intake has an estimate, ``estimated_value`` is derived from it and
-    the stored value is ignored.
+    ``estimated_value`` follows what the package is priced from: the quote
+    total while the intake is opted out of the independent estimate, otherwise
+    the estimate when there is one. The stored value is then ignored.
     """
     fields = {k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
-    has_estimate, value = estimate_store.derived_estimated_value(output_dir, data["id"])
-    if has_estimate:
-        fields["estimated_value"] = value
+    if basis.effective_price_basis(data) == basis.VENDOR_QUOTE:
+        total = basis.quote_total(load_quote_extracted(output_dir, data.get("quote_id")))
+        fields["estimated_value"] = f"{total:.2f}" if total is not None else None
+    else:
+        has_estimate, value = estimate_store.derived_estimated_value(output_dir, data["id"])
+        if has_estimate:
+            fields["estimated_value"] = value
     return IntakeResponse(
         id=data["id"],
         requisition_number=data["requisition_number"],
@@ -65,6 +73,26 @@ def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
         created_at=data["created_at"],
         updated_at=data["updated_at"],
     )
+
+
+def _require_opt_out_allowed(data: dict, output_dir: Path) -> None:
+    """Opting out of the independent estimate is a 409 unless it can be honoured.
+
+    ``data`` is the intake as it will be saved, so a quote linked in the same
+    update counts.
+    """
+    if mode.effective_research_mode() != "manual":
+        raise HTTPException(
+            status_code=409,
+            detail="Prices are researched automatically here, so the independent "
+                   "estimate cannot be skipped.",
+        )
+    if not basis.quote_has_prices(load_quote_extracted(output_dir, data.get("quote_id"))):
+        raise HTTPException(
+            status_code=409,
+            detail="The independent estimate can only be skipped when the procurement "
+                   "has an analysed vendor quote with prices.",
+        )
 
 
 @router.get("/intake", response_model=IntakeListResponse)
@@ -170,8 +198,10 @@ async def update_intake(
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Update intake session data."""
-    sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
+    previous_quote_id = data.get("quote_id")
 
     # Update with provided fields
     update_data = request.model_dump(exclude_unset=True)
@@ -179,11 +209,20 @@ async def update_intake(
         if value is not None:
             data[key] = value
 
+    # The opt-out is a decision about one quote. Choosing another one ends it
+    # unless the same update opts out again.
+    quote_changed = data.get("quote_id") != previous_quote_id
+    if quote_changed and request.price_basis is None:
+        data["price_basis"] = basis.INDEPENDENT_ESTIMATE
+
+    if request.price_basis == basis.VENDOR_QUOTE:
+        _require_opt_out_allowed(data, output_dir)
+
     data["updated_at"] = datetime.now(UTC).isoformat()
 
     save_intake(intake_id, data, sessions_dir)
 
-    return _intake_response(data, Path(settings.OUTPUT_DIR))
+    return _intake_response(data, output_dir)
 
 
 @router.delete("/intake/{intake_id}", response_model=SuccessResponse)

@@ -1,5 +1,6 @@
 """Intake data models."""
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -14,6 +15,12 @@ class RequirementType(str, Enum):
     IT = "IT"
     SERVICES = "Services"
     SUPPLIES = "Supplies"
+
+
+# What the package is priced from. "vendor_quote" is a deliberate, labelled
+# opt-out of the independent estimate, honoured only where price research is
+# manual (see app.estimates.basis).
+IntakePriceBasis = Literal["independent_estimate", "vendor_quote"]
 
 
 class IntakeCreate(BaseModel):
@@ -58,8 +65,10 @@ class IntakeUpdate(BaseModel):
     noaalink_categories: list[str] | None = None
 
     # Cost information. When the intake has an estimate, estimated_value is
-    # derived from it on every read and any stored value is ignored.
+    # derived from it on every read (or from the quote total while opted out) and
+    # any stored value is ignored.
     estimated_value: str | None = None
+    price_basis: IntakePriceBasis | None = None
     delivery_schedule: str | None = None
 
     # IT classification (drives Section 508 + FITARA routing)
@@ -121,6 +130,7 @@ class IntakeData(IntakeUpdate):
     contract_type: ContractType = ContractType.FFP
     requirement_type: RequirementType = RequirementType.IT
     current_step: int = Field(default=1, ge=1, le=5)
+    price_basis: IntakePriceBasis = "independent_estimate"
 
 
 class IntakeResponse(BaseModel):

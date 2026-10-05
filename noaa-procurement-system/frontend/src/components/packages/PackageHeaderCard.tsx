@@ -1,7 +1,7 @@
 // src/components/packages/PackageHeaderCard.tsx
 import { Download } from 'lucide-react';
 import { Card, CardBody } from '@/components/ui/Card';
-import { PackageStatusBadge } from '@/components/ui/Badge';
+import { PackageStatusBadge, PriceBasisBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import type { PackageResponse } from '@/types';
 
@@ -16,9 +16,10 @@ export function PackageHeaderCard({ pkg, onDownloadAll }: Props) {
     <Card>
       <CardBody className="flex items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold text-gray-900">{pkg.procurement_name}</h1>
             <PackageStatusBadge status={pkg.status} />
+            <PriceBasisBadge basis={pkg.price_basis} />
           </div>
           <p className="mt-1 text-sm text-gray-500">Requisition #{pkg.requisition_number}</p>
         </div>

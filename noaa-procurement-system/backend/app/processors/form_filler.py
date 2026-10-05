@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from app import defaults
+from app.estimates.basis import VENDOR_QUOTE, vendor_quote_statement
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,21 @@ logger = logging.getLogger(__name__)
 # the IGCE template formula together.
 IT_COMPLIANCE_ITSO_THRESHOLD_USD = 250_000
 NOAALINK_FEE_MULTIPLIER = 1.03
+
+
+_LINE_HEIGHT_POINTS = 15.0
+
+
+def _lines_height(text: str, *, width_chars: int) -> float:
+    """Row height, in points, for text that wraps at about ``width_chars``.
+
+    One line for the heading, plus each paragraph of ``text`` broken at the
+    given width.
+    """
+    lines = 1
+    for paragraph in text.split("\n") if text else []:
+        lines += max(1, -(-len(paragraph) // width_chars))
+    return _LINE_HEIGHT_POINTS * lines
 
 
 class NOAAFormFiller:
@@ -73,6 +89,7 @@ class NOAAFormFiller:
 
         try:
             import openpyxl
+            from openpyxl.styles import Alignment
             wb = openpyxl.load_workbook(output)
             summary = wb["Summary"]
 
@@ -93,8 +110,16 @@ class NOAAFormFiller:
                 pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
             self._set_cell(summary, "C12", pop)
 
-            # Basis for estimate
-            self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{self.data.get('basis_of_estimate', '')}")
+            # Basis for estimate. A package priced from the vendor quote says
+            # so first, ahead of anything the person wrote.
+            basis_text = self.data.get("basis_of_estimate") or ""
+            if self.data.get("price_basis") == VENDOR_QUOTE:
+                basis_text = f"{vendor_quote_statement(self.data)}\n{basis_text}".rstrip()
+            self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{basis_text}")
+            # The cell holds several lines; without wrapping, the sheet shows
+            # only the first one.
+            summary["A29"].alignment = Alignment(wrap_text=True, vertical="top")
+            summary.row_dimensions[29].height = _lines_height(basis_text, width_chars=95)
 
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
