@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
@@ -8,11 +8,12 @@ import type { QuickStartFormValues } from '@/components/quickstart/QuickStartFor
 import { QuickStartProgress } from '@/components/quickstart/QuickStartProgress';
 import { QuickStartReview } from '@/components/quickstart/QuickStartReview';
 import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/QuickStartReview';
-import { quickStartOrchestrator, QuickStartError } from '@/lib/quickStartOrchestrator';
-import type { ProgressStep, OrchestratorResult } from '@/lib/quickStartOrchestrator';
+import { quickStartOrchestrator, QuickStartError, waitForResearch } from '@/lib/quickStartOrchestrator';
+import type { ProgressStep, OrchestratorResult, ResearchWaitOptions } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
 import { useIntake } from '@/hooks/useIntake';
 import { estimateKey } from '@/hooks/useEstimate';
+import { useHealth } from '@/hooks/useHealth';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
 import { intakeApi } from '@/api/intake';
 import { packagesApi } from '@/api/packages';
@@ -22,7 +23,12 @@ import type { ExtractedQuoteData } from '@/types';
 
 type View = 'form' | 'progress' | 'review';
 
-export default function QuickStart() {
+interface QuickStartProps {
+  /** How often to check on price research and how long to wait for it. For tests. */
+  researchWait?: Pick<ResearchWaitOptions, 'pollMs' | 'waitMs'>;
+}
+
+export default function QuickStart({ researchWait }: QuickStartProps = {}) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [view, setView] = useState<View>('form');
@@ -34,6 +40,11 @@ export default function QuickStart() {
   const intakeQuery = useIntake(result?.intakeId);
   const quoteQuery = useQuote(result?.quoteId);
   const updateQuote = useUpdateQuote(result?.intakeId ?? '');
+  const researchAvailable = useHealth().data?.research_mode === 'agent';
+
+  // Ends the wait for price research when the user leaves the page.
+  const leftPage = useRef<AbortController | null>(null);
+  useEffect(() => () => leftPage.current?.abort(), []);
 
   async function handleStart(values: QuickStartFormValues) {
     setIsStarting(true);
@@ -63,6 +74,16 @@ export default function QuickStart() {
       // Link the quote now, not only at Generate, so the wizard and "Reset from
       // quote" know about it if the user leaves the review screen.
       await intakeApi.update(r.intakeId, { ...derived, quote_id: r.quoteId });
+
+      // The draft is complete and saved, so a reload or a change of page during
+      // this wait loses nothing: research carries on in the backend.
+      if (r.researching) {
+        const left = new AbortController();
+        leftPage.current = left;
+        setProgress('research');
+        await waitForResearch(r.intakeId, { ...researchWait, signal: left.signal });
+        if (left.signal.aborted) return;
+      }
 
       setResult(r);
       setView('review');
@@ -135,7 +156,7 @@ export default function QuickStart() {
   }
 
   if (view === 'progress') {
-    return <QuickStartProgress current={progress} />;
+    return <QuickStartProgress current={progress} showResearch={researchAvailable || progress === 'research'} />;
   }
 
   // view === 'review'

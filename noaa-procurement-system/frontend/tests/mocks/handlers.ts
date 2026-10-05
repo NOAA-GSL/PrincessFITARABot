@@ -42,6 +42,7 @@ const settingsHandlers = [
       environment: 'test',
       checks: { api: true },
       llm_provider: 'gemini',
+      research_mode: 'manual',
     })
   ),
 ];

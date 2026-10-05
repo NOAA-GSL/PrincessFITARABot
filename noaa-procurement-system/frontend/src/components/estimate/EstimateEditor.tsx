@@ -1,12 +1,14 @@
 import { useForm } from 'react-hook-form';
-import { CheckCircle2, AlertTriangle, Plus } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { Spinner } from '@/components/ui/Spinner';
 import { EstimateLineRow } from './EstimateLineRow';
 import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
-import { validateQuantity } from '@/lib/estimate';
+import { useHealth } from '@/hooks/useHealth';
+import { isResearching, validateQuantity } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import type { EstimateLineInput } from '@/types';
 
@@ -24,6 +26,8 @@ interface EstimateEditorProps {
 export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const estimateQuery = useEstimate(intakeId);
   const mutations = useEstimateMutations(intakeId);
+  const health = useHealth();
+  const researchAvailable = health.data?.research_mode === 'agent';
   const newLine = useForm<EstimateLineInput>({
     defaultValues: { description: '', part_number: '', quantity: 1 },
   });
@@ -50,6 +54,12 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   }
 
   const sourcedCount = estimate.lines.filter((l) => l.sources.length > 0).length;
+  const researchingCount = estimate.lines.filter((l) => l.research_status === 'running').length;
+  const disagreeingCount = estimate.lines.filter((l) => l.sources_disagree).length;
+  // The lines "Research prices" would act on: nothing priced or found yet.
+  const researchableCount = estimate.lines.filter(
+    (l) => l.sources.length === 0 && l.manual_unit_price == null && l.research_status !== 'running',
+  ).length;
 
   async function handleAddLine(values: EstimateLineInput) {
     try {
@@ -65,17 +75,23 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   function handleReset() {
     if (!quoteId) return;
     if (!window.confirm(
-      'Reset the estimate from the quote? All lines are replaced with the quote items and every source you entered is discarded.',
+      researchAvailable
+        ? 'Reset the estimate from the quote? All lines are replaced with the quote items, every source is discarded, and prices are researched again.'
+        : 'Reset the estimate from the quote? All lines are replaced with the quote items and every source you entered is discarded.',
     )) return;
     mutations.seed.mutate({ quote_id: quoteId, replace: true });
   }
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-gray-600">
-        Price each line from independent market research, such as GSA Advantage, manufacturer list
-        prices, or prior purchases. A vendor quote cannot be the basis for the estimate.
-      </p>
+      {/* Which wording applies is not known until the health check answers. */}
+      {!health.isPending && (
+        <p className="text-sm text-gray-600">
+          {researchAvailable
+            ? 'Prices are researched automatically from independent sources such as GSA Advantage, manufacturer list prices and commercial catalogs. Check each source before you generate; the agent reads prices from search results and can get one wrong. A vendor quote cannot be the basis for the estimate.'
+            : 'Price each line from independent market research, such as GSA Advantage, manufacturer list prices, or prior purchases. A vendor quote cannot be the basis for the estimate.'}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-gray-50 px-4 py-3">
         <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
           <div>
@@ -89,18 +105,46 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
             <dd className="text-lg font-semibold text-gray-900">{sourcedCount} of {estimate.lines.length}</dd>
           </div>
         </dl>
-        {estimate.ready ? (
-          <p className="flex items-center gap-2 text-sm text-green-700" role="status">
-            <CheckCircle2 className="h-4 w-4" aria-hidden /> Estimate is ready.
-          </p>
-        ) : (
-          <p className="flex items-center gap-2 text-sm text-amber-700" role="status">
-            <AlertTriangle className="h-4 w-4" aria-hidden />
-            {estimate.lines.length === 0
-              ? 'Add at least one line.'
-              : 'Every line needs a cited source, or a price with a reason.'}
-          </p>
-        )}
+        <div className="flex flex-col items-end gap-2">
+          {isResearching(estimate) ? (
+            <p className="flex items-center gap-2 text-sm text-gray-700" role="status">
+              <Spinner className="h-4 w-4" />
+              Researching prices for {researchingCount === 1 ? '1 line' : `${researchingCount} lines`}...
+              {estimateQuery.isError && (
+                <span className="text-amber-700">Can't reach the server. Retrying.</span>
+              )}
+            </p>
+          ) : estimate.ready ? (
+            <p className="flex items-center gap-2 text-sm text-green-700" role="status">
+              <CheckCircle2 className="h-4 w-4" aria-hidden /> Estimate is ready.
+            </p>
+          ) : (
+            <p className="flex items-center gap-2 text-sm text-amber-700" role="status">
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {estimate.lines.length === 0
+                ? 'Add at least one line.'
+                : 'Every line needs a cited source, or a price with a reason.'}
+            </p>
+          )}
+          {/* A warning only: whether the estimate is ready is still the backend's call. */}
+          {disagreeingCount > 0 && (
+            <p className="flex items-center gap-2 text-sm text-amber-700">
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {disagreeingCount === 1
+                ? '1 line has sources that differ widely. Check it before you generate.'
+                : `${disagreeingCount} lines have sources that differ widely. Check them before you generate.`}
+            </p>
+          )}
+          {researchAvailable && (
+            <Button
+              variant="secondary" size="sm"
+              disabled={researchableCount === 0 || researchingCount > 0 || mutations.research.isPending}
+              onClick={() => mutations.research.mutate({})}
+            >
+              <Search className="h-4 w-4 mr-1" /> Research prices
+            </Button>
+          )}
+        </div>
       </div>
 
       {estimate.lines.length === 0 ? (
@@ -108,7 +152,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
       ) : (
         <ul className="space-y-2" aria-label="Estimate lines">
           {estimate.lines.map((line) => (
-            <EstimateLineRow key={line.id} line={line} mutations={mutations} />
+            <EstimateLineRow key={line.id} line={line} mutations={mutations} researchAvailable={researchAvailable} />
           ))}
         </ul>
       )}

@@ -58,8 +58,10 @@ const ESTIMATE_SEEDED = {
   lines: [{
     id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
     sources: [], manual_unit_price: null, manual_note: null,
+    research_status: 'idle', research_started_at: null, research_run_id: null,
+    research_note: null, research_search_suggestions: null,
     suggested_unit_price: null, selected_unit_price: null, price_basis: null,
-    extended_price: null, priced: false,
+    extended_price: null, priced: false, sources_disagree: false,
   }],
   seeded_from_quote_id: QUOTE_ID,
   created_at: '2026-05-03T00:00:00',
@@ -100,6 +102,12 @@ const PACKAGE_RESPONSE = {
   download_url: `/api/packages/${PKG_ID}/download`,
 };
 
+// The backend cannot research prices itself here, so they are entered by hand.
+const HEALTH_MANUAL = {
+  status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+  llm_provider: 'gemini', research_mode: 'manual',
+};
+
 test('full wizard flow lands on PackageDetails', async ({ page }) => {
   // Track whether the quote has been selected so GET /intake/:id returns the right state
   let quoteSelected = false;
@@ -107,6 +115,8 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   let estimate: typeof ESTIMATE_SEEDED | null = null;
 
   // ----- Mock backend -----
+  await page.route('**/api/health', (route) => route.fulfill({ status: 200, json: HEALTH_MANUAL }));
+
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') {
       await route.fulfill({ status: 200, json: INTAKE_NO_QUOTE });

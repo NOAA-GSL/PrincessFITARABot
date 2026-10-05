@@ -4,7 +4,7 @@ The estimate is the price basis for the IGCE. It is stored separately from the
 vendor quote: a quote may supply the items (description, part number,
 quantity) but never the prices.
 """
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from statistics import median
@@ -14,6 +14,13 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PriceBasis = Literal["median", "override", "unsourced"]
+ResearchStatus = Literal["idle", "running", "done", "failed"]
+# Sources whose highest price is more than this many times the lowest are
+# probably not pricing the same thing (an accessory, a refurbished unit).
+SOURCES_DISAGREE_RATIO = Decimal("1.5")
+# A run with no result after this long was lost (its process died); nothing
+# will ever finish it.
+RESEARCH_STALE_AFTER = timedelta(minutes=5)
 # A price is at least one cent and finite. Anything smaller would round to
 # $0.00 and still count as "priced". The upper bounds keep every total well
 # inside what the decimal arithmetic below can round.
@@ -107,6 +114,16 @@ class EstimateLine(BaseModel):
     # way it must be explained in manual_note.
     manual_unit_price: Price | None = None
     manual_note: str | None = None
+    # Agent research. Written by app.research.runner, never by request bodies.
+    research_status: ResearchStatus = "idle"
+    # When the line's run last showed it was alive; see research_is_stale.
+    research_started_at: str | None = None
+    # The run that marked the line. Only that run may write its result.
+    research_run_id: str | None = None
+    # Why a run ended with no sources, or why it failed.
+    research_note: str | None = None
+    # Google's "search suggestions" HTML, which must be shown with its results.
+    research_search_suggestions: str | None = None
 
     @model_validator(mode="after")
     def _manual_price_needs_note(self) -> "EstimateLine":
@@ -125,6 +142,13 @@ class EstimateLine(BaseModel):
             return None
         return _cents(median(_dec(s.unit_price) for s in self.sources))
 
+    def resolve_sources_disagree(self) -> bool:
+        """True when the sources are too far apart to be prices for one item."""
+        if len(self.sources) < 2:
+            return False
+        prices = [_dec(s.unit_price) for s in self.sources]
+        return max(prices) > min(prices) * SOURCES_DISAGREE_RATIO
+
     def resolve_unit_price(self) -> float | None:
         if self.manual_unit_price is not None:
             return _cents(_dec(self.manual_unit_price))
@@ -133,6 +157,25 @@ class EstimateLine(BaseModel):
     def clear_manual_price(self) -> None:
         self.manual_unit_price = None
         self.manual_note = None
+
+    def research_is_stale(self, now: datetime | None = None) -> bool:
+        """True for a line still marked running long after its run last did anything.
+
+        ``research_started_at`` is refreshed for every waiting line each time
+        the run starts on another one, so a long queue does not look stale.
+        """
+        if self.research_status != "running":
+            return False
+        if not self.research_started_at:
+            return True
+        try:
+            started = datetime.fromisoformat(self.research_started_at)
+        except ValueError:
+            # Nothing can be learned from it, so nothing says the run is alive.
+            return True
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        return (now or datetime.now(UTC)) - started > RESEARCH_STALE_AFTER
 
     def resolve_extended_price(self) -> float | None:
         unit = self.resolve_unit_price()
@@ -156,6 +199,14 @@ class EstimateSeedRequest(BaseModel):
     replace: bool = False
 
 
+class ResearchRequest(BaseModel):
+    """Request model for starting agent research."""
+    # None means every line that qualifies.
+    line_ids: list[str] | None = None
+    # Research again a line that already has agent-found sources.
+    force: bool = False
+
+
 class EstimateLineResponse(EstimateLine):
     """A line plus its computed pricing."""
     suggested_unit_price: float | None = None
@@ -163,6 +214,17 @@ class EstimateLineResponse(EstimateLine):
     price_basis: PriceBasis | None = None
     extended_price: float | None = None
     priced: bool = False
+    # A prompt to look at the sources; it does not stop the line being priced.
+    sources_disagree: bool = False
+
+
+def _line_fields(line: EstimateLine) -> dict:
+    """A line's stored fields, with a lost research run reported as failed."""
+    fields = line.model_dump()
+    if line.research_is_stale():
+        fields["research_status"] = "failed"
+        fields["research_note"] = "Research timed out"
+    return fields
 
 
 class EstimateResponse(BaseModel):
@@ -180,12 +242,13 @@ class EstimateResponse(BaseModel):
     def from_estimate(cls, estimate: Estimate) -> "EstimateResponse":
         lines = [
             EstimateLineResponse(
-                **line.model_dump(),
+                **_line_fields(line),
                 suggested_unit_price=line.resolve_suggested_price(),
                 selected_unit_price=line.resolve_unit_price(),
                 price_basis=line.resolve_basis(),
                 extended_price=line.resolve_extended_price(),
                 priced=line.resolve_unit_price() is not None,
+                sources_disagree=line.resolve_sources_disagree(),
             )
             for line in estimate.lines
         ]
@@ -197,5 +260,8 @@ class EstimateResponse(BaseModel):
             updated_at=estimate.updated_at,
             revision=estimate.revision,
             base_year_total=_cents(sum((_dec(ln.extended_price or 0.0) for ln in lines), Decimal(0))),
-            ready=bool(lines) and all(ln.priced for ln in lines),
+            # A line still being researched may be about to change price.
+            ready=bool(lines) and all(
+                ln.priced and ln.research_status != "running" for ln in lines
+            ),
         )

@@ -1,4 +1,6 @@
 """Tests for estimate price selection and totals."""
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from pydantic import ValidationError
 
@@ -6,6 +8,7 @@ from app.models.estimate import (
     Estimate,
     EstimateLine,
     EstimateLineCreate,
+    EstimateLineResponse,
     EstimateResponse,
     PriceSource,
     PriceSourceInput,
@@ -232,3 +235,163 @@ def test_response_not_ready_when_there_are_no_lines() -> None:
     response = EstimateResponse.from_estimate(_estimate([]))
     assert response.ready is False
     assert response.base_year_total == 0.0
+
+
+def test_a_line_starts_with_no_research() -> None:
+    line = EstimateLine(id="l1", description="Widget")
+    assert line.research_status == "idle"
+    assert line.research_started_at is None
+    assert line.research_note is None
+    assert line.research_search_suggestions is None
+
+
+def test_a_line_stored_before_research_existed_still_loads() -> None:
+    line = EstimateLine.model_validate({"id": "l1", "description": "Widget", "quantity": 1})
+    assert line.research_status == "idle"
+
+
+def test_a_recent_run_is_not_stale() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at=datetime.now(UTC).isoformat(),
+    )
+    assert line.research_is_stale() is False
+
+
+def test_a_run_older_than_five_minutes_is_stale() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at=started.isoformat(),
+    )
+    assert line.research_is_stale() is True
+    # Only a running line can be stale.
+    line.research_status = "done"
+    assert line.research_is_stale() is False
+
+
+def test_a_running_line_with_no_start_time_is_stale() -> None:
+    line = EstimateLine(id="l1", description="Widget", research_status="running")
+    assert line.research_is_stale() is True
+
+
+def test_the_response_reports_a_stale_run_as_failed() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    estimate = _estimate([
+        EstimateLine(
+            id="l1", description="Widget", research_status="running",
+            research_started_at=started.isoformat(),
+        ),
+        EstimateLine(
+            id="l2", description="Gadget", research_status="running",
+            research_started_at=datetime.now(UTC).isoformat(),
+        ),
+    ])
+    stale, fresh = EstimateResponse.from_estimate(estimate).lines
+    assert (stale.research_status, stale.research_note) == ("failed", "Research timed out")
+    assert (fresh.research_status, fresh.research_note) == ("running", None)
+
+
+def test_response_not_ready_while_a_priced_line_is_being_researched() -> None:
+    # A forced retry is about to replace this line's sources and its price.
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100)], research_status="running",
+        research_started_at=datetime.now(UTC).isoformat(),
+    )
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].priced is True
+    assert response.ready is False
+
+
+def test_response_ready_again_once_a_lost_run_is_reported_failed() -> None:
+    started = datetime.now(UTC) - timedelta(minutes=6)
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100)], research_status="running",
+        research_started_at=started.isoformat(),
+    )
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].research_status == "failed"
+    assert response.ready is True
+
+
+def test_a_malformed_start_time_counts_as_stale() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running", research_started_at="yesterday",
+    )
+    assert line.research_is_stale() is True
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].research_status == "failed"
+
+
+def test_a_start_time_without_a_zone_is_read_as_utc() -> None:
+    now = datetime(2026, 10, 2, 12, 3, tzinfo=UTC)
+    line = EstimateLine(
+        id="l1", description="Widget", research_status="running",
+        research_started_at="2026-10-02T12:00:00",
+    )
+    assert line.research_is_stale(now=now) is False
+    line.research_started_at = "2026-10-02T11:50:00"
+    assert line.research_is_stale(now=now) is True
+
+
+def test_a_line_has_no_research_run_until_one_takes_it() -> None:
+    assert EstimateLine(id="l1", description="Widget").research_run_id is None
+
+
+# --- sources that disagree --------------------------------------------------
+
+def _response_line(line: EstimateLine) -> EstimateLineResponse:
+    return EstimateResponse.from_estimate(_estimate([line])).lines[0]
+
+
+@pytest.mark.parametrize(
+    ("prices", "disagree"),
+    [
+        ([], False),
+        ([100], False),
+        ([100, 100], False),
+        ([100, 149.99], False),
+        # Exactly one and a half times the lowest is not a disagreement.
+        ([100, 150], False),
+        ([0.1, 0.15], False),
+        ([100, 150.01], True),
+        ([0.1, 0.16], True),
+        # A real run: an accessory, a refurbished unit and the item itself.
+        ([202.99, 479.99, 714.99], True),
+        ([679.0, 729.29, 1095.0], True),
+        ([679.0, 729.29, 899.0], False),
+        # Highest against lowest, wherever they sit in the list.
+        ([300, 100, 120], True),
+    ],
+)
+def test_sources_disagree_when_the_highest_is_over_one_and_a_half_times_the_lowest(
+    prices: list[float], disagree: bool
+) -> None:
+    sources = [_source(price, f"s{n}") for n, price in enumerate(prices)]
+    line = _response_line(EstimateLine(id="l1", description="Widget", sources=sources))
+    assert line.sources_disagree is disagree
+
+
+def test_sources_disagree_whoever_found_them() -> None:
+    user, agent = _source(100, "a"), _source(200, "b")
+    agent.found_by = "agent"
+    for sources in ([user, agent], [agent, agent.model_copy(update={"id": "c", "unit_price": 90})]):
+        line = _response_line(EstimateLine(id="l1", description="Widget", sources=sources))
+        assert line.sources_disagree is True
+
+
+def test_disagreeing_sources_do_not_change_pricing_or_readiness() -> None:
+    line = EstimateLine(id="l1", description="Widget", sources=[_source(100, "a"), _source(300, "b")])
+    response = EstimateResponse.from_estimate(_estimate([line]))
+    assert response.lines[0].sources_disagree is True
+    assert response.lines[0].priced is True
+    assert response.lines[0].selected_unit_price == 200
+    assert response.ready is True
+
+
+def test_a_manual_price_does_not_hide_that_the_sources_disagree() -> None:
+    line = EstimateLine(
+        id="l1", description="Widget", sources=[_source(100, "a"), _source(300, "b")],
+        manual_unit_price=120, manual_note="Closest match",
+    )
+    assert _response_line(line).sources_disagree is True

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 const INTAKE_ID = 'PR-QSE2E';
 const QUOTE_ID = 'q-qse2e';
@@ -51,8 +51,10 @@ const ESTIMATE_SEEDED = {
   lines: [{
     id: 'l1', description: 'Rack server', part_number: 'RS-900', manufacturer: null, quantity: 2,
     sources: [], manual_unit_price: null, manual_note: null,
+    research_status: 'idle', research_started_at: null, research_run_id: null,
+    research_note: null, research_search_suggestions: null,
     suggested_unit_price: null, selected_unit_price: null, price_basis: null,
-    extended_price: null, priced: false,
+    extended_price: null, priced: false, sources_disagree: false,
   }],
   seeded_from_quote_id: QUOTE_ID,
   created_at: '2026-05-03T00:00:00',
@@ -93,21 +95,13 @@ const PACKAGE_RESP = {
   download_url: `/api/packages/${PKG_ID}/download`,
 };
 
-test('quick-start happy path lands on PackageDetails', async ({ page }) => {
-  let estimate: typeof ESTIMATE_SEEDED | null = null;
-  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
-    if (estimate) await route.fulfill({ status: 200, json: estimate });
-    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
-  });
-  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
-    estimate = ESTIMATE_SEEDED;
-    await route.fulfill({ status: 200, json: estimate });
-  });
-  await page.route(`**/api/estimates/${INTAKE_ID}/lines/l1/sources`, async (route) => {
-    estimate = ESTIMATE_PRICED;
-    await route.fulfill({ status: 200, json: estimate });
-  });
+// The backend cannot research prices itself here, so they are entered by hand.
+const HEALTH_MANUAL = {
+  status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+  llm_provider: 'gemini', research_mode: 'manual',
+};
 
+async function stubIntakeQuoteAndPackage(page: Page) {
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') return route.fulfill({ status: 200, json: INTAKE_RESP });
     return route.fulfill({ status: 200, json: { intakes: [], total: 0, page: 1, per_page: 20 } });
@@ -122,20 +116,40 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   await page.route('**/api/packages/generate', (route) => route.fulfill({ status: 200, json: PACKAGE_RESP }));
   await page.route(`**/api/packages/${PKG_ID}`, (route) => route.fulfill({ status: 200, json: PACKAGE_RESP }));
   await page.route('**/api/packages?*', (route) => route.fulfill({ status: 200, json: { packages: [], total: 0, page: 1, per_page: 20 } }));
+}
 
+async function startQuickStart(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: /quick start/i }).first().click();
-
   await page.getByLabel(/requisition/i).fill(INTAKE_ID);
   await page.getByLabel(/procurement title/i).fill('E2E Quickstart');
-
   await page.locator('input[type="file"]').setInputFiles({
     name: 'sample.pdf',
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.4\n% E2E test fixture\n'),
   });
-
   await page.getByRole('button', { name: /^start$/i }).click();
+}
+
+test('quick-start happy path lands on PackageDetails', async ({ page }) => {
+  let estimate: typeof ESTIMATE_SEEDED | null = null;
+  await page.route('**/api/health', (route) => route.fulfill({ status: 200, json: HEALTH_MANUAL }));
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    if (estimate) await route.fulfill({ status: 200, json: estimate });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    estimate = ESTIMATE_SEEDED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/lines/l1/sources`, async (route) => {
+    estimate = ESTIMATE_PRICED;
+    await route.fulfill({ status: 200, json: estimate });
+  });
+
+  await stubIntakeQuoteAndPackage(page);
+
+  await startQuickStart(page);
 
   await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible();
 
@@ -154,6 +168,60 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   await page.getByRole('button', { name: /^add source$/i }).last().click();
   await expect(page.getByText(/estimate is ready/i)).toBeVisible();
 
+  await page.getByRole('button', { name: /generate package/i }).click();
+
+  await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
+});
+
+// The estimate as seeding returns it in agent mode: the line is being researched.
+const ESTIMATE_RESEARCHING = {
+  ...ESTIMATE_SEEDED,
+  lines: [{
+    ...ESTIMATE_SEEDED.lines[0],
+    research_status: 'running', research_started_at: '2026-05-03T00:00:00+00:00',
+    research_run_id: 'run-1',
+  }],
+};
+
+// The same estimate once the agent has priced the line.
+const ESTIMATE_RESEARCHED = {
+  ...ESTIMATE_PRICED,
+  lines: [{
+    ...ESTIMATE_PRICED.lines[0],
+    research_status: 'done',
+    sources: [{ ...ESTIMATE_PRICED.lines[0].sources[0], found_by: 'agent' }],
+  }],
+};
+
+test('quick-start with agent research needs no hand-entered prices', async ({ page }) => {
+  let seeded = false;
+  await page.route('**/api/health', (route) => route.fulfill({
+    status: 200,
+    json: { ...HEALTH_MANUAL, research_mode: 'agent' },
+  }));
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    // Every read after seeding finds the research finished.
+    if (seeded) await route.fulfill({ status: 200, json: ESTIMATE_RESEARCHED });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    seeded = true;
+    await route.fulfill({ status: 200, json: ESTIMATE_RESEARCHING });
+  });
+  await stubIntakeQuoteAndPackage(page);
+
+  await startQuickStart(page);
+
+  // The hint shows only while the research step is the active one.
+  await expect(page.getByText('Researching prices')).toBeVisible();
+  await expect(page.getByText(/looking up independent prices for each item/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/estimate is ready/i)).toBeVisible();
+  await page.getByRole('button', { name: /show details for rack server/i }).click();
+  await expect(page.getByText('Found by agent')).toBeVisible();
+
+  // Section 508 is always a gap on the review step; nothing else needs an answer.
+  await page.locator('#rev-508-yes').check();
   await page.getByRole('button', { name: /generate package/i }).click();
 
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));

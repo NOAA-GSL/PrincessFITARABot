@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -484,5 +484,206 @@ describe('EstimateEditor', () => {
     renderEditor();
     const list = await screen.findByRole('list', { name: /estimate lines/i });
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  const agentHealth = () => http.get(`${API}/health`, () => HttpResponse.json({
+    status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+    llm_provider: 'gemini', research_mode: 'agent',
+  }));
+
+  it('offers to research prices in agent mode and starts research', async () => {
+    let posted: unknown = null;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+      http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({
+          revision: 2, lines: [makeLine({ research_status: 'running' })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /research prices/i }));
+
+    await waitFor(() => expect(posted).toEqual({}));
+    expect(await screen.findByText(/researching prices for 1 line/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('disables "Research prices" when every line already has a price', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () =>
+        HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('has no research controls in manual mode', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [makeLine({ research_status: 'failed', research_note: 'Research timed out' })],
+    }))));
+    renderEditor();
+    const user = userEvent.setup();
+    await screen.findByLabelText('Estimate lines');
+    // The mode arrives with the health check; wait for it before looking.
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    await user.click(screen.getByRole('button', { name: /show details for rack server/i }));
+
+    expect(screen.queryByRole('button', { name: /research prices/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/price each line from independent market research/i)).toBeInTheDocument();
+  });
+
+  it('explains in agent mode that prices are researched automatically', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+    );
+    renderEditor();
+    expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
+  });
+
+  it('offers "Try again" on a line whose research failed, in agent mode', async () => {
+    let posted: unknown = null;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine({ research_status: 'failed', research_note: 'Research timed out' })],
+      }))),
+      http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({
+          revision: 2, lines: [makeLine({ research_status: 'running' })],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
+    await user.click(await screen.findByRole('button', { name: /try again/i }));
+
+    await waitFor(() => expect(posted).toEqual({ line_ids: ['l1'], force: true }));
+    expect(await screen.findByText('Researching...')).toBeInTheDocument();
+  });
+
+  it('disables "Research prices" while a line is being researched, even with another line waiting', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [
+          makeLine({ research_status: 'running' }),
+          makeLine({ id: 'l2', description: 'Rail kit' }),
+        ],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('does not count a line priced by hand as one to research', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makeLine({
+          manual_unit_price: 15, manual_note: 'Custom part',
+          selected_unit_price: 15, price_basis: 'unsourced', extended_price: 30, priced: true,
+        })],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
+
+  it('says so when it cannot reach the server while prices are being researched', async () => {
+    let reads = 0;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => {
+        reads += 1;
+        return reads === 1
+          ? HttpResponse.json(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }))
+          : new HttpResponse(null, { status: 502 });
+      }),
+    );
+    renderEditor();
+    await screen.findByText(/researching prices for 1 line/i);
+    expect(screen.queryByText("Can't reach the server. Retrying.")).not.toBeInTheDocument();
+
+    // The next poll fails.
+    await act(() => qc.refetchQueries({ queryKey: ['estimate', 'PR-1'] }));
+
+    expect(await screen.findByText("Can't reach the server. Retrying.")).toBeInTheDocument();
+    // What was loaded stays on screen.
+    expect(screen.getByText('Rack server')).toBeInTheDocument();
+  });
+
+  it('holds the intro back until it knows which mode applies', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get(`${API}/health`, async () => {
+        await held;
+        return HttpResponse.json({
+          status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+          llm_provider: 'gemini', research_mode: 'agent',
+        });
+      }),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
+    );
+    renderEditor();
+    await screen.findByLabelText('Estimate lines');
+
+    // Neither wording yet: the manual one must not flash before the agent one.
+    expect(screen.queryByText(/price each line from independent market research/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/researched automatically/i)).not.toBeInTheDocument();
+
+    release();
+    expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
+  });
+
+  const disagreeing = (id: string) => makePricedLine({
+    id, description: `Item ${id}`, sources_disagree: true,
+    sources: [makeSource({ id: `${id}-a` }), makeSource({ id: `${id}-b`, name: 'CDW', unit_price: 400 })],
+  });
+
+  it('points out one line whose sources differ widely, without holding the estimate back', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [disagreeing('l1'), makePricedLine({ id: 'l2', description: 'Rail kit' })],
+    }))));
+    renderEditor();
+
+    expect(await screen.findByText(
+      '1 line has sources that differ widely. Check it before you generate.',
+    )).toBeInTheDocument();
+    // A warning, not a gate: readiness is still the backend's `ready`.
+    expect(screen.getByText(/estimate is ready/i)).toBeInTheDocument();
+  });
+
+  it('counts the lines whose sources differ widely', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+      lines: [disagreeing('l1'), disagreeing('l2'), makePricedLine({ id: 'l3', description: 'Rail kit' })],
+    }))));
+    renderEditor();
+
+    expect(await screen.findByText(
+      '2 lines have sources that differ widely. Check them before you generate.',
+    )).toBeInTheDocument();
+  });
+
+  it('says nothing about sources differing when none do', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () =>
+      HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))));
+    renderEditor();
+
+    await screen.findByText(/estimate is ready/i);
+    expect(screen.queryByText(/sources that differ widely/i)).not.toBeInTheDocument();
   });
 });

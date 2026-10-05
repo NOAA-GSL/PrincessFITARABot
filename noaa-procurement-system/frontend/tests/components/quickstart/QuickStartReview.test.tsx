@@ -189,6 +189,34 @@ describe('QuickStartReview', () => {
   });
 });
 
+describe('QuickStartReview — while prices are being researched', () => {
+  const researching = makeEstimate({ lines: [makeLine({ research_status: 'running' })] });
+
+  it('says so in the intro and beside Generate instead of asking the user to price the estimate', async () => {
+    renderReview({}, researching);
+
+    expect(await screen.findByText(/prices are being researched now/i)).toBeInTheDocument();
+    expect(screen.getByText('Prices are still being researched.')).toBeInTheDocument();
+    expect(screen.queryByText(/price the estimate from independent sources/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/finish the cost estimate to enable generate/i)).not.toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+  });
+
+  it('goes back to the usual wording when research ends with a line unpriced', async () => {
+    renderReview({}, researching);
+    await screen.findByText(/prices are being researched now/i);
+
+    setEstimate(makeEstimate({
+      revision: 2,
+      lines: [makeLine({ research_status: 'done', research_note: 'No independent pricing found' })],
+    }));
+
+    expect(await screen.findByText(/finish the cost estimate to enable generate/i)).toBeInTheDocument();
+    expect(screen.getByText(/price the estimate from independent sources/i)).toBeInTheDocument();
+    expect(screen.queryByText(/prices are being researched now/i)).not.toBeInTheDocument();
+  });
+});
+
 describe('QuickStartReview — ITIA auto-fill', () => {
   // Threshold and default number come from the msw SAMPLE_DEFAULTS.itia (150_000).
   it('fills the default ITIA number when the estimate total is at or below the threshold', async () => {

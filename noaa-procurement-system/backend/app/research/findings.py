@@ -1,0 +1,311 @@
+"""Turn a search-grounded reply into validated price sources.
+
+The model reports each price as one plain sentence. The search provider says
+which pages it used for which passages of the reply, and that attribution, not
+anything the model typed, decides where a price is cited: a sentence the
+search did not tie to a page is dropped. The model's own web addresses are
+never used; it is not asked for any.
+
+This is a site-level check. Nothing opens the page to confirm the price on it.
+"""
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+from pydantic import ValidationError
+
+from app.llm.base import SearchCitation, SearchResult
+from app.models.estimate import EstimateLine, PriceSource, SourceType
+
+logger = logging.getLogger(__name__)
+
+MAX_SOURCES = 3
+MAX_NAME_LENGTH = 120
+# Shorter names and host labels are too common to identify a company.
+MIN_NAME_LENGTH = 3
+# Vertex reports each cited page as a redirect through this host.
+GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+# Only the start of a reply is read, so a long or hostile reply cannot cause
+# many requests.
+MAX_SENTENCES = 10
+# What the prompt asks the model to say when it finds nothing.
+NOTHING_FOUND_REPLY = "No reliable price found."
+_NOTHING_FOUND = "no reliable price"
+_GSA_SITES = ("gsaadvantage.gov", "gsa.gov")
+
+_COMPANY_SUFFIXES = re.compile(
+    r"\b(inc|incorporated|llc|ltd|corp|corporation|co|company)\b\.?", re.IGNORECASE
+)
+_UNSAFE_IN_URL = re.compile(r"[\s\\\x00-\x1f\x7f]")
+# "<Site name> lists it at $<price> per unit." The name cannot contain a "$",
+# so two sentences run together on one line are not read as one.
+_SENTENCE = re.compile(
+    r"(?P<site>[^$]+?)\s+lists it at\s+(?P<price>\$\s?[0-9][0-9,]*(?:\.[0-9]+)?)\s+per unit\.?",
+    re.IGNORECASE,
+)
+_LIST_MARKER = re.compile(r"^(?:[-*\u2022]|[0-9]+[.)])\s+")
+
+
+class UnreadableReply(ValueError):
+    """The reply has no price sentence and does not say that nothing was found."""
+
+
+@dataclass
+class ResearchContext:
+    """What research needs to know beyond the line itself."""
+    # The vendors whose quotes are linked to the procurement. Never independent
+    # sources.
+    vendor_names: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _Sentence:
+    """One price the model reported."""
+    # The sentence as written, trimmed.
+    text: str
+    site: str
+    # The price as written, "$" included: "$1,095.00".
+    price: str
+
+
+@dataclass
+class _Site:
+    """A site the search attributes a sentence to, with the first page it gave for it."""
+    domain: str
+    citation: SearchCitation
+
+
+def _web_host(url: object, schemes: tuple[str, ...] = ("http", "https")) -> str | None:
+    """Host of a plain web address, lower-cased, or None when it is not one.
+
+    Refuses anything a browser could read differently from ``urlsplit``:
+    backslashes, whitespace, control characters and ``user@host`` forms.
+    """
+    if not isinstance(url, str) or _UNSAFE_IN_URL.search(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in schemes or not host or "@" in parts.netloc:
+        return None
+    return host.lower()
+
+
+def resolve_redirect(uri: str) -> str | None:
+    """Return the page a grounding redirect points to, or None.
+
+    Only the grounding host is ever contacted, over https, and the redirect is
+    not followed.
+    """
+    # The whole authority must be the host: no user@, no port, no lookalike.
+    if _web_host(uri, ("https",)) is None or urlsplit(uri).netloc.lower() != GROUNDING_REDIRECT_HOST:
+        return None
+    try:
+        response = httpx.get(uri, follow_redirects=False, timeout=5.0)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+    location = response.headers.get("location", "")
+    if response.is_redirect and location.startswith(("http://", "https://")):
+        return location
+    return None
+
+
+def _domain(url: object) -> str | None:
+    host = _web_host(url)
+    # A bare label ("com", "localhost") is not a site.
+    if host is None or "." not in host:
+        return None
+    return host.removeprefix("www.")
+
+
+def _same_site(a: str, b: str) -> bool:
+    return a == b or a.endswith("." + b) or b.endswith("." + a)
+
+
+def _compact(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", _COMPANY_SUFFIXES.sub("", name.lower()))
+
+
+def _words(name: str) -> list[str]:
+    """The significant words of a company name: no suffixes, three letters or more."""
+    words = re.split(r"[^a-z0-9]+", _COMPANY_SUFFIXES.sub(" ", name.lower()))
+    return [word for word in words if len(word) >= MIN_NAME_LENGTH]
+
+
+def _site_labels(domain: str) -> list[str]:
+    """The parts of a host name that can name a company.
+
+    "us.vwr.com" gives ["vwr"]: the top-level label and very short labels
+    ("us", "www") say nothing about who runs the site.
+    """
+    labels = [re.sub(r"[^a-z0-9]", "", label) for label in domain.split(".")[:-1]]
+    return [label for label in labels if len(label) >= MIN_NAME_LENGTH]
+
+
+def _names_site(name: str, domain: str) -> bool:
+    """Whether a company or site name is the name of the site at ``domain``.
+
+    "B&H Photo Video" names bhphotovideo.com, and "Dell" names
+    delltechnologies.com: the compacted name and a host label contain one
+    another.
+    """
+    compact = _compact(name)
+    if len(compact) < MIN_NAME_LENGTH:
+        return False
+    return any(label in compact or compact in label for label in _site_labels(domain))
+
+
+def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
+    """Best-effort check that a source is the quoting vendor, by name or by site."""
+    vendor = _compact(vendor_name)
+    if len(vendor) < MIN_NAME_LENGTH:
+        return False
+    # The whole name: "cdw" is in "cdwgovernment", "acmereseller" is acmereseller.com.
+    if _names_site(vendor_name, domain):
+        return True
+    source = _compact(source_name)
+    if len(source) >= MIN_NAME_LENGTH and (source in vendor or vendor in source):
+        return True
+    # The first word: "Insight Public Sector" is ips.insight.com and "Insight Enterprises".
+    first = _words(vendor_name)[:1]
+    return bool(first) and first[0] in [*_site_labels(domain), *_words(source_name)[:1]]
+
+
+def _price_sentences(text: str) -> list[_Sentence]:
+    """The price sentences in a reply, one per line, in order.
+
+    Other lines are ignored. A reply with none is unreadable unless it is
+    empty or says that nothing was found.
+    """
+    sentences: list[_Sentence] = []
+    for raw in text.splitlines():
+        line = _LIST_MARKER.sub("", raw.strip())
+        match = _SENTENCE.fullmatch(line)
+        if match:
+            sentences.append(_Sentence(line, match["site"].strip(), match["price"]))
+    if not sentences and text.strip() and _NOTHING_FOUND not in text.lower():
+        raise UnreadableReply("no price sentence in the reply")
+    return sentences
+
+
+def _amount(price: str) -> float:
+    return float(re.sub(r"[$,\s]", "", price))
+
+
+def _citation_domain(citation: SearchCitation) -> str | None:
+    """The site a citation vouches for, or None when it names no plain host."""
+    host = citation.domain.lower()
+    return _domain(f"https://{host}/") if _web_host(f"https://{host}/") == host else None
+
+
+def _attributed_sites(sentence: _Sentence, result: SearchResult) -> list[_Site]:
+    """The sites the search attributes ``sentence`` to, in the order it gave them.
+
+    A support attributes the sentence when it states the sentence's price as
+    the sentence writes it and is part of the sentence, or the sentence is
+    part of it. Supports are passages of the reply, so they can be shorter
+    than a sentence or span several.
+    """
+    sites: list[_Site] = []
+    for support in result.supports:
+        passage = support.text.strip()
+        if sentence.price not in passage:
+            continue
+        if passage not in sentence.text and sentence.text not in passage:
+            continue
+        for index in support.citation_indices:
+            if not 0 <= index < len(result.citations):
+                continue
+            domain = _citation_domain(result.citations[index])
+            # A citation with no usable domain vouches for nothing. Further
+            # pages of a site already found add nothing either.
+            if domain is None or any(_same_site(domain, site.domain) for site in sites):
+                continue
+            sites.append(_Site(domain, result.citations[index]))
+    return sites
+
+
+def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
+    """The one site a sentence can be cited to, or None when that is not clear."""
+    sites = _attributed_sites(sentence, result)
+    if not sites:
+        logger.info("Dropped a price from %r: not attributed to a page by the search",
+                    sentence.site)
+        return None
+    if len(sites) == 1:
+        return sites[0]
+    named = [site for site in sites if _names_site(sentence.site, site.domain)]
+    if len(named) != 1:
+        logger.info(
+            "Dropped a price from %r: attributed to %s, and %d of them match its name",
+            sentence.site, ", ".join(site.domain for site in sites), len(named),
+        )
+        return None
+    return named[0]
+
+
+def _source_type(domain: str, line: EstimateLine) -> SourceType:
+    if any(domain == gsa or domain.endswith("." + gsa) for gsa in _GSA_SITES):
+        return SourceType.GSA_ADVANTAGE
+    if line.manufacturer and _names_site(line.manufacturer, domain):
+        return SourceType.MANUFACTURER_LIST
+    return SourceType.COMMERCIAL_CATALOG
+
+
+def _front_page(citation: SearchCitation) -> str:
+    return f"https://{citation.domain.lower()}/"
+
+
+def _reference(site: _Site) -> str:
+    """The address to store: the page the search used, or failing that its site."""
+    resolved = resolve_redirect(site.citation.uri) if site.citation.uri else None
+    resolved_domain = _domain(resolved)
+    if resolved is None or resolved_domain is None:
+        return _front_page(site.citation)
+    return resolved if _same_site(resolved_domain, site.domain) else _front_page(site.citation)
+
+
+def build_sources(
+    result: SearchResult,
+    context: ResearchContext,
+    *,
+    line: EstimateLine,
+    today: date | None = None,
+) -> list[PriceSource]:
+    """Validated agent-found sources for ``line`` from one search reply, in reply order."""
+    as_of_date = (today or datetime.now().astimezone().date()).isoformat()
+    sources: list[PriceSource] = []
+    seen: list[str] = []
+    for sentence in _price_sentences(result.text)[:MAX_SENTENCES]:
+        if len(sources) == MAX_SOURCES:
+            break
+        site = _cited_site(sentence, result)
+        if site is None:
+            continue
+        if any(_is_vendor(vendor, sentence.site, site.domain) for vendor in context.vendor_names):
+            continue
+        if any(_same_site(site.domain, domain) for domain in seen):
+            continue
+        try:
+            source = PriceSource(
+                id=uuid4().hex[:12],
+                found_by="agent",
+                source_type=_source_type(site.domain, line),
+                name=sentence.site[:MAX_NAME_LENGTH],
+                reference=_front_page(site.citation),
+                unit_price=_amount(sentence.price),
+                as_of_date=as_of_date,
+            )
+        except ValidationError:
+            continue
+        # Looked up last: no request is made for a sentence that is dropped.
+        source.reference = _reference(site)
+        sources.append(source)
+        seen.append(site.domain)
+    return sources

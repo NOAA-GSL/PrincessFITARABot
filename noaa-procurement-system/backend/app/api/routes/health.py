@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 
 from app.config import Settings, get_settings
 from app.models import HealthResponse
+from app.research import mode
 
 router = APIRouter()
 
@@ -18,6 +19,7 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
             "api": True,
         },
         llm_provider=settings.LLM_PROVIDER,
+        research_mode=mode.effective_research_mode(),
     )
 
 
@@ -38,4 +40,5 @@ async def readiness_check(settings: Settings = Depends(get_settings)) -> HealthR
         environment=settings.APP_ENV,
         checks=checks,
         llm_provider=settings.LLM_PROVIDER,
+        research_mode=mode.effective_research_mode(),
     )

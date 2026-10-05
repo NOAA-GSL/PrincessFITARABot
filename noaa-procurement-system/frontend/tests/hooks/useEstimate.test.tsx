@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -6,6 +6,8 @@ import type { ReactNode } from 'react';
 import { server } from '../mocks/server';
 import { makeEstimate, makeLine } from '../mocks/estimate';
 import { estimateKey, useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
+import { intakeKey } from '@/hooks/useIntake';
+import { intakesKey } from '@/hooks/useIntakes';
 import type { EstimateResponse } from '@/types';
 
 const API = '*/api';
@@ -20,6 +22,8 @@ function setup() {
 }
 
 const newLine = { description: 'Patch cable', quantity: 1 };
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('useEstimateMutations — response ordering', () => {
   it('keeps the cached estimate when a response with a lower revision arrives after it', async () => {
@@ -88,5 +92,181 @@ describe('useEstimateMutations — response ordering', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(cached()?.revision).toBe(2);
     expect(result.current.query.data?.lines).toHaveLength(2);
+  });
+});
+
+describe('useEstimate — research', () => {
+  it('polls while a line is being researched and stops when it is done', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return HttpResponse.json(calls < 3
+        ? makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'running' })] })
+        : makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'done' })] }));
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useEstimate('PR-1', { pollMs: 20 }), { wrapper });
+
+    await waitFor(() => expect(result.current.data?.lines[0].research_status).toBe('done'));
+    const settled = calls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(settled);
+  });
+
+  it('does not poll when nothing is being researched', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return HttpResponse.json(makeEstimate());
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useEstimate('PR-1', { pollMs: 20 }), { wrapper });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(1);
+  });
+
+  it('starts polling when research is started on an estimate that was idle', async () => {
+    let reads = 0;
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => {
+        reads += 1;
+        return HttpResponse.json(reads === 1
+          ? makeEstimate({ revision: 1 })
+          : makeEstimate({ revision: 3, lines: [makeLine({ research_status: 'done' })] }));
+      }),
+      http.post(`${API}/estimates/PR-1/research`, () => HttpResponse.json(makeEstimate({
+        revision: 2, lines: [makeLine({ research_status: 'running' })],
+      }))),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () => ({ query: useEstimate('PR-1', { pollMs: 20 }), mutations: useEstimateMutations('PR-1') }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.query.data?.revision).toBe(1));
+
+    await act(() => result.current.mutations.research.mutateAsync({}));
+
+    await waitFor(() => expect(result.current.query.data?.lines[0].research_status).toBe('done'));
+    expect(reads).toBe(2);
+  });
+
+  it('keeps the cached estimate when a read returns an older revision', async () => {
+    const { qc, wrapper, cached } = setup();
+    qc.setQueryData(estimateKey('PR-1'), makeEstimate({ revision: 5 }));
+    server.use(http.get(`${API}/estimates/PR-1`, () =>
+      HttpResponse.json(makeEstimate({ revision: 4, lines: [] }))));
+    const { result } = renderHook(() => useEstimate('PR-1'), { wrapper });
+
+    await act(async () => { await result.current.refetch(); });
+
+    expect(cached()?.revision).toBe(5);
+    expect(cached()?.lines).toHaveLength(1);
+  });
+
+  it('starts research and caches the returned estimate', async () => {
+    const { wrapper, cached } = setup();
+    let body: unknown = null;
+    server.use(http.post(`${API}/estimates/PR-1/research`, async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json(makeEstimate({
+        revision: 2, lines: [makeLine({ research_status: 'running' })],
+      }));
+    }));
+    const { result } = renderHook(() => useEstimateMutations('PR-1'), { wrapper });
+
+    await act(() => result.current.research.mutateAsync({ line_ids: ['l1'], force: true }));
+
+    expect(body).toEqual({ line_ids: ['l1'], force: true });
+    expect(cached()?.lines[0].research_status).toBe('running');
+  });
+
+  it('cancels reads in flight when research is started, like every other change', async () => {
+    const { qc, wrapper } = setup();
+    const cancel = vi.spyOn(qc, 'cancelQueries');
+    server.use(http.post(`${API}/estimates/PR-1/research`, () => HttpResponse.json(makeEstimate({
+      revision: 2, lines: [makeLine({ research_status: 'running' })],
+    }))));
+    const { result } = renderHook(() => useEstimateMutations('PR-1'), { wrapper });
+
+    await act(() => result.current.research.mutateAsync({}));
+
+    expect(cancel).toHaveBeenCalledWith({ queryKey: estimateKey('PR-1') });
+  });
+
+  it('polls more slowly while reads are failing', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      if (calls === 1) return HttpResponse.json(makeEstimate({ lines: [makeLine({ research_status: 'running' })] }));
+      if (calls === 2) return new HttpResponse(null, { status: 500 });
+      return HttpResponse.json(makeEstimate({ revision: 2, lines: [makeLine({ research_status: 'done' })] }));
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () => useEstimate('PR-1', { pollMs: 20, errorPollMs: 400 }), { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    // Several of the usual intervals pass without another read.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(calls).toBe(2);
+
+    await waitFor(() => expect(result.current.data?.lines[0].research_status).toBe('done'));
+    expect(calls).toBe(3);
+  });
+
+  it('does not poll after a failed read when nothing is being researched', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return calls === 1 ? HttpResponse.json(makeEstimate()) : new HttpResponse(null, { status: 500 });
+    }));
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () => useEstimate('PR-1', { pollMs: 20, errorPollMs: 20 }), { wrapper },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    await act(async () => { await result.current.refetch(); });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(calls).toBe(2);
+  });
+
+  it('refreshes the intake when a poll finds that research has finished', async () => {
+    let calls = 0;
+    server.use(http.get(`${API}/estimates/PR-1`, () => {
+      calls += 1;
+      return HttpResponse.json(calls < 3
+        ? makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'running' })] })
+        : makeEstimate({ revision: calls, lines: [makeLine({ research_status: 'done' })] }));
+    }));
+    const { qc, wrapper } = setup();
+    const invalidate = vi.spyOn(qc, 'invalidateQueries');
+    const { result } = renderHook(() => useEstimate('PR-1', { pollMs: 20 }), { wrapper });
+
+    await waitFor(() => expect(result.current.data?.lines[0].research_status).toBe('done'));
+
+    // The intake's estimated value is derived from the estimate.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: intakeKey('PR-1') });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: intakesKey });
+    // Once, for the read that found research finished, not for every poll.
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the intake alone when a read finds no research to have finished', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())));
+    const { qc, wrapper } = setup();
+    const invalidate = vi.spyOn(qc, 'invalidateQueries');
+    const { result } = renderHook(() => useEstimate('PR-1'), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    await act(async () => { await result.current.refetch(); });
+
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.estimates import store
 from app.estimates.merge import strip_prices
 from app.estimates.quote_data import load_quote_extracted
+from app.llm.factory import get_cached_llm_provider
 from app.models.estimate import (
     Estimate,
     EstimateLine,
@@ -21,7 +22,9 @@ from app.models.estimate import (
     PriceSource,
     PriceSourceInput,
     PriceSourceUpdate,
+    ResearchRequest,
 )
+from app.research import mode, runner
 
 router = APIRouter()
 
@@ -73,6 +76,47 @@ def _validation_detail(error: ValidationError) -> str:
     return "; ".join(e["msg"] for e in error.errors())
 
 
+def _schedule_research(
+    background_tasks: BackgroundTasks,
+    output_dir: Path,
+    estimate: Estimate,
+    line_ids: list[str],
+    run_id: str,
+) -> None:
+    """Research the lines marked for run ``run_id`` once the response has been sent."""
+    if not line_ids:
+        return
+    background_tasks.add_task(
+        runner.run,
+        output_dir,
+        estimate.intake_id,
+        line_ids,
+        run_id,
+        get_cached_llm_provider(),
+        runner.context_for(output_dir, estimate.intake_id, estimate),
+    )
+
+
+def _forget_agent_findings(line: EstimateLine, *, keep_manual_price: bool) -> None:
+    """Drop what the agent found for a line whose part number has changed.
+
+    Its sources are evidence for a different item. Sources the user entered
+    stay: the user is the one who changed the part number.
+    """
+    agent_sources = [s for s in line.sources if s.found_by == "agent"]
+    line.sources = [s for s in line.sources if s.found_by != "agent"]
+    line.research_search_suggestions = None
+    line.research_note = None
+    # A run in flight keeps the line: it will see the change and research the
+    # new part number instead of storing what it found for the old one.
+    if line.research_status != "running" or line.research_is_stale():
+        line.research_status = "idle"
+    if agent_sources and not line.sources and not keep_manual_price:
+        # Same rule as removing the last source: an override of a median that
+        # no longer exists must not turn into an "unsourced" price.
+        line.clear_manual_price()
+
+
 def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
     """Build estimate lines from a quote's items. Prices are never copied."""
     extracted = load_quote_extracted(output_dir, quote_id)
@@ -121,12 +165,19 @@ def get_estimate(
 def seed_estimate(
     intake_id: str,
     request: EstimateSeedRequest,
+    background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
-    """Create an estimate, from a quote's items or empty."""
+    """Create an estimate, from a quote's items or empty.
+
+    In agent mode an estimate seeded from a quote is researched straight away.
+    """
     output_dir = Path(settings.OUTPUT_DIR)
     _require_intake(intake_id, output_dir)
     lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
+    research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
+    run_id = _new_id()
+    started: list[str] = []
 
     def apply(current: Estimate | None) -> Estimate:
         if current is not None and not request.replace:
@@ -135,6 +186,8 @@ def seed_estimate(
                 detail="An estimate already exists for this intake. Pass replace=true to reset it.",
             )
         now = datetime.now(UTC).isoformat()
+        if research:
+            started.extend(runner.mark_running(lines, run_id))
         return Estimate(
             intake_id=intake_id,
             lines=lines,
@@ -143,7 +196,40 @@ def seed_estimate(
             updated_at=now,
         )
 
-    return EstimateResponse.from_estimate(store.mutate(output_dir, intake_id, apply))
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
+    return EstimateResponse.from_estimate(estimate)
+
+
+@router.post("/estimates/{intake_id}/research", response_model=EstimateResponse)
+def start_research(
+    intake_id: str,
+    request: ResearchRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Start agent research on the estimate's unpriced lines, or on given lines."""
+    if mode.effective_research_mode() != "agent":
+        raise HTTPException(
+            status_code=409,
+            detail="Price research is not available with the configured LLM provider.",
+        )
+    output_dir = Path(settings.OUTPUT_DIR)
+    if not store.exists(output_dir, intake_id):
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    run_id = _new_id()
+    started: list[str] = []
+
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        started.extend(runner.mark_running(
+            estimate.lines, run_id, line_ids=request.line_ids, force=request.force
+        ))
+        return estimate
+
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
+    return EstimateResponse.from_estimate(estimate)
 
 
 @router.post("/estimates/{intake_id}/lines", response_model=EstimateResponse)
@@ -172,11 +258,14 @@ def update_line(
     def apply(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
         line = _find_line(estimate, line_id)
-        merged = {**line.model_dump(), **request.model_dump(exclude_unset=True)}
+        changes = request.model_dump(exclude_unset=True)
+        merged = {**line.model_dump(), **changes}
         try:
             updated = EstimateLine.model_validate(merged)
         except ValidationError as e:
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.part_number or "").strip() != (line.part_number or "").strip():
+            _forget_agent_findings(updated, keep_manual_price="manual_unit_price" in changes)
         estimate.lines[estimate.lines.index(line)] = updated
         return estimate
 
@@ -242,6 +331,10 @@ def update_source(
             updated = PriceSource.model_validate(merged)
         except ValidationError as e:
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.unit_price, updated.reference) != (source.unit_price, source.reference):
+            # Whoever changes the price or where it is cited now vouches for
+            # it, so a later research run must not replace it.
+            updated.found_by = "user"
         line.sources[line.sources.index(source)] = updated
         return estimate
 

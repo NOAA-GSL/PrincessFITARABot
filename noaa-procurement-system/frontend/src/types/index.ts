@@ -171,6 +171,8 @@ export type SourceType =
 
 export type PriceBasis = 'median' | 'override' | 'unsourced';
 
+export type ResearchStatus = 'idle' | 'running' | 'done' | 'failed';
+
 export interface PriceSourceInput {
   source_type: SourceType;
   name: string;
@@ -202,6 +204,15 @@ export interface EstimateLine extends EstimateLineInput {
   sources: PriceSource[];
   manual_unit_price?: number | null;
   manual_note?: string | null;
+  // Agent research. Written by the backend only.
+  research_status: ResearchStatus;
+  research_started_at: string | null;
+  /** Identifies the research run the line is waiting on or last finished. */
+  research_run_id: string | null;
+  /** Why research ended with no sources, or why it failed. */
+  research_note: string | null;
+  /** Google's search-suggestions HTML, shown with agent-found sources. */
+  research_search_suggestions: string | null;
   // Computed by the backend
   /** Median of the source prices, whether or not it has been overridden. */
   suggested_unit_price: number | null;
@@ -209,6 +220,8 @@ export interface EstimateLine extends EstimateLineInput {
   price_basis: PriceBasis | null;
   extended_price: number | null;
   priced: boolean;
+  /** The line's source prices are far enough apart that one is probably for a different item. */
+  sources_disagree: boolean;
 }
 
 export interface EstimateResponse {
@@ -226,6 +239,13 @@ export interface EstimateResponse {
 export interface EstimateSeedRequest {
   quote_id?: string | null;
   replace?: boolean;
+}
+
+export interface ResearchRequest {
+  /** Omit to research every line that qualifies. */
+  line_ids?: string[];
+  /** Research again a line that already has agent-found sources. */
+  force?: boolean;
 }
 
 // Package types --------------------------------------------------------------
@@ -338,4 +358,6 @@ export interface HealthResponse {
   environment: string;
   checks: Record<string, boolean>;
   llm_provider: string;
+  /** 'agent' when the backend can research prices itself. */
+  research_mode: 'agent' | 'manual';
 }

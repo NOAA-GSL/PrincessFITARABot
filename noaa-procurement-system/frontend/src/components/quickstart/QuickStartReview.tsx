@@ -12,6 +12,7 @@ import { EstimateEditor } from '@/components/estimate/EstimateEditor';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
 import { toIsoDate } from '@/lib/dates';
+import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
@@ -52,6 +53,7 @@ export function QuickStartReview({
   const estimateQuery = useEstimate(intakeId);
   const estimateTotal = estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
   const estimateReady = estimateTotal !== null;
+  const researching = isResearching(estimateQuery.data);
   // The total describes the last saved state; wait for edits in flight to land.
   const estimateSaving = useEstimateIsSaving(intakeId);
 
@@ -125,8 +127,9 @@ export function QuickStartReview({
       </Link>
       <h1 className="text-2xl font-bold text-gray-900">Review and generate</h1>
       <p className="text-sm text-gray-600">
-        We pre-filled this from your quote and team defaults. Edit anything that's wrong, price the
-        estimate from independent sources, then Generate.
+        {researching
+          ? "We pre-filled this from your quote and team defaults. Prices are being researched now and fill in below as they arrive. Edit anything that's wrong in the meantime."
+          : "We pre-filled this from your quote and team defaults. Edit anything that's wrong, price the estimate from independent sources, then Generate."}
       </p>
 
       {/* Card 1 — Derived intake */}
@@ -417,7 +420,9 @@ export function QuickStartReview({
           <span className="text-xs text-gray-500">
             {estimateReady
               ? 'If you edited the quote, click "Save" in the quote card first.'
-              : 'Finish the cost estimate to enable Generate.'}
+              : researching
+                ? 'Prices are still being researched.'
+                : 'Finish the cost estimate to enable Generate.'}
           </span>
           <Button onClick={submit} disabled={isGenerating || gapsRemaining}>
             {isGenerating ? 'Generating…' : 'Generate package'}

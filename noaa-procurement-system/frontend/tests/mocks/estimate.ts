@@ -24,11 +24,17 @@ export function makeLine(overrides: Partial<EstimateLine> = {}): EstimateLine {
     sources: [],
     manual_unit_price: null,
     manual_note: null,
+    research_status: 'idle',
+    research_started_at: null,
+    research_run_id: null,
+    research_note: null,
+    research_search_suggestions: null,
     suggested_unit_price: null,
     selected_unit_price: null,
     price_basis: null,
     extended_price: null,
     priced: false,
+    sources_disagree: false,
     ...overrides,
   };
 }
@@ -56,7 +62,8 @@ export function makeEstimate(overrides: Partial<EstimateResponse> = {}): Estimat
     updated_at: '2026-10-01T00:00:00+00:00',
     revision: 1,
     base_year_total: lines.reduce((sum, l) => sum + (l.extended_price ?? 0), 0),
-    ready: lines.length > 0 && lines.every((l) => l.priced),
+    // As on the backend: not ready while any line is still being researched.
+    ready: lines.length > 0 && lines.every((l) => l.priced && l.research_status !== 'running'),
     ...overrides,
   };
 }

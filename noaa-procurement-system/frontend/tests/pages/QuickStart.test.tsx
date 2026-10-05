@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
-import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
+import { makeEstimate, makeLine, makePricedLine, makeSource } from '../mocks/estimate';
 import QuickStart from '@/pages/QuickStart';
 import { toast } from '@/lib/toast';
 
@@ -54,15 +54,27 @@ const fullExtraction = {
 // The client of the most recent render, for tests that look at or prime the cache.
 let qc: QueryClient;
 
-function withProviders(initialPath = '/quick-start', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+// Lets a test leave the page while the rest of the app stays mounted.
+function LeaveButton() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate('/elsewhere')}>Leave</button>;
+}
+
+function withProviders(
+  initialPath = '/quick-start',
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  pageProps: React.ComponentProps<typeof QuickStart> = {},
+) {
   qc = client;
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
+        <LeaveButton />
         <Routes>
-          <Route path="/quick-start" element={<QuickStart />} />
+          <Route path="/quick-start" element={<QuickStart {...pageProps} />} />
           <Route path="/new/:intakeId/items" element={<div>WIZARD ITEMS</div>} />
           <Route path="/packages/:id" element={<div>PACKAGE DETAILS</div>} />
+          <Route path="/elsewhere" element={<div>ELSEWHERE</div>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -438,5 +450,118 @@ describe('QuickStart page — estimate cached under a reused intake id', () => {
 
     expect(await screen.findByText(/wizard items/i)).toBeVisible();
     expect(qc.getQueryData(['estimate', 'PR-QS-1'])).toBeUndefined();
+  });
+});
+
+describe('QuickStart page — agent research', () => {
+  const agentHealth = () => http.get(`${API}/health`, () => HttpResponse.json({
+    status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
+    llm_provider: 'gemini', research_mode: 'agent',
+  }));
+  // What seeding returns in agent mode, and what a later read finds.
+  const researching = makeEstimate({
+    lines: [makeLine({ research_status: 'running' })], seeded_from_quote_id: 'q-qs-1',
+  });
+  const researched = makeEstimate({
+    lines: [makePricedLine({ research_status: 'done', sources: [makeSource({ found_by: 'agent' })] })],
+    seeded_from_quote_id: 'q-qs-1', revision: 2,
+  });
+  // Check on research every few milliseconds instead of every two seconds.
+  const fastWait = { researchWait: { pollMs: 20 } };
+  const researchHint = /looking up independent prices for each item/i;
+
+  it('shows the research step, then opens the review screen with the priced estimate', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      agentHealth(),
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => HttpResponse.json(researching)),
+      http.get(`${API}/estimates/PR-QS-1`, async () => {
+        await held;
+        return HttpResponse.json(researched);
+      }),
+    );
+    withProviders('/quick-start', undefined, fastWait);
+    await start();
+
+    // The hint shows only while the research step is the active one.
+    expect(await screen.findByText(researchHint)).toBeVisible();
+    expect(screen.getByText('Researching prices')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: /review and generate/i })).not.toBeInTheDocument();
+
+    release();
+    expect(await screen.findByRole('heading', { name: /review and generate/i })).toBeVisible();
+    expect(await screen.findByText(/estimate is ready/i)).toBeVisible();
+    expect(screen.getByText('$100.00 each')).toBeVisible();
+  });
+
+  it('saves the intake and links the quote before it waits for research', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const events: string[] = [];
+    let firstPut: any = null;
+    server.use(
+      agentHealth(),
+      // Listed before the shared handlers so it wins for the intake update.
+      http.put(`${API}/intake/PR-QS-1`, async ({ request }) => {
+        events.push('save');
+        firstPut ??= await request.json();
+        return HttpResponse.json(intakeResp);
+      }),
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => HttpResponse.json(researching)),
+      http.get(`${API}/estimates/PR-QS-1`, async () => {
+        events.push('check');
+        await held;
+        return HttpResponse.json(researched);
+      }),
+    );
+    withProviders('/quick-start', undefined, fastWait);
+    await start();
+
+    await waitFor(() => expect(events).toContain('check'));
+    // Still waiting on research: a reload now must find a complete draft.
+    expect(screen.getByText(researchHint)).toBeVisible();
+    expect(events[0]).toBe('save');
+    expect(firstPut).toMatchObject({ quote_id: 'q-qs-1', current_step: 3 });
+
+    release();
+    await screen.findByRole('heading', { name: /review and generate/i });
+  });
+
+  it('stops checking on research and does nothing more once the user leaves the page', async () => {
+    vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let checks = 0;
+    let saves = 0;
+    server.use(
+      agentHealth(),
+      http.put(`${API}/intake/PR-QS-1`, () => {
+        saves += 1;
+        return HttpResponse.json(intakeResp);
+      }),
+      ...reviewHandlers(),
+      http.post(`${API}/estimates/PR-QS-1/seed`, () => HttpResponse.json(researching)),
+      http.get(`${API}/estimates/PR-QS-1`, () => {
+        checks += 1;
+        return HttpResponse.json(researching);
+      }),
+    );
+    withProviders('/quick-start', undefined, fastWait);
+    await start();
+    await screen.findByText(researchHint);
+    await waitFor(() => expect(checks).toBeGreaterThan(0));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(await screen.findByText('ELSEWHERE')).toBeVisible();
+    // A check already on its way may still land.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settled = checks;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(checks).toBe(settled);
+    expect(saves).toBe(1);
+    expect(screen.getByText('ELSEWHERE')).toBeVisible();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

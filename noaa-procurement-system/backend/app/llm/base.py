@@ -1,8 +1,41 @@
 """Abstract base class for LLM providers."""
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.models import ExtractedQuoteData
+
+
+@dataclass
+class SearchCitation:
+    """A web page the provider's search returned.
+
+    ``domain`` is empty for a result that is not a web page or names no site.
+    Such a citation keeps its place in the list so that support indices stay
+    valid, and vouches for nothing.
+    """
+    domain: str
+    title: str | None = None
+    uri: str | None = None
+
+
+@dataclass
+class SearchSupport:
+    """A passage of the reply and the pages the search attributes it to."""
+    text: str
+    # Positions in SearchResult.citations.
+    citation_indices: list[int] = field(default_factory=list)
+
+
+@dataclass
+class SearchResult:
+    """The reply to a search-grounded prompt."""
+    text: str
+    citations: list[SearchCitation] = field(default_factory=list)
+    # HTML the search provider requires to be shown next to grounded results.
+    search_suggestions_html: str | None = None
+    # Which passages of the text the search itself ties to which citations.
+    supports: list[SearchSupport] = field(default_factory=list)
 
 
 class LLMProvider(ABC):
@@ -21,6 +54,15 @@ class LLMProvider(ABC):
     @abstractmethod
     def model_name(self) -> str:
         """Return the model name being used."""
+
+    @property
+    def supports_search(self) -> bool:
+        """True when :meth:`search` is implemented."""
+        return False
+
+    async def search(self, prompt: str) -> SearchResult:
+        """Answer ``prompt`` using live web search and report the pages used."""
+        raise NotImplementedError(f"{self.provider_name} does not support search")
 
     @abstractmethod
     async def extract_quote_data(self, pdf_text: str) -> ExtractedQuoteData:
