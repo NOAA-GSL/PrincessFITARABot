@@ -71,6 +71,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # pydantic pins pydantic-core exactly; it only moves when pydantic does
+      - dependency-name: "pydantic-core"
 
   # ---- Container base images ----
   # Covers node:22-alpine and nginx:1.27-alpine (frontend) and python:3.11-slim
