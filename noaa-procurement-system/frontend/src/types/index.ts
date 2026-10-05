@@ -7,6 +7,13 @@ export type RequirementType = 'IT' | 'Services' | 'Supplies';
 
 export type IntakeStatus = 'draft' | 'complete' | 'generated';
 
+/**
+ * What a procurement's package is priced from. "vendor_quote" is a deliberate,
+ * labelled opt-out of the independent estimate, honoured only where price
+ * research is manual. Mirrors backend/app/models/intake.py.
+ */
+export type IntakePriceBasis = 'independent_estimate' | 'vendor_quote';
+
 export interface IntakeData {
   // Required (set on create)
   requisition_number: string;
@@ -39,6 +46,7 @@ export interface IntakeData {
 
   // Cost. Derived from the intake's estimate by the backend when one exists.
   estimated_value?: string | null;
+  price_basis?: IntakePriceBasis | null;
   delivery_schedule?: string | null;
 
   // Compliance
@@ -290,6 +298,9 @@ export interface PackageResponse {
   // total from the estimate as it stood when the package was generated.
   vendor_name?: string | null;
   total_amount?: number | null;
+  // What the documents were priced from; packages generated before the
+  // estimate opt-out existed have none recorded.
+  price_basis?: IntakePriceBasis | null;
 }
 
 export interface PackageListResponse {
