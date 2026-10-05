@@ -294,6 +294,36 @@ describe('NewProcurement — Estimate step', () => {
     expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
   });
 
+  const QUOTE_Q1 = {
+    quote_id: 'q1', status: 'completed',
+    extracted_data: {
+      vendor_name: 'Acme', total_amount: 45000, currency: 'USD', confidence_score: 0.9, line_items: [],
+    },
+  };
+  const quoteQ1 = http.get(`${API}/quotes/q1`, () => HttpResponse.json(QUOTE_Q1));
+
+  it('lets an opted-out intake move on without a priced estimate', async () => {
+    server.use(
+      intakeHandler({ quote_id: 'q1', price_basis: 'vendor_quote' }),
+      estimateHandler(makeEstimate({ lines: [makeLine()], ready: false })),
+      quoteQ1,
+    );
+    renderRoute('/new/PR-1/estimate');
+    expect(await screen.findByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
+  });
+
+  it('offers the opt-out on the Estimate step in manual mode', async () => {
+    server.use(
+      intakeHandler({ quote_id: 'q1' }),
+      estimateHandler(makeEstimate({ lines: [makeLine()], ready: false })),
+      quoteQ1,
+    );
+    renderRoute('/new/PR-1/estimate');
+    await waitFor(() => expect(screen.getByRole('button', { name: /skip the independent estimate/i })).toBeEnabled());
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  });
+
   it('moves to Compliance when the estimate is ready', async () => {
     let put: any = null;
     server.use(

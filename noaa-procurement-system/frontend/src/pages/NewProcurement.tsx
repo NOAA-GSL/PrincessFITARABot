@@ -7,6 +7,7 @@ import { StepIndicator } from '@/components/wizard/StepIndicator';
 import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
 import { ComplianceForm, ComplianceFormValues } from '@/components/wizard/ComplianceForm';
 import { ItemsStep } from '@/components/wizard/ItemsStep';
+import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { EstimateStep } from '@/components/wizard/EstimateStep';
 import { GenerateStep } from '@/components/wizard/GenerateStep';
 import { Spinner } from '@/components/ui/Spinner';
@@ -37,6 +38,8 @@ export default function NewProcurement() {
   const createIntake = useCreateIntake();
   const updateIntake = useUpdateIntake(intakeId ?? '');
   const estimateMutations = useEstimateMutations(intakeId ?? '');
+  // An opted-out intake is priced from its quote, so the estimate need not be ready.
+  const priceBasis = useEffectivePriceBasis(intakeQuery.data?.data);
 
   if (intakeId && (intakeQuery.isPending || estimateQuery.isPending)) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
@@ -195,11 +198,12 @@ export default function NewProcurement() {
           isSubmitting={stepBusy}
         />
       )}
-      {step === 3 && estimate && (
+      {step === 3 && estimate && intake && (
         <EstimateStep
           intakeId={intakeId!}
-          quoteId={intake?.data.quote_id ?? null}
-          ready={estimate.ready}
+          quoteId={intake.data.quote_id ?? null}
+          intake={intake.data}
+          ready={estimate.ready || priceBasis === 'vendor_quote'}
           onNext={handleEstimateNext}
           onBack={() => navigate(currentStepToUrl(intakeId!, 2))}
           isSubmitting={updateIntake.isPending}
