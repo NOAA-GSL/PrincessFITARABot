@@ -26,6 +26,20 @@ const intakeHandler = (data: Record<string, unknown> = {}) =>
 const noEstimate = http.get(`${API}/estimates/PR-1`, () => new HttpResponse(null, { status: 404 }));
 const estimateHandler = (estimate = makeEstimate()) =>
   http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(estimate));
+// A realistic estimate endpoint: 404 until the seed call, the seeded estimate afterwards.
+const seededEstimate = (estimate: ReturnType<typeof makeEstimate>, onSeed: (body: unknown) => void) => {
+  let seeded = false;
+  return [
+    http.get(`${API}/estimates/PR-1`, () => seeded
+      ? HttpResponse.json(estimate)
+      : new HttpResponse(null, { status: 404 })),
+    http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
+      onSeed(await request.json());
+      seeded = true;
+      return HttpResponse.json(estimate);
+    }),
+  ];
+};
 const noQuotes = http.get(`${API}/quotes`, () => HttpResponse.json({ quotes: [], total: 0 }));
 
 // The client of the most recent render, for tests that look at or change the cache.
@@ -153,7 +167,8 @@ describe('NewProcurement — Items step', () => {
   it('lets a draft saved before estimates existed reuse its chosen quote', async () => {
     let seeded: unknown = null;
     server.use(
-      intakeHandler({ quote_id: 'q1', current_step: 4 }), noEstimate,
+      intakeHandler({ quote_id: 'q1', current_step: 4 }),
+      ...seededEstimate(makeEstimate({ seeded_from_quote_id: 'q1' }), (b) => { seeded = b; }),
       http.get(`${API}/quotes`, () => HttpResponse.json({
         quotes: [{
           quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
@@ -161,10 +176,6 @@ describe('NewProcurement — Items step', () => {
         }],
         total: 1,
       })),
-      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
-        seeded = await request.json();
-        return HttpResponse.json(makeEstimate({ seeded_from_quote_id: 'q1' }));
-      }),
       http.put(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ quote_id: 'q1', current_step: 3 }))),
     );
     // The old step-4 URL was Generate; the draft is sent to Items.
@@ -180,11 +191,8 @@ describe('NewProcurement — Items step', () => {
     let seeded: unknown = null;
     let put: any = null;
     server.use(
-      intakeHandler(), noEstimate, noQuotes,
-      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
-        seeded = await request.json();
-        return HttpResponse.json(makeEstimate({ lines: [] }));
-      }),
+      intakeHandler(), noQuotes,
+      ...seededEstimate(makeEstimate({ lines: [] }), (b) => { seeded = b; }),
       http.put(`${API}/intake/PR-1`, async ({ request }) => {
         put = await request.json();
         return HttpResponse.json(intakeResponse({ current_step: 3 }));
@@ -203,7 +211,8 @@ describe('NewProcurement — Items step', () => {
     let seeded: unknown = null;
     let put: any = null;
     server.use(
-      intakeHandler(), noEstimate,
+      intakeHandler(),
+      ...seededEstimate(makeEstimate({ seeded_from_quote_id: 'q1' }), (b) => { seeded = b; }),
       http.get(`${API}/quotes`, () => HttpResponse.json({
         quotes: [{
           quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
@@ -211,10 +220,6 @@ describe('NewProcurement — Items step', () => {
         }],
         total: 1,
       })),
-      http.post(`${API}/estimates/PR-1/seed`, async ({ request }) => {
-        seeded = await request.json();
-        return HttpResponse.json(makeEstimate({ seeded_from_quote_id: 'q1' }));
-      }),
       http.put(`${API}/intake/PR-1`, async ({ request }) => {
         put = await request.json();
         return HttpResponse.json(intakeResponse({ quote_id: 'q1', current_step: 3 }));
