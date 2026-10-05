@@ -2,7 +2,7 @@ import { Link } from 'react-router';
 import { Download, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Spinner } from '@/components/ui/Spinner';
-import { PackageStatusBadge } from '@/components/ui/Badge';
+import { PackageStatusBadge, PriceBasisBadge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/format';
 import type { PackageResponse } from '@/types';
 
@@ -39,7 +39,12 @@ export function PackagesTable({ packages, onDownload, onDelete, deletingIds }: P
               <Td className="font-medium text-noaa-blue">{p.requisition_number}</Td>
               <Td>{p.procurement_name}</Td>
               <Td className="text-gray-600">{p.vendor_name ?? '—'}</Td>
-              <Td className="text-gray-600">{formatCurrency(p.total_amount)}</Td>
+              <Td className="text-gray-600">
+                <div className="flex flex-col items-start gap-1">
+                  {formatCurrency(p.total_amount)}
+                  <PriceBasisBadge basis={p.price_basis} />
+                </div>
+              </Td>
               <Td><PackageStatusBadge status={p.status} /></Td>
               <Td className="text-gray-500">{formatDate(p.created_at)}</Td>
               <Td className="text-right whitespace-nowrap">

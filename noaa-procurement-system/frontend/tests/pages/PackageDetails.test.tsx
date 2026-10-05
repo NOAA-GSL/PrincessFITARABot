@@ -80,4 +80,13 @@ describe('PackageDetails page', () => {
     await waitFor(() => expect(screen.getByText('Documents')).toBeInTheDocument());
     expect(screen.getAllByLabelText('Loading').length).toBeGreaterThan(0);
   });
+
+  it('labels a package priced from the vendor quote', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, price_basis: 'vendor_quote' })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('Priced from vendor quote')).toBeInTheDocument();
+  });
 });

@@ -53,4 +53,14 @@ describe('PackagesTable', () => {
     renderTable([PKG]);
     expect(screen.getByRole('link', { name: /view/i })).toHaveAttribute('href', '/packages/pkg-PR-001');
   });
+
+  it('labels a package priced from the vendor quote', () => {
+    renderTable([{ ...PKG, price_basis: 'vendor_quote' }]);
+    expect(screen.getByText('Priced from vendor quote')).toBeInTheDocument();
+  });
+
+  it('shows no basis label otherwise', () => {
+    renderTable([PKG, { ...PKG, id: 'pkg-2', price_basis: 'independent_estimate' }]);
+    expect(screen.queryByText('Priced from vendor quote')).not.toBeInTheDocument();
+  });
 });
