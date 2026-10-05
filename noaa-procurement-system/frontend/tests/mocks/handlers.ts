@@ -42,11 +42,20 @@ const settingsHandlers = [
       environment: 'test',
       checks: { api: true },
       llm_provider: 'gemini',
+      research_mode: 'manual',
     })
   ),
 ];
 
 export const handlers = [
+  // By default an intake has no estimate. Tests that need one override this.
+  http.get(`${API}/estimates/:intakeId`, () =>
+    HttpResponse.json({ detail: 'Estimate not found' }, { status: 404 })
+  ),
+  // By default a quote cannot be loaded. Tests that need one override this.
+  http.get(`${API}/quotes/:quoteId`, () =>
+    HttpResponse.json({ detail: 'Quote not found' }, { status: 404 })
+  ),
   http.get(`${API}/intake`, () =>
     HttpResponse.json({ intakes: [], total: 0, page: 1, per_page: 20 })
   ),

@@ -9,6 +9,9 @@ from pydantic import ValidationError
 
 from app import defaults
 from app.config import Settings, get_settings
+from app.estimates import basis
+from app.estimates import store as estimate_store
+from app.estimates.quote_data import load_quote_extracted
 from app.models import (
     IntakeCreate,
     IntakeData,
@@ -17,6 +20,7 @@ from app.models import (
     IntakeUpdate,
     SuccessResponse,
 )
+from app.research import mode
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -45,6 +49,52 @@ def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
         json.dump(data, f, indent=2)
 
 
+def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
+    """Build the API response for a stored intake record.
+
+    ``estimated_value`` follows what the package is priced from: the quote
+    total while the intake is opted out of the independent estimate, otherwise
+    the estimate when there is one. The stored value is then ignored.
+    """
+    fields = {k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
+    if basis.effective_price_basis(data) == basis.VENDOR_QUOTE:
+        total = basis.quote_total(load_quote_extracted(output_dir, data.get("quote_id")))
+        fields["estimated_value"] = f"{total:.2f}" if total is not None else None
+    else:
+        has_estimate, value = estimate_store.derived_estimated_value(output_dir, data["id"])
+        if has_estimate:
+            fields["estimated_value"] = value
+    return IntakeResponse(
+        id=data["id"],
+        requisition_number=data["requisition_number"],
+        procurement_name=data["procurement_name"],
+        status=data.get("status", "draft"),
+        data=IntakeData(**fields),
+        created_at=data["created_at"],
+        updated_at=data["updated_at"],
+    )
+
+
+def _require_opt_out_allowed(data: dict, output_dir: Path) -> None:
+    """Opting out of the independent estimate is a 409 unless it can be honoured.
+
+    ``data`` is the intake as it will be saved, so a quote linked in the same
+    update counts.
+    """
+    if mode.effective_research_mode() != "manual":
+        raise HTTPException(
+            status_code=409,
+            detail="Prices are researched automatically here, so the independent "
+                   "estimate cannot be skipped.",
+        )
+    if not basis.quote_has_prices(load_quote_extracted(output_dir, data.get("quote_id"))):
+        raise HTTPException(
+            status_code=409,
+            detail="The independent estimate can only be skipped when the procurement "
+                   "has an analysed vendor quote with prices.",
+        )
+
+
 @router.get("/intake", response_model=IntakeListResponse)
 async def list_intakes(
     page: int = 1,
@@ -60,19 +110,7 @@ async def list_intakes(
         try:
             with intake_file.open("r") as f:
                 data = json.load(f)
-            records.append(
-                IntakeResponse(
-                    id=data["id"],
-                    requisition_number=data["requisition_number"],
-                    procurement_name=data["procurement_name"],
-                    status=data.get("status", "draft"),
-                    data=IntakeData(
-                        **{k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
-                    ),
-                    created_at=data["created_at"],
-                    updated_at=data["updated_at"],
-                )
-            )
+            records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
             continue
@@ -126,6 +164,9 @@ async def create_intake(
     }
 
     save_intake(intake_id, session_data, sessions_dir)
+    # The ID is the requisition number, so this may replace an earlier intake.
+    # A new intake starts with no estimate rather than inheriting the old one.
+    estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return IntakeResponse(
         id=intake_id,
@@ -147,15 +188,7 @@ async def get_intake(
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     data = load_intake(intake_id, sessions_dir)
 
-    return IntakeResponse(
-        id=data["id"],
-        requisition_number=data["requisition_number"],
-        procurement_name=data["procurement_name"],
-        status=data.get("status", "draft"),
-        data=IntakeData(**{k: v for k, v in data.items() if k not in ["id", "status", "created_at", "updated_at"]}),
-        created_at=data["created_at"],
-        updated_at=data["updated_at"],
-    )
+    return _intake_response(data, Path(settings.OUTPUT_DIR))
 
 
 @router.put("/intake/{intake_id}", response_model=IntakeResponse)
@@ -165,8 +198,10 @@ async def update_intake(
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Update intake session data."""
-    sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
+    previous_quote_id = data.get("quote_id")
 
     # Update with provided fields
     update_data = request.model_dump(exclude_unset=True)
@@ -174,19 +209,20 @@ async def update_intake(
         if value is not None:
             data[key] = value
 
+    # The opt-out is a decision about one quote. Choosing another one ends it
+    # unless the same update opts out again.
+    quote_changed = data.get("quote_id") != previous_quote_id
+    if quote_changed and request.price_basis is None:
+        data["price_basis"] = basis.INDEPENDENT_ESTIMATE
+
+    if request.price_basis == basis.VENDOR_QUOTE:
+        _require_opt_out_allowed(data, output_dir)
+
     data["updated_at"] = datetime.now(UTC).isoformat()
 
     save_intake(intake_id, data, sessions_dir)
 
-    return IntakeResponse(
-        id=data["id"],
-        requisition_number=data["requisition_number"],
-        procurement_name=data["procurement_name"],
-        status=data.get("status", "draft"),
-        data=IntakeData(**{k: v for k, v in data.items() if k not in ["id", "status", "created_at", "updated_at"]}),
-        created_at=data["created_at"],
-        updated_at=data["updated_at"],
-    )
+    return _intake_response(data, output_dir)
 
 
 @router.delete("/intake/{intake_id}", response_model=SuccessResponse)
@@ -202,5 +238,6 @@ async def delete_intake(
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
 
     intake_file.unlink()
+    estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return SuccessResponse(message=f"Intake session {intake_id} deleted")

@@ -1,0 +1,365 @@
+"""Independent cost estimate API endpoints."""
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import ValidationError
+
+from app.config import Settings, get_settings
+from app.estimates import store
+from app.estimates.merge import strip_prices
+from app.estimates.quote_data import load_quote_extracted
+from app.llm.factory import get_cached_llm_provider
+from app.models.estimate import (
+    Estimate,
+    EstimateLine,
+    EstimateLineCreate,
+    EstimateLineUpdate,
+    EstimateResponse,
+    EstimateSeedRequest,
+    PriceSource,
+    PriceSourceInput,
+    PriceSourceUpdate,
+    ResearchRequest,
+)
+from app.research import mode, runner
+
+router = APIRouter()
+
+
+def _new_id() -> str:
+    return uuid4().hex[:12]
+
+
+def _require_intake(intake_id: str, output_dir: Path) -> None:
+    if not (output_dir / "sessions" / f"intake-{intake_id}.json").exists():
+        raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+
+
+def _require_estimate(estimate: Estimate | None, intake_id: str) -> Estimate:
+    if estimate is None:
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    return estimate
+
+
+def _mutate_existing(
+    settings: Settings, intake_id: str, apply: Callable[[Estimate | None], Estimate]
+) -> EstimateResponse:
+    """Apply a change to an estimate that must already exist.
+
+    Checks existence before taking the lock so a request for an unknown intake
+    is a plain 404 and leaves no lock file behind.
+    """
+    output_dir = Path(settings.OUTPUT_DIR)
+    if not store.exists(output_dir, intake_id):
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    return EstimateResponse.from_estimate(store.mutate(output_dir, intake_id, apply))
+
+
+def _find_line(estimate: Estimate, line_id: str) -> EstimateLine:
+    for line in estimate.lines:
+        if line.id == line_id:
+            return line
+    raise HTTPException(status_code=404, detail=f"Estimate line not found: {line_id}")
+
+
+def _find_source(line: EstimateLine, source_id: str) -> PriceSource:
+    for source in line.sources:
+        if source.id == source_id:
+            return source
+    raise HTTPException(status_code=404, detail=f"Price source not found: {source_id}")
+
+
+def _validation_detail(error: ValidationError) -> str:
+    return "; ".join(e["msg"] for e in error.errors())
+
+
+def _schedule_research(
+    background_tasks: BackgroundTasks,
+    output_dir: Path,
+    estimate: Estimate,
+    line_ids: list[str],
+    run_id: str,
+) -> None:
+    """Research the lines marked for run ``run_id`` once the response has been sent."""
+    if not line_ids:
+        return
+    background_tasks.add_task(
+        runner.run,
+        output_dir,
+        estimate.intake_id,
+        line_ids,
+        run_id,
+        get_cached_llm_provider(),
+        runner.context_for(output_dir, estimate.intake_id, estimate),
+    )
+
+
+def _forget_agent_findings(line: EstimateLine, *, keep_manual_price: bool) -> None:
+    """Drop what the agent found for a line whose part number has changed.
+
+    Its sources are evidence for a different item. Sources the user entered
+    stay: the user is the one who changed the part number.
+    """
+    agent_sources = [s for s in line.sources if s.found_by == "agent"]
+    line.sources = [s for s in line.sources if s.found_by != "agent"]
+    line.research_search_suggestions = None
+    line.research_note = None
+    # A run in flight keeps the line: it will see the change and research the
+    # new part number instead of storing what it found for the old one.
+    if line.research_status != "running" or line.research_is_stale():
+        line.research_status = "idle"
+    if agent_sources and not line.sources and not keep_manual_price:
+        # Same rule as removing the last source: an override of a median that
+        # no longer exists must not turn into an "unsourced" price.
+        line.clear_manual_price()
+
+
+def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
+    """Build estimate lines from a quote's items. Prices are never copied."""
+    extracted = load_quote_extracted(output_dir, quote_id)
+    if extracted is None:
+        raise HTTPException(
+            status_code=404, detail=f"Quote not found or not yet analyzed: {quote_id}"
+        )
+
+    lines: list[EstimateLine] = []
+    for index, item in enumerate(extracted.get("line_items") or [], start=1):
+        description = str(item.get("description") or "").strip() or f"Item {index}"
+        try:
+            quantity = max(1, int(item.get("quantity") or 1))
+        except (TypeError, ValueError):
+            quantity = 1
+        part_number = item.get("part_number")
+        lines.append(EstimateLine(
+            id=_new_id(),
+            description=description,
+            part_number=str(part_number) if part_number not in (None, "") else None,
+            quantity=quantity,
+        ))
+
+    # A quote with no itemized list still names what is being bought.
+    if not lines:
+        description = strip_prices(
+            str(extracted.get("product_description") or extracted.get("product_name") or ""),
+            currency_only=True,
+        ).strip()
+        if description:
+            lines.append(EstimateLine(id=_new_id(), description=description))
+    return lines
+
+
+@router.get("/estimates/{intake_id}", response_model=EstimateResponse)
+def get_estimate(
+    intake_id: str,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Get an intake's estimate with computed totals."""
+    estimate = _require_estimate(store.load(Path(settings.OUTPUT_DIR), intake_id), intake_id)
+    return EstimateResponse.from_estimate(estimate)
+
+
+@router.post("/estimates/{intake_id}/seed", response_model=EstimateResponse)
+def seed_estimate(
+    intake_id: str,
+    request: EstimateSeedRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Create an estimate, from a quote's items or empty.
+
+    In agent mode an estimate seeded from a quote is researched straight away.
+    """
+    output_dir = Path(settings.OUTPUT_DIR)
+    _require_intake(intake_id, output_dir)
+    lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
+    research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
+    run_id = _new_id()
+    started: list[str] = []
+
+    def apply(current: Estimate | None) -> Estimate:
+        if current is not None and not request.replace:
+            raise HTTPException(
+                status_code=409,
+                detail="An estimate already exists for this intake. Pass replace=true to reset it.",
+            )
+        now = datetime.now(UTC).isoformat()
+        if research:
+            started.extend(runner.mark_running(lines, run_id))
+        return Estimate(
+            intake_id=intake_id,
+            lines=lines,
+            seeded_from_quote_id=request.quote_id,
+            created_at=now,
+            updated_at=now,
+        )
+
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
+    return EstimateResponse.from_estimate(estimate)
+
+
+@router.post("/estimates/{intake_id}/research", response_model=EstimateResponse)
+def start_research(
+    intake_id: str,
+    request: ResearchRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Start agent research on the estimate's unpriced lines, or on given lines."""
+    if mode.effective_research_mode() != "agent":
+        raise HTTPException(
+            status_code=409,
+            detail="Price research is not available with the configured LLM provider.",
+        )
+    output_dir = Path(settings.OUTPUT_DIR)
+    if not store.exists(output_dir, intake_id):
+        raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
+    run_id = _new_id()
+    started: list[str] = []
+
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        started.extend(runner.mark_running(
+            estimate.lines, run_id, line_ids=request.line_ids, force=request.force
+        ))
+        return estimate
+
+    estimate = store.mutate(output_dir, intake_id, apply)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
+    return EstimateResponse.from_estimate(estimate)
+
+
+@router.post("/estimates/{intake_id}/lines", response_model=EstimateResponse)
+def add_line(
+    intake_id: str,
+    request: EstimateLineCreate,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Add a line to the estimate."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        estimate.lines.append(EstimateLine(id=_new_id(), **request.model_dump()))
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.patch("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
+def update_line(
+    intake_id: str,
+    line_id: str,
+    request: EstimateLineUpdate,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Edit a line, including its manual price and note."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        line = _find_line(estimate, line_id)
+        changes = request.model_dump(exclude_unset=True)
+        merged = {**line.model_dump(), **changes}
+        try:
+            updated = EstimateLine.model_validate(merged)
+        except ValidationError as e:
+            raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.part_number or "").strip() != (line.part_number or "").strip():
+            _forget_agent_findings(updated, keep_manual_price="manual_unit_price" in changes)
+        estimate.lines[estimate.lines.index(line)] = updated
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.delete("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
+def delete_line(
+    intake_id: str,
+    line_id: str,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Remove a line from the estimate."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        estimate.lines.remove(_find_line(estimate, line_id))
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.post(
+    "/estimates/{intake_id}/lines/{line_id}/sources", response_model=EstimateResponse
+)
+def add_source(
+    intake_id: str,
+    line_id: str,
+    request: PriceSourceInput,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Add a cited price source to a line."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        line = _find_line(estimate, line_id)
+        if not line.sources and line.manual_unit_price is not None:
+            # A price entered because no source could be found is superseded by
+            # the first real source; its reason is no longer true.
+            line.clear_manual_price()
+        line.sources.append(PriceSource(id=_new_id(), found_by="user", **request.model_dump()))
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.patch(
+    "/estimates/{intake_id}/lines/{line_id}/sources/{source_id}",
+    response_model=EstimateResponse,
+)
+def update_source(
+    intake_id: str,
+    line_id: str,
+    source_id: str,
+    request: PriceSourceUpdate,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Edit a price source."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        line = _find_line(estimate, line_id)
+        source = _find_source(line, source_id)
+        merged = {**source.model_dump(), **request.model_dump(exclude_unset=True)}
+        try:
+            updated = PriceSource.model_validate(merged)
+        except ValidationError as e:
+            raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
+        if (updated.unit_price, updated.reference) != (source.unit_price, source.reference):
+            # Whoever changes the price or where it is cited now vouches for
+            # it, so a later research run must not replace it.
+            updated.found_by = "user"
+        line.sources[line.sources.index(source)] = updated
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.delete(
+    "/estimates/{intake_id}/lines/{line_id}/sources/{source_id}",
+    response_model=EstimateResponse,
+)
+def delete_source(
+    intake_id: str,
+    line_id: str,
+    source_id: str,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Remove a price source from a line."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        line = _find_line(estimate, line_id)
+        line.sources.remove(_find_source(line, source_id))
+        if not line.sources and line.manual_unit_price is not None:
+            # An override of a median that no longer exists would otherwise turn
+            # into an "unsourced" price carrying the override's note as its reason.
+            line.clear_manual_price()
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)

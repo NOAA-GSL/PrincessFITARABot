@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCurrency, formatDate, formatFileSize } from '@/lib/format';
+import { formatCurrency, formatDate, formatEstimatedValue, formatFileSize } from '@/lib/format';
 
 describe('formatCurrency', () => {
   it('formats whole-dollar values', () => {
@@ -13,6 +13,22 @@ describe('formatCurrency', () => {
   });
   it('returns em-dash for undefined', () => {
     expect(formatCurrency(undefined)).toBe('—');
+  });
+});
+
+describe('formatEstimatedValue', () => {
+  it('formats the backend string as currency', () => {
+    expect(formatEstimatedValue('12200.00')).toBe('$12,200.00');
+    expect(formatEstimatedValue('5000')).toBe('$5,000.00');
+    expect(formatEstimatedValue('1,234.5')).toBe('$1,234.50');
+  });
+  it('returns em-dash for empty values', () => {
+    expect(formatEstimatedValue(null)).toBe('—');
+    expect(formatEstimatedValue(undefined)).toBe('—');
+    expect(formatEstimatedValue('')).toBe('—');
+  });
+  it('falls back to the raw text when it is not a number', () => {
+    expect(formatEstimatedValue('about 5k')).toBe('$about 5k');
   });
 });
 

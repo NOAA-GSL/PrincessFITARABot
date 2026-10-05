@@ -1,24 +1,30 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { server } from '../../mocks/server';
+import { makeEstimate, makeLine, makePricedLine } from '../../mocks/estimate';
 import { QuickStartReview } from '@/components/quickstart/QuickStartReview';
-import type { IntakeData, ExtractedQuoteData } from '@/types';
+import type { EstimateResponse, IntakeData, ExtractedQuoteData } from '@/types';
+
+const API = '*/api';
 
 const intakeFull: IntakeData = {
   requisition_number: 'PR-1',
   procurement_name: 'Widgets',
   contract_type: 'FFP',
   requirement_type: 'IT',
-  current_step: 4,
+  current_step: 3,
   ird_number: '',
   ict_item_name: 'Widgets',
   system_name: 'Widgets',
-  estimated_value: '45000',
+  estimated_value: '200.00',
   base_year_start: '2026-06-01',
   base_year_end: '2027-05-31',
   delivery_schedule: '2026-06-01',
-  itia_number: 'ITIA-0-26-0001',
+  itia_number: '',
   fisma_id: 'NOAA3500',
   contact_name: 'Jenny Fox',
   contact_phone: '720-582-3707',
@@ -40,45 +46,96 @@ const quoteFull: ExtractedQuoteData = {
   confidence_score: 0.9,
 };
 
-function renderReview(props: Partial<React.ComponentProps<typeof QuickStartReview>> = {}) {
+const readyEstimate = makeEstimate({ lines: [makePricedLine()] }); // total $200.00
+const unreadyEstimate = makeEstimate({ lines: [makeLine()] });
+
+function renderReview(
+  props: Partial<React.ComponentProps<typeof QuickStartReview>> = {},
+  estimate: EstimateResponse = readyEstimate,
+) {
+  server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(estimate)));
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Lets a test change the estimate after mount, as an edit in the editor would.
+  setEstimate = (next) => act(() => { qc.setQueryData(['estimate', 'PR-1'], next); });
   return render(
-    <MemoryRouter>
-      <QuickStartReview
-        intakeId="PR-1"
-        quoteId="q1"
-        intake={intakeFull}
-        quote={quoteFull}
-        gaps={[]}
-        onGenerate={vi.fn()}
-        isGenerating={false}
-        {...props}
-      />
-    </MemoryRouter>,
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>
+        <QuickStartReview
+          intakeId="PR-1"
+          quoteId="q1"
+          intake={intakeFull}
+          quote={quoteFull}
+          gaps={[]}
+          onGenerate={vi.fn()}
+          isGenerating={false}
+          {...props}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
+let setEstimate: (next: EstimateResponse) => void = () => {};
+
+const generateButton = () => screen.getByRole('button', { name: /generate package/i });
+
 describe('QuickStartReview', () => {
-  it('renders both cards with derived values', () => {
+  it('renders the intake, estimate and quote cards', async () => {
     renderReview();
     // Multiple inputs hold 'Widgets' (procurement_name, ict_item_name, system_name) — assert all are present.
     expect(screen.getAllByDisplayValue('Widgets').length).toBeGreaterThanOrEqual(3);
-    // Both intake.estimated_value and quote.total_amount are 45000 — at least one input shows it.
-    expect(screen.getAllByDisplayValue('45000').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByDisplayValue('Acme')).toBeInTheDocument();
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
   });
 
-  it('enables Generate when no gaps', () => {
+  it('shows the estimate total as a read-only estimated value', async () => {
     renderReview();
-    expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
+    const field = screen.getByLabelText(/estimated value/i);
+    await waitFor(() => expect(field).toHaveValue('$200.00'));
+    expect(field).toBeDisabled();
   });
 
-  it('disables Generate when gaps are present', () => {
-    renderReview({ intake: { ...intakeFull, estimated_value: '' }, gaps: ['estimated_value'] });
-    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
+  it('enables Generate when there are no gaps and the estimate is ready', async () => {
+    renderReview();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+  });
+
+  it('keeps Generate disabled while the estimate is not ready', async () => {
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByText(/finish the cost estimate to enable generate/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/estimated value/i)).toHaveValue('');
+  });
+
+  it('holds Generate until an estimate change has been saved', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    renderReview();
+    server.use(http.patch(`${API}/estimates/PR-1/lines/l1`, async () => {
+      await held;
+      return HttpResponse.json(readyEstimate);
+    }));
+    const user = userEvent.setup();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+
+    await user.click(screen.getByRole('button', { name: /show details for rack server/i }));
+    await user.click(screen.getByRole('button', { name: /save item/i }));
+    // The estimate on screen still says ready; only the save in flight holds Generate.
+    await waitFor(() => expect(generateButton()).toBeDisabled());
+
+    release();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+  });
+
+  it('disables Generate when gaps are present', async () => {
+    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
   });
 
   it('shows gap marker text on flagged intake field', () => {
-    renderReview({ gaps: ['estimated_value'] });
+    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
     expect(screen.getByText(/extraction didn't find this/i)).toBeInTheDocument();
   });
 
@@ -93,27 +150,26 @@ describe('QuickStartReview', () => {
     expect(link).toHaveAttribute('href', '/new/PR-1');
   });
 
-  it('calls onGenerate with current form values when Generate clicked', async () => {
+  it('calls onGenerate with current form values, without estimated_value', async () => {
     const onGenerate = vi.fn();
     renderReview({ onGenerate });
-    await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
     expect(onGenerate).toHaveBeenCalledOnce();
     const arg = onGenerate.mock.calls[0][0];
     expect(arg.intake.procurement_name).toBe('Widgets');
+    expect(arg.intake).not.toHaveProperty('estimated_value');
     expect(arg.quote.vendor_name).toBe('Acme');
     expect(arg.intakeDirty).toBe(false);
     expect(arg.quoteDirty).toBe(false);
   });
 
   it('enables Generate after the user fills a gap-marker intake field', async () => {
-    renderReview({
-      intake: { ...intakeFull, estimated_value: '' },  // gap field empty
-      gaps: ['estimated_value'],
-    });
-    expect(screen.getByRole('button', { name: /generate package/i })).toBeDisabled();
-    // Fill the field
-    await userEvent.type(screen.getByLabelText(/estimated value/i), '1234');
-    expect(screen.getByRole('button', { name: /generate package/i })).toBeEnabled();
+    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/base year start/i), '2026-06-01');
+    await waitFor(() => expect(generateButton()).toBeEnabled());
   });
 
   it('marks intakeDirty when an intake field is edited', async () => {
@@ -122,12 +178,180 @@ describe('QuickStartReview', () => {
     const titleInput = screen.getByLabelText(/procurement title/i);
     await userEvent.clear(titleInput);
     await userEvent.type(titleInput, 'New Title');
-    await userEvent.click(screen.getByRole('button', { name: /generate package/i }));
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
     expect(onGenerate.mock.calls[0][0].intakeDirty).toBe(true);
   });
 
-  it('shows a reminder to save quote edits before generating', () => {
+  it('shows a reminder to save quote edits before generating', async () => {
     renderReview();
-    expect(screen.getByText(/click "save" in the quote card/i)).toBeInTheDocument();
+    expect(await screen.findByText(/click "save" in the quote card/i)).toBeInTheDocument();
+  });
+
+  const QUOTE_RESP = { quote_id: 'q1', status: 'completed', extracted_data: quoteFull };
+  const quoteQ1 = http.get(`${API}/quotes/q1`, () => HttpResponse.json(QUOTE_RESP));
+
+  it('enables Generate for an opted-out intake without a priced estimate', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    expect(await screen.findByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByText(/priced from the vendor quote/i, { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('shows the quote total as the estimated value when opted out', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$45,000.00');
+  });
+
+  it('does not send the price basis with the review form', async () => {
+    const onGenerate = vi.fn();
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' }, onGenerate }, unreadyEstimate);
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.setup().click(generateButton());
+    await waitFor(() => expect(onGenerate).toHaveBeenCalled());
+    expect(onGenerate.mock.calls[0][0].intake).not.toHaveProperty('price_basis');
+  });
+
+  it('shows the saved quote edit in the summary as well as the estimated value', async () => {
+    server.use(quoteQ1);
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    const region = await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    const user = userEvent.setup();
+    const total = screen.getByLabelText(/total amount/i);
+    await user.clear(total);
+    await user.type(total, '50000');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$50,000.00'));
+    expect(region).toHaveTextContent('$50,000.00');
+  });
+
+  it('says the quote has no prices when an opted-out quote loses them', async () => {
+    server.use(quoteQ1);
+    renderReview({
+      intake: { ...intakeFull, price_basis: 'vendor_quote' },
+      quote: { ...quoteFull, total_amount: null, line_items: [] },
+    }, unreadyEstimate);
+    await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(generateButton()).toBeDisabled();
+    // Once in the summary, once in the Generate footer.
+    expect(screen.getAllByText(/the quote has no prices to price from/i)).toHaveLength(2);
+  });
+
+  it('keeps Generate disabled while a switch back to an independent estimate is in flight', async () => {
+    server.use(
+      quoteQ1,
+      http.put(`${API}/intake/PR-1`, async () => {
+        await delay(300);
+        return HttpResponse.json({
+          id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'Widgets', status: 'draft',
+          data: { ...intakeFull, price_basis: 'independent_estimate' },
+          created_at: '2026-01-01', updated_at: '2026-01-01',
+        });
+      }),
+    );
+    renderReview({ intake: { ...intakeFull, price_basis: 'vendor_quote' } }, unreadyEstimate);
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /use an independent estimate instead/i }));
+
+    await waitFor(() => expect(generateButton()).toBeDisabled());
+    // The prop is static here, so once the PUT lands the screen is opted out again.
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+  });
+
+  it('keeps Generate disabled for an unpriced estimate that is not opted out', async () => {
+    server.use(quoteQ1);
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: /skip the independent estimate/i })).toBeInTheDocument();
+  });
+});
+
+describe('QuickStartReview — while prices are being researched', () => {
+  const researching = makeEstimate({ lines: [makeLine({ research_status: 'running' })] });
+
+  it('says so in the intro and beside Generate instead of asking the user to price the estimate', async () => {
+    renderReview({}, researching);
+
+    expect(await screen.findByText(/prices are being researched now/i)).toBeInTheDocument();
+    expect(screen.getByText('Prices are still being researched.')).toBeInTheDocument();
+    expect(screen.queryByText(/price the estimate from independent sources/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/finish the cost estimate to enable generate/i)).not.toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+  });
+
+  it('goes back to the usual wording when research ends with a line unpriced', async () => {
+    renderReview({}, researching);
+    await screen.findByText(/prices are being researched now/i);
+
+    setEstimate(makeEstimate({
+      revision: 2,
+      lines: [makeLine({ research_status: 'done', research_note: 'No independent pricing found' })],
+    }));
+
+    expect(await screen.findByText(/finish the cost estimate to enable generate/i)).toBeInTheDocument();
+    expect(screen.getByText(/price the estimate from independent sources/i)).toBeInTheDocument();
+    expect(screen.queryByText(/prices are being researched now/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('QuickStartReview — ITIA auto-fill', () => {
+  // Threshold and default number come from the msw SAMPLE_DEFAULTS.itia (150_000).
+  it('fills the default ITIA number when the estimate total is at or below the threshold', async () => {
+    renderReview();
+    await waitFor(() => expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-0-26-0001'));
+  });
+
+  it('leaves ITIA empty when the estimate total is above the threshold', async () => {
+    const big = makeEstimate({
+      lines: [makePricedLine({ selected_unit_price: 100_000, extended_price: 200_000 })],
+    });
+    renderReview({}, big);
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200,000.00'));
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
+  });
+
+  it('leaves ITIA empty while the estimate is not ready', async () => {
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
+  });
+
+  it('does not overwrite an ITIA number the intake already has', async () => {
+    renderReview({ intake: { ...intakeFull, itia_number: 'ITIA-9-26-0042' } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-9-26-0042');
+  });
+
+  it('does not overwrite an ITIA number the user typed when the total changes', async () => {
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    await userEvent.type(screen.getByLabelText(/itia number/i), 'ITIA-MINE');
+
+    // The estimate becomes ready under the threshold; an untouched field would
+    // now be filled with the default.
+    setEstimate(readyEstimate);
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200.00'));
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-MINE');
+  });
+
+  it('follows the total as it changes: default below the threshold, empty above it', async () => {
+    renderReview({}, unreadyEstimate);
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
+
+    setEstimate(readyEstimate);
+    await waitFor(() => expect(screen.getByLabelText(/itia number/i)).toHaveValue('ITIA-0-26-0001'));
+
+    setEstimate(makeEstimate({
+      lines: [makePricedLine({ selected_unit_price: 100_000, extended_price: 200_000 })],
+    }));
+    await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200,000.00'));
+    expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
   });
 });

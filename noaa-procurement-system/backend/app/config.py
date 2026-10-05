@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     GOOGLE_APPLICATION_CREDENTIALS: str | None = None
     OLLAMA_BASE_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "llama3.2"
+    # Price research for the independent estimate: agent | off. "agent" takes
+    # effect only when the LLM provider supports search (Gemini on Vertex AI).
+    RESEARCH_MODE: str = "agent"
 
     # File paths
     TEMPLATES_DIR: str = "/app/templates"

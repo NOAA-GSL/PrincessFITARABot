@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { WizardNav } from './WizardNav';
+import { formatEstimatedValue } from '@/lib/format';
 import type { IntakeData } from '@/types';
 
 interface GenerateStepProps {
@@ -25,7 +26,7 @@ export function GenerateStep({ intake, onBack, onGenerate, isSubmitting }: Gener
             <dt className="text-gray-500">Procurement name</dt><dd className="text-gray-900">{intake.procurement_name}</dd>
             <dt className="text-gray-500">Contract / Requirement</dt><dd className="text-gray-900">{intake.contract_type} / {intake.requirement_type}</dd>
             {intake.estimated_value && (<>
-              <dt className="text-gray-500">Estimated value</dt><dd className="text-gray-900">${intake.estimated_value}</dd>
+              <dt className="text-gray-500">Estimated value</dt><dd className="text-gray-900">{formatEstimatedValue(intake.estimated_value)}</dd>
             </>)}
           </dl>
         </CardBody>

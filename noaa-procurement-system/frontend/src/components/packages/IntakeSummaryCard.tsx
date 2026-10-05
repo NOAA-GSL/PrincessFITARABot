@@ -2,7 +2,7 @@
 import { Link } from 'react-router';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, formatEstimatedValue } from '@/lib/format';
 import type { IntakeData, PackageResponse } from '@/types';
 
 interface Props {
@@ -39,12 +39,12 @@ export function IntakeSummaryCard({ intakeId, intake, isLoading, pkg }: Props) {
             <dd className="text-gray-900">{intake.contract_type} / {intake.requirement_type}</dd>
 
             <dt className="text-gray-500">Estimated value</dt>
-            <dd className="text-gray-900">{intake.estimated_value ? `$${intake.estimated_value}` : '—'}</dd>
+            <dd className="text-gray-900">{formatEstimatedValue(intake.estimated_value)}</dd>
 
             <dt className="text-gray-500">Vendor</dt>
             <dd className="text-gray-900">{pkg.vendor_name ?? '—'}</dd>
 
-            <dt className="text-gray-500">Quote total</dt>
+            <dt className="text-gray-500">Total at generation</dt>
             <dd className="text-gray-900">{formatCurrency(pkg.total_amount)}</dd>
 
             <dt className="text-gray-500">Section 508</dt>

@@ -7,6 +7,13 @@ export type RequirementType = 'IT' | 'Services' | 'Supplies';
 
 export type IntakeStatus = 'draft' | 'complete' | 'generated';
 
+/**
+ * What a procurement's package is priced from. "vendor_quote" is a deliberate,
+ * labelled opt-out of the independent estimate, honoured only where price
+ * research is manual. Mirrors backend/app/models/intake.py.
+ */
+export type IntakePriceBasis = 'independent_estimate' | 'vendor_quote';
+
 export interface IntakeData {
   // Required (set on create)
   requisition_number: string;
@@ -14,7 +21,7 @@ export interface IntakeData {
   contract_type: ContractType;
   requirement_type: RequirementType;
 
-  // Wizard progress (added by PR 2)
+  // Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
   current_step?: number;
 
   // Contact information
@@ -37,8 +44,9 @@ export interface IntakeData {
   // "Services", "SMS". Empty/unset -> backend infers smart defaults.
   noaalink_categories?: string[] | null;
 
-  // Cost
+  // Cost. Derived from the intake's estimate by the backend when one exists, or from the quote total while opted out.
   estimated_value?: string | null;
+  price_basis?: IntakePriceBasis | null;
   delivery_schedule?: string | null;
 
   // Compliance
@@ -158,6 +166,96 @@ export interface QuoteListResponse {
   total: number;
 }
 
+// Estimate types -------------------------------------------------------------
+// Mirrors backend/app/models/estimate.py.
+
+export type SourceType =
+  | 'gsa_advantage'
+  | 'manufacturer_list'
+  | 'manufacturer_quote'
+  | 'commercial_catalog'
+  | 'prior_purchase'
+  | 'other';
+
+export type PriceBasis = 'median' | 'override' | 'unsourced';
+
+export type ResearchStatus = 'idle' | 'running' | 'done' | 'failed';
+
+export interface PriceSourceInput {
+  source_type: SourceType;
+  name: string;
+  reference: string;
+  unit_price: number;
+  as_of_date: string; // ISO date
+  note?: string | null;
+}
+
+export interface PriceSource extends PriceSourceInput {
+  id: string;
+  found_by: 'user' | 'agent';
+}
+
+export interface EstimateLineInput {
+  description: string;
+  part_number?: string | null;
+  manufacturer?: string | null;
+  quantity: number;
+}
+
+export interface EstimateLineUpdate extends Partial<EstimateLineInput> {
+  manual_unit_price?: number | null;
+  manual_note?: string | null;
+}
+
+export interface EstimateLine extends EstimateLineInput {
+  id: string;
+  sources: PriceSource[];
+  manual_unit_price?: number | null;
+  manual_note?: string | null;
+  // Agent research. Written by the backend only.
+  research_status: ResearchStatus;
+  research_started_at: string | null;
+  /** Identifies the research run the line is waiting on or last finished. */
+  research_run_id: string | null;
+  /** Why research ended with no sources, or why it failed. */
+  research_note: string | null;
+  /** Google's search-suggestions HTML, shown with agent-found sources. */
+  research_search_suggestions: string | null;
+  // Computed by the backend
+  /** Median of the source prices, whether or not it has been overridden. */
+  suggested_unit_price: number | null;
+  selected_unit_price: number | null;
+  price_basis: PriceBasis | null;
+  extended_price: number | null;
+  priced: boolean;
+  /** The line's source prices are far enough apart that one is probably for a different item. */
+  sources_disagree: boolean;
+}
+
+export interface EstimateResponse {
+  intake_id: string;
+  lines: EstimateLine[];
+  seeded_from_quote_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  /** Counts writes to the estimate: a higher revision is a later state. */
+  revision: number;
+  base_year_total: number;
+  ready: boolean;
+}
+
+export interface EstimateSeedRequest {
+  quote_id?: string | null;
+  replace?: boolean;
+}
+
+export interface ResearchRequest {
+  /** Omit to research every line that qualifies. */
+  line_ids?: string[];
+  /** Research again a line that already has agent-found sources. */
+  force?: boolean;
+}
+
 // Package types --------------------------------------------------------------
 
 export type PackageStatus =
@@ -196,9 +294,13 @@ export interface PackageResponse {
   completed_at?: string | null;
   download_url?: string | null;
 
-  // Summary fields populated by GET /packages from the linked quote
+  // Summary fields populated by GET /packages: vendor from the linked quote,
+  // total from the estimate as it stood when the package was generated.
   vendor_name?: string | null;
   total_amount?: number | null;
+  // What the documents were priced from; packages generated before the
+  // estimate opt-out existed have none recorded.
+  price_basis?: IntakePriceBasis | null;
 }
 
 export interface PackageListResponse {
@@ -267,4 +369,6 @@ export interface HealthResponse {
   environment: string;
   checks: Record<string, boolean>;
   llm_provider: string;
+  /** 'agent' when the backend can research prices itself. */
+  research_mode: 'agent' | 'manual';
 }

@@ -6,8 +6,9 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import defaults, files, health, intake, packages, quotes
+from app.api.routes import defaults, estimates, files, health, intake, packages, quotes
 from app.config import get_settings
+from app.research import mode
 
 # Configure logging
 logging.basicConfig(
@@ -26,6 +27,10 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.APP_NAME} v1.0.0")
     logger.info(f"Environment: {settings.APP_ENV}")
     logger.info(f"LLM Provider: {settings.LLM_PROVIDER}")
+    research_mode = mode.effective_research_mode()
+    logger.info(f"Price research: {research_mode}")
+    if settings.RESEARCH_MODE == "agent" and research_mode != "agent":
+        logger.warning("RESEARCH_MODE=agent but the LLM provider has no search; using manual entry")
 
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
@@ -62,6 +67,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=settings.API_V1_PREFIX, tags=["Health"])
     app.include_router(intake.router, prefix=settings.API_V1_PREFIX, tags=["Intake"])
     app.include_router(quotes.router, prefix=settings.API_V1_PREFIX, tags=["Quotes"])
+    app.include_router(estimates.router, prefix=settings.API_V1_PREFIX, tags=["Estimates"])
     app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
     app.include_router(files.router, prefix=settings.API_V1_PREFIX, tags=["Files"])
     app.include_router(defaults.router, prefix=settings.API_V1_PREFIX, tags=["Defaults"])

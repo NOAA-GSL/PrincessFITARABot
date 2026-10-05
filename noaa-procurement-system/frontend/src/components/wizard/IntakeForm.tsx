@@ -13,7 +13,6 @@ export interface IntakeFormValues {
   procurement_name: string;
   contract_type: ContractType;
   requirement_type: RequirementType;
-  estimated_value?: string;
   contact_name?: string;
   contact_phone?: string;
   contact_email?: string;
@@ -43,7 +42,6 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       procurement_name: initial?.procurement_name ?? '',
       contract_type: (initial?.contract_type as ContractType | undefined) ?? 'FFP',
       requirement_type: (initial?.requirement_type as RequirementType | undefined) ?? 'IT',
-      estimated_value: initial?.estimated_value ?? '',
       contact_name: initial?.contact_name ?? '',
       contact_phone: initial?.contact_phone ?? '',
       contact_email: initial?.contact_email ?? '',
@@ -92,9 +90,6 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
               </Select>
             </FormField>
           </div>
-          <FormField label="Estimated value" htmlFor="estimated_value" helpText="String per backend (e.g., '50000')">
-            <Input id="estimated_value" {...register('estimated_value')} />
-          </FormField>
         </CardBody>
       </Card>
 

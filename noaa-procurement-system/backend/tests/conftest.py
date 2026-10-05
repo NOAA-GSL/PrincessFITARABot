@@ -7,7 +7,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
+from app.llm.base import SearchResult
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests run in manual research mode unless they ask for ``agent_mode``.
+
+    Without this the mode would depend on whichever LLM provider the local
+    ``.env`` happens to configure. Redirect lookups are switched off as well so
+    no test reaches the network.
+    """
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "manual")
+    monkeypatch.setattr("app.research.findings.resolve_redirect", lambda uri: None)
 
 
 @pytest.fixture
@@ -35,3 +48,42 @@ def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generato
 def client(temp_output_dir: Path) -> TestClient:
     """FastAPI TestClient that uses the temp output dir."""
     return TestClient(app)
+
+
+class FakeSearchProvider:
+    """Stands in for an LLM provider that can search.
+
+    ``replies`` maps a piece of the prompt (a line's description is enough) to
+    the reply for it. A reply that is an exception is raised.
+    """
+    supports_search = True
+
+    def __init__(self) -> None:
+        self.replies: dict[str, SearchResult | Exception] = {}
+        self.prompts: list[str] = []
+
+    async def search(self, prompt: str) -> SearchResult:
+        self.prompts.append(prompt)
+        for needle, reply in self.replies.items():
+            if needle in prompt:
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+        return SearchResult(text="No reliable price found.")
+
+
+@pytest.fixture
+def fake_provider() -> FakeSearchProvider:
+    return FakeSearchProvider()
+
+
+@pytest.fixture
+def agent_mode(
+    monkeypatch: pytest.MonkeyPatch, fake_provider: FakeSearchProvider
+) -> FakeSearchProvider:
+    """Run the test with agent research on, backed by the fake provider."""
+    monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "agent")
+    monkeypatch.setattr(
+        "app.api.routes.estimates.get_cached_llm_provider", lambda: fake_provider
+    )
+    return fake_provider
