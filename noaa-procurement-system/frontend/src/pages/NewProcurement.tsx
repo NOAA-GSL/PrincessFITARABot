@@ -4,6 +4,8 @@ import { ArrowLeft } from 'lucide-react';
 import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
 import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
+import { useQuote } from '@/hooks/useQuotes';
+import { quoteHasPrices } from '@/lib/priceBasis';
 import { StepIndicator } from '@/components/wizard/StepIndicator';
 import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
 import { ComplianceForm, ComplianceFormValues } from '@/components/wizard/ComplianceForm';
@@ -38,8 +40,10 @@ export default function NewProcurement() {
   const createIntake = useCreateIntake();
   const updateIntake = useUpdateIntake(intakeId ?? '');
   const estimateMutations = useEstimateMutations(intakeId ?? '');
-  // An opted-out intake is priced from its quote, so the estimate need not be ready.
+  // An opted-out intake is priced from its quote, so the estimate need not be ready,
+  // as long as the quote has prices.
   const priceBasis = useEffectivePriceBasis(intakeQuery.data?.data);
+  const quoteQuery = useQuote(intakeQuery.data?.data.quote_id ?? undefined);
 
   if (intakeId && (intakeQuery.isPending || estimateQuery.isPending)) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
@@ -203,7 +207,7 @@ export default function NewProcurement() {
           intakeId={intakeId!}
           quoteId={intake.data.quote_id ?? null}
           intake={intake.data}
-          ready={estimate.ready || priceBasis === 'vendor_quote'}
+          ready={estimate.ready || (priceBasis === 'vendor_quote' && quoteHasPrices(quoteQuery.data?.extracted_data))}
           onNext={handleEstimateNext}
           onBack={() => navigate(currentStepToUrl(intakeId!, 2))}
           isSubmitting={updateIntake.isPending}

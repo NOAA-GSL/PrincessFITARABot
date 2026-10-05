@@ -65,7 +65,8 @@ class IntakeUpdate(BaseModel):
     noaalink_categories: list[str] | None = None
 
     # Cost information. When the intake has an estimate, estimated_value is
-    # derived from it on every read and any stored value is ignored.
+    # derived from it on every read (or from the quote total while opted out) and
+    # any stored value is ignored.
     estimated_value: str | None = None
     price_basis: IntakePriceBasis | None = None
     delivery_schedule: str | None = None

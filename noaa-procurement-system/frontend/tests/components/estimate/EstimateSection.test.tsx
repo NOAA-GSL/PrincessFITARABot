@@ -121,6 +121,15 @@ describe('EstimateSection', () => {
     expect(called).toBe(false);
   });
 
+  it('says so inside the summary when the opted-out quote has no prices', async () => {
+    server.use(unpricedEstimate, quoteHandler({
+      ...QUOTE, extracted_data: { ...QUOTE.extracted_data, total_amount: null, line_items: [] },
+    }));
+    renderSection({ ...INTAKE, price_basis: 'vendor_quote' });
+    const region = await screen.findByRole('region', { name: /priced from the vendor quote/i });
+    expect(region).toHaveTextContent(/the quote has no prices to price from/i);
+  });
+
   it('replaces the editor with the vendor-quote summary when opted out', async () => {
     server.use(unpricedEstimate, quoteHandler());
     renderSection({ ...INTAKE, price_basis: 'vendor_quote' });

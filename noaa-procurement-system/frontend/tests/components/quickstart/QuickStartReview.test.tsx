@@ -237,7 +237,8 @@ describe('QuickStartReview', () => {
     }, unreadyEstimate);
     await screen.findByRole('region', { name: /priced from the vendor quote/i });
     expect(generateButton()).toBeDisabled();
-    expect(screen.getByText(/the quote has no prices to price from/i)).toBeInTheDocument();
+    // Once in the summary, once in the Generate footer.
+    expect(screen.getAllByText(/the quote has no prices to price from/i)).toHaveLength(2);
   });
 
   it('keeps Generate disabled while a switch back to an independent estimate is in flight', async () => {

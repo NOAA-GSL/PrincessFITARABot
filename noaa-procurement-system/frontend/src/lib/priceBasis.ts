@@ -13,6 +13,10 @@ export function quoteTotal(quote: ExtractedQuoteData | null | undefined): number
   return total > 0 ? total : null;
 }
 
+/** Shown wherever an opted-out procurement's quote has nothing to price from. */
+export const NO_QUOTE_PRICES_MESSAGE =
+  'The quote has no prices to price from. Add them, or use an independent estimate.';
+
 /** True when an analysed quote has a positive total, stated or summed, to price from. */
 export function quoteHasPrices(quote: ExtractedQuoteData | null | undefined): boolean {
   return quoteTotal(quote) !== null;

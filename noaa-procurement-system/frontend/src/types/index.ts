@@ -44,7 +44,7 @@ export interface IntakeData {
   // "Services", "SMS". Empty/unset -> backend infers smart defaults.
   noaalink_categories?: string[] | null;
 
-  // Cost. Derived from the intake's estimate by the backend when one exists.
+  // Cost. Derived from the intake's estimate by the backend when one exists, or from the quote total while opted out.
   estimated_value?: string | null;
   price_basis?: IntakePriceBasis | null;
   delivery_schedule?: string | null;

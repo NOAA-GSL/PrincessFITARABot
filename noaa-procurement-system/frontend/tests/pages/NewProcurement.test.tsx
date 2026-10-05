@@ -313,6 +313,21 @@ describe('NewProcurement — Estimate step', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^next$/i })).toBeEnabled());
   });
 
+  it('keeps Next disabled for an opted-out intake whose quote has no prices', async () => {
+    server.use(
+      intakeHandler({ quote_id: 'q1', price_basis: 'vendor_quote' }),
+      estimateHandler(makeEstimate({ lines: [makeLine()], ready: false })),
+      http.get(`${API}/quotes/q1`, () => HttpResponse.json({
+        ...QUOTE_Q1,
+        extracted_data: { ...QUOTE_Q1.extracted_data, total_amount: null, line_items: [] },
+      })),
+    );
+    renderRoute('/new/PR-1/estimate');
+    await waitFor(() => expect(screen.getByRole('region', { name: /priced from the vendor quote/i })).toBeInTheDocument());
+    expect(screen.getByText(/the quote has no prices to price from/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  });
+
   it('moves an opted-out intake on to Compliance', async () => {
     let put: any = null;
     server.use(

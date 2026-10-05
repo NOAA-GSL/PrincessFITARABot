@@ -17,7 +17,7 @@ import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
-import { quoteTotal } from '@/lib/priceBasis';
+import { NO_QUOTE_PRICES_MESSAGE, quoteTotal } from '@/lib/priceBasis';
 import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
@@ -448,7 +448,7 @@ function generateStatus(
   if (optedOut) {
     return estimateReady
       ? `Priced from the vendor quote. ${saveReminder}`
-      : 'The quote has no prices to price from. Add them, or use an independent estimate.';
+      : NO_QUOTE_PRICES_MESSAGE;
   }
   if (estimateReady) return saveReminder;
   return researching ? 'Prices are still being researched.' : 'Finish the cost estimate to enable Generate.';

@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { Button } from '@/components/ui/Button';
 import { formatCurrency } from '@/lib/format';
-import { quoteHasPrices, quoteTotal, vendorQuoteStatement } from '@/lib/priceBasis';
+import { NO_QUOTE_PRICES_MESSAGE, quoteHasPrices, quoteTotal, vendorQuoteStatement } from '@/lib/priceBasis';
 import type { ExtractedQuoteData } from '@/types';
 
 const CONFIRM_OPT_OUT =
@@ -71,6 +71,7 @@ export function VendorQuoteSummary({ quote, busy, onUseEstimate }: VendorQuoteSu
         <dt className="text-gray-500">Quote total</dt>
         <dd className="text-gray-900" data-testid="quote-basis-total">{formatCurrency(quoteTotal(quote))}</dd>
       </dl>
+      {quoteTotal(quote) === null && <p className="text-sm text-amber-900">{NO_QUOTE_PRICES_MESSAGE}</p>}
       <p className="text-sm text-gray-700">The IGCE will say: "{vendorQuoteStatement(quote)}"</p>
       <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onUseEstimate}>
         Use an independent estimate instead
