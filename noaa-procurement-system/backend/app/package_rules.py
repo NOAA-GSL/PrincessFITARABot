@@ -40,6 +40,8 @@ def _sole_source(intake: Intake) -> tuple[bool, str | None]:
 def _section_508(intake: Intake) -> tuple[bool, str | None]:
     if intake.get("is_it_purchase"):
         return True, None
+    if intake.get("is_it_purchase") is None:
+        return False, "The IT purchase question has not been answered"
     return False, "Marked as not an IT purchase"
 
 

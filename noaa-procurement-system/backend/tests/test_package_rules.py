@@ -151,3 +151,10 @@ def test_validation_warnings() -> None:
     assert rules.validation_warnings(service) == ["Period of performance is incomplete."]
     assert rules.validation_warnings({**service, "no_period_of_performance": True}) == []
     assert rules.validation_warnings({**service, "base_year_end": "2027-05-31"}) == []
+
+
+def test_section_508_reason_when_the_it_question_is_unanswered() -> None:
+    for intake in ({**BASE, "is_it_purchase": None}, {k: v for k, v in BASE.items() if k != "is_it_purchase"}):
+        e = _by_key(rules.build_checklist(intake))["section_508"]
+        assert (e.applies, e.status) == (False, "not_applicable")
+        assert e.reason == "The IT purchase question has not been answered"
