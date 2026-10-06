@@ -82,8 +82,18 @@ describe('deriveIntake — quote-derived fields', () => {
     expect(out.delivery_schedule).toBe('2026-07-01');
   });
 
+  it('reads a month-name date from the quote', () => {
+    const out = callDerive({
+      kind: 'supply',
+      extracted: { ...fullExtraction, period_start: 'June 1, 2026', period_end: 'May 31, 2027' },
+    });
+    expect(out.base_year_start).toBe('2026-06-01');
+    expect(out.base_year_end).toBe('2027-05-31');
+    expect(out.delivery_schedule).toBe('2026-06-01');
+  });
+
   // A date input would show these as blank, so they are not stored as dates.
-  it.each(['Upon receipt of order', 'June 1, 2026', '02/30/2026'])(
+  it.each(['Upon receipt of order', 'TBD', '02/30/2026'])(
     'derives nothing from a period start of "%s"',
     (period_start) => {
       const out = callDerive({ kind: 'supply', extracted: { ...fullExtraction, period_start } });

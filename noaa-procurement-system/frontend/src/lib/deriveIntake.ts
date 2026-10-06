@@ -3,7 +3,7 @@
 // comes from the independent estimate, so it is not derived here.
 
 import type { ExtractedQuoteData, IntakeData, RequirementKind } from '@/types';
-import { strictIsoDate } from '@/lib/dates';
+import { strictIsoDate, toIsoDate } from '@/lib/dates';
 
 export interface DeriveIntakeInput {
   pr: string;
@@ -34,11 +34,12 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
   };
 
   if (extracted !== null) {
-    // Normalize to YYYY-MM-DD: the LLM returns MM/DD/YYYY but HTML date inputs
-    // require ISO format. A date that cannot be read is not derived at all: a
-    // date input would show it as blank while it still counted as filled in.
-    const isoStart = strictIsoDate(extracted.period_start);
-    const isoEnd = strictIsoDate(extracted.period_end);
+    // Normalize to YYYY-MM-DD: the LLM returns MM/DD/YYYY or a month name
+    // ("June 1, 2026") but HTML date inputs require ISO format. A date that
+    // cannot be read, or does not exist, is not derived at all: a date input
+    // would show it as blank while it still counted as filled in.
+    const isoStart = strictIsoDate(toIsoDate(extracted.period_start));
+    const isoEnd = strictIsoDate(toIsoDate(extracted.period_end));
     if (isoStart) out.base_year_start = isoStart;
     if (isoEnd) out.base_year_end = isoEnd;
     // A supply's delivery date defaults to the quote's start date. A service
