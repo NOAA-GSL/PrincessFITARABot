@@ -59,6 +59,12 @@ describe('PackagesTable', () => {
     expect(screen.getByText('Priced from vendor quote')).toBeInTheDocument();
   });
 
+  it('labels a package partly priced from the vendor quote', () => {
+    renderTable([{ ...PKG, price_basis: 'partly_vendor_quote' }]);
+    expect(screen.getByText('Partly priced from vendor quote')).toBeInTheDocument();
+    expect(screen.queryByText('Priced from vendor quote')).not.toBeInTheDocument();
+  });
+
   it('shows no basis label otherwise', () => {
     renderTable([PKG, { ...PKG, id: 'pkg-2', price_basis: 'independent_estimate' }]);
     expect(screen.queryByText('Priced from vendor quote')).not.toBeInTheDocument();

@@ -41,8 +41,14 @@ export function FileTypeBadge({ fileType }: { fileType: string }) {
   return <span className={clsx(BASE, classes)}>{fileType.toUpperCase()}</span>;
 }
 
-/** Shown only for a package priced from the vendor quote; the default basis needs no label. */
+const PRICE_BASIS_LABELS: Partial<Record<PackagePriceBasis, string>> = {
+  vendor_quote: 'Priced from vendor quote',
+  partly_vendor_quote: 'Partly priced from vendor quote',
+};
+
+/** Shown only when the vendor quote priced some or all of a package; the default basis needs no label. */
 export function PriceBasisBadge({ basis }: { basis: PackagePriceBasis | null | undefined }) {
-  if (basis !== 'vendor_quote') return null;
-  return <span className={clsx(BASE, 'whitespace-nowrap bg-amber-100 text-amber-800')}>Priced from vendor quote</span>;
+  const label = basis ? PRICE_BASIS_LABELS[basis] : undefined;
+  if (!label) return null;
+  return <span className={clsx(BASE, 'whitespace-nowrap bg-amber-100 text-amber-800')}>{label}</span>;
 }
