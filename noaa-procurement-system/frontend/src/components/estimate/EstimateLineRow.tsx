@@ -1,13 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { Spinner } from '@/components/ui/Spinner';
 import { ManualPriceForm } from './ManualPriceForm';
 import { LineSources } from './LineSources';
-import { BASIS_LABELS, validateQuantity } from '@/lib/estimate';
+import { BASIS_LABELS, canSearchAgain, validateQuantity } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
@@ -128,6 +128,15 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             </span>
           )}
         </div>
+        {researchAvailable && canSearchAgain(line) && (
+          <Button
+            variant="ghost" size="sm" disabled={mutations.research.isPending}
+            aria-label={`Search again for ${line.description}`}
+            onClick={searchAgain}
+          >
+            <RefreshCw className="h-4 w-4 mr-1" aria-hidden /> Search again
+          </Button>
+        )}
         <Button
           ref={toggleRef}
           variant="ghost" size="sm"
@@ -172,10 +181,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             </div>
           </form>
 
-          <LineSources
-            line={line} mutations={mutations} researchAvailable={researchAvailable}
-            busy={busy} onSearchAgain={searchAgain}
-          />
+          <LineSources line={line} mutations={mutations} busy={busy} />
 
           {/* Price */}
           <div className="space-y-3">

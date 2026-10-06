@@ -536,7 +536,7 @@ describe('EstimateEditor', () => {
     await user.click(screen.getByRole('button', { name: /show details for rack server/i }));
 
     expect(screen.queryByRole('button', { name: /research prices/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
     expect(screen.getByText(/price each line from independent market research/i)).toBeInTheDocument();
   });
 
@@ -549,7 +549,7 @@ describe('EstimateEditor', () => {
     expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
   });
 
-  it('offers "Try again" on a line whose research failed, in agent mode', async () => {
+  it('offers "Search again" on a line whose research failed, in agent mode', async () => {
     let posted: unknown = null;
     server.use(
       agentHealth(),
@@ -568,7 +568,7 @@ describe('EstimateEditor', () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: /show details for rack server/i }));
-    await user.click(await screen.findByRole('button', { name: /try again/i }));
+    await user.click(await screen.findByRole('button', { name: 'Search again for Rack server' }));
 
     await waitFor(() => expect(posted).toEqual({ line_ids: ['l1'], force: true }));
     expect(await screen.findByText('Researching...')).toBeInTheDocument();

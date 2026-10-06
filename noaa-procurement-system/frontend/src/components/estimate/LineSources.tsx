@@ -10,16 +10,12 @@ import type { EstimateLine } from '@/types';
 interface LineSourcesProps {
   line: EstimateLine;
   mutations: EstimateMutations;
-  /** True when the backend can research prices itself (agent mode). */
-  researchAvailable: boolean;
   /** True while any change to this line is being saved. */
   busy: boolean;
-  /** Research this line again, replacing what the agent found. */
-  onSearchAgain: () => void;
 }
 
 /** A line's price sources: what research found, and what the person added. */
-export function LineSources({ line, mutations, researchAvailable, busy, onSearchAgain }: LineSourcesProps) {
+export function LineSources({ line, mutations, busy }: LineSourcesProps) {
   const [addingSource, setAddingSource] = useState(false);
   const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
 
@@ -39,25 +35,20 @@ export function LineSources({ line, mutations, researchAvailable, busy, onSearch
         )}
       </div>
       {researchCameUpShort && (
-        <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
-          <p>
-            {line.research_status === 'failed'
-              ? `${line.research_note}. Add a source, or enter a price with a reason.`
-              : 'The agent found no independent pricing for this item. Add a source, or enter a price with a reason.'}
-          </p>
-          {researchAvailable && (
-            <Button
-              variant="secondary" size="sm" disabled={mutations.research.isPending}
-              aria-label={`Try again for ${line.description}`}
-              onClick={onSearchAgain}
-            >
-              Try again
-            </Button>
-          )}
-        </div>
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
+          {line.research_status === 'failed'
+            ? `${line.research_note}. Add a source, or enter a price with a reason.`
+            : 'The agent found no independent pricing for this item. Add a source, or enter a price with a reason.'}
+        </p>
       )}
       {line.sources.length === 0 && !addingSource && !researchCameUpShort && !researching && (
         <p className="text-sm text-gray-500">No sources yet. Add at least one independent source for this item.</p>
+      )}
+      {line.research_note && !researching && line.sources.some((s) => s.found_by === 'agent') && (
+        // Why the last search left the agent's earlier findings as they were:
+        // it found nothing new, or it failed. A note left over from before the
+        // person priced the line themselves is not shown.
+        <p className="text-xs text-gray-500">{line.research_note}.</p>
       )}
       <ul className="space-y-2">
         {line.sources.map((source) => (

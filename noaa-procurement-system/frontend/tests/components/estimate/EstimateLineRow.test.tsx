@@ -278,40 +278,37 @@ describe('EstimateLineRow — research', () => {
     expect(screen.getAllByText('Found by agent')).toHaveLength(1);
   });
 
-  it('says when the agent found nothing and offers to try again', async () => {
+  it('says when the agent found nothing and searches again from the collapsed row', async () => {
     const user = userEvent.setup();
     const { mutations } = renderRow(
       makeLine({ research_status: 'done', research_note: 'No independent pricing found' }),
       makeMutations(), true,
     );
+    // No need to open the row first.
+    await user.click(screen.getByRole('button', { name: 'Search again for Rack server' }));
+    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'], force: true });
+
     await expand(user);
     expect(screen.getByText(/found no independent pricing for this item/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Try again for Rack server' }));
-    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'], force: true });
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
   });
 
-  it('moves focus to the row\'s toggle when "Try again" is clicked', async () => {
+  it('moves focus to the row\'s toggle when "Search again" is clicked', async () => {
     const user = userEvent.setup();
     renderRow(
       makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
       makeMutations(), true,
     );
-    await expand(user);
-
-    await user.click(screen.getByRole('button', { name: /try again/i }));
-
-    // The notice, and the button with it, goes away once research starts.
-    expect(screen.getByRole('button', { name: /hide details for rack server/i })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Search again for Rack server' }));
+    expect(screen.getByRole('button', { name: /show details for rack server/i })).toHaveFocus();
   });
 
-  it('disables "Try again" while a research request is being sent', async () => {
-    const user = userEvent.setup();
+  it('disables "Search again" while a research request is being sent', () => {
     renderRow(
-      makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
+      makeLine({ research_status: 'done', research_note: 'No independent pricing found' }),
       makeMutations(['research']), true,
     );
-    await expand(user);
-    expect(screen.getByRole('button', { name: /try again/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeDisabled();
   });
 
   it('drops the notice once the user has added a source of their own', async () => {
@@ -322,7 +319,7 @@ describe('EstimateLineRow — research', () => {
     );
     await expand(user);
     expect(screen.queryByText(/research timed out/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
   });
 
   it('drops the notice once the user has entered a price by hand', async () => {
@@ -337,7 +334,7 @@ describe('EstimateLineRow — research', () => {
     );
     await expand(user);
     expect(screen.queryByText(/research timed out/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
   });
 
   it('does not offer the manual price form while the line is being researched', async () => {
@@ -369,7 +366,7 @@ describe('EstimateLineRow — research', () => {
     );
     await expand(user);
     expect(screen.getByText(/research timed out/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeEnabled();
   });
 
   it('offers no retry when research is unavailable', async () => {
@@ -377,7 +374,43 @@ describe('EstimateLineRow — research', () => {
     renderRow(makeLine({ research_status: 'failed', research_note: 'Research timed out' }));
     await expand(user);
     expect(screen.getByText(/research timed out/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
+  });
+
+  it('offers "Search again" on a line the agent priced, including one whose sources disagree', () => {
+    renderRow(
+      makePricedLine({
+        research_status: 'done', sources_disagree: true,
+        sources: [makeSource({ found_by: 'agent' }), makeSource({ id: 's2', found_by: 'agent', unit_price: 400 })],
+      }),
+      makeMutations(), true,
+    );
+    expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeEnabled();
+  });
+
+  it('does not offer "Search again" on a line the person priced', () => {
+    renderRow(makePricedLine({ research_status: 'done' }), makeMutations(), true);
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
+  });
+
+  it('does not offer "Search again" while the line is being researched or before research has run', () => {
+    const { setLine } = renderRow(makeLine({ research_status: 'running' }), makeMutations(), true);
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
+    setLine(makeLine());
+    expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
+  });
+
+  it('says when a search found nothing new and the earlier sources were kept', async () => {
+    const user = userEvent.setup();
+    renderRow(
+      makePricedLine({
+        research_status: 'done', research_note: 'Searched again and found nothing new',
+        sources: [makeSource({ found_by: 'agent' })],
+      }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.getByText('Searched again and found nothing new.')).toBeInTheDocument();
   });
 
   it('says nothing about research on a line the agent priced', async () => {
