@@ -91,12 +91,12 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   const { pr, title, file, onProgress } = args;
 
   onProgress('create');
-  // Quick-start defaults to FFP/IT; if the quote is for something else, the user edits on the review screen.
+  // Quick-start defaults to FFP. No kind is sent: the backend suggests one from
+  // the title, and the quote's own classification replaces it below.
   const intake = await intakeApi.create({
     requisition_number: pr,
     procurement_name: title,
     contract_type: 'FFP',
-    requirement_type: 'IT',
   });
 
   onProgress('upload');
@@ -105,6 +105,16 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   onProgress('analyze');
   const analysis = await quotesApi.analyze(upload.id);
   const severity = classifySeverity(analysis);
+
+  // The extraction's service-or-supply call is a better suggestion than the
+  // title alone. It stays a suggestion (reason kept) until the person confirms.
+  const kind = analysis.extracted_data?.requirement_kind;
+  if (kind === 'service' || kind === 'supply') {
+    await intakeApi.update(intake.id, {
+      requirement_kind: kind,
+      requirement_kind_reason: analysis.extracted_data?.requirement_kind_reason || 'Suggested from the quote.',
+    });
+  }
 
   // Seed the estimate with the quote's items. Prices are not copied. Where the
   // backend can research prices itself, seeding starts that research; the

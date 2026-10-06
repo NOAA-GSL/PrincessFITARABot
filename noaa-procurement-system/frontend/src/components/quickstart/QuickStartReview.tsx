@@ -10,9 +10,10 @@ import { Select } from '@/components/ui/Select';
 import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
+import { ChecklistPreview } from '@/components/packages/ChecklistPreview';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
-import { intakeUpdateKey } from '@/hooks/useIntake';
+import { intakeUpdateKey, useChecklistPreview } from '@/hooks/useIntake';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
@@ -21,11 +22,7 @@ import { NO_QUOTE_PRICES_MESSAGE, quoteTotal } from '@/lib/priceBasis';
 import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
-export type ReviewGap =
-  | 'base_year_start'
-  | 'base_year_end'
-  | 'vendor_name'
-  | 'section_508_applicable';
+export type ReviewGap = 'vendor_name' | 'section_508_applicable';
 
 export interface ReviewGenerateArgs {
   intake: IntakeData;
@@ -58,6 +55,7 @@ export function QuickStartReview({
   // The estimated value is the estimate's total, or the quote's while the
   // intake is opted out of the independent estimate; Generate waits for one.
   const estimateQuery = useEstimate(intakeId);
+  const preview = useChecklistPreview(intakeId);
   const optedOut = useEffectivePriceBasis(intake) === 'vendor_quote';
   const estimateTotal = optedOut
     ? quoteTotal(quoteState)
@@ -86,9 +84,21 @@ export function QuickStartReview({
   // gapsRemaining and toggles the Generate button.
   const live508 = intakeForm.watch('section_508_applicable');
   const live508Reason = intakeForm.watch('section_508_not_applicable_reason');
-  // When the procurement has no period of performance, the base-year dates are
-  // neither required nor editable.
+  // Dates follow the kind: a supply needs a delivery date; a service needs its
+  // base-year dates unless the person says it has no period of performance.
+  const liveKind = intakeForm.watch('requirement_kind');
   const liveNoPop = intakeForm.watch('no_period_of_performance');
+  const liveDelivery = intakeForm.watch('delivery_schedule');
+  const liveStart = intakeForm.watch('base_year_start');
+  const liveEnd = intakeForm.watch('base_year_end');
+  const isService = liveKind === 'service';
+  const deliveryMissing = !isService && !liveDelivery;
+  const periodMissing = isService && !liveNoPop && (!liveStart || !liveEnd);
+  const liveReason = intakeForm.watch('requirement_kind_reason');
+
+  // IT-or-not drives Section 508 and FITARA; quick-start has no other place to ask.
+  const liveIt = intakeForm.watch('is_it_purchase');
+  const itRequired = liveIt === null || liveIt === undefined;
   // When the user picks "No", they must also pick a reason — same blocking
   // pattern as the primary 508 question.
   const reasonRequired = live508 === false && !live508Reason;
@@ -105,16 +115,15 @@ export function QuickStartReview({
       // false is a valid choice; only null/undefined counts as unfilled.
       return live508 === null || live508 === undefined;
     }
-    // Base-year dates don't block when there's no period of performance.
-    if ((g === 'base_year_start' || g === 'base_year_end') && liveNoPop) return false;
     return !intakeForm.watch(g as keyof IntakeData);
   });
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
-  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired || soleRationaleRequired || !estimateReady || estimateSaving || isChangingBasis;
+  const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired
+    || soleRationaleRequired || itRequired || deliveryMissing || periodMissing
+    || !estimateReady || estimateSaving || isChangingBasis;
 
   function flagged(field: ReviewGap) {
     if (!gaps.includes(field)) return undefined;
-    if ((field === 'base_year_start' || field === 'base_year_end') && liveNoPop) return undefined;
     return field === 'section_508_applicable' ? COMPLIANCE_HELPER : GAP_HELPER;
   }
 
@@ -165,11 +174,12 @@ export function QuickStartReview({
                 <option value="TM">TM</option>
               </Select>
             </FormField>
-            <FormField label="Requirement type" htmlFor="rev-rtype">
-              <Select id="rev-rtype" {...intakeForm.register('requirement_type')}>
-                <option value="IT">IT</option>
-                <option value="Services">Services</option>
-                <option value="Supplies">Supplies</option>
+            <FormField label="Requirement kind" htmlFor="rev-kind" helpText={liveReason ?? undefined}>
+              <Select id="rev-kind" {...intakeForm.register('requirement_kind', {
+                onChange: () => intakeForm.setValue('requirement_kind_reason', null, { shouldDirty: true }),
+              })}>
+                <option value="supply">Supply (goods delivered once)</option>
+                <option value="service">Service (has a period of performance)</option>
               </Select>
             </FormField>
           </Section>
@@ -179,22 +189,29 @@ export function QuickStartReview({
               <Input id="rev-est" readOnly disabled placeholder="Estimate not ready"
                 value={estimateReady ? formatCurrency(estimateTotal) : ''} />
             </FormField>
-            <label htmlFor="rev-no-pop" className="flex items-center gap-2 text-sm font-medium text-gray-700 md:col-span-2">
-              <input id="rev-no-pop" type="checkbox" className="h-4 w-4 rounded border-gray-300"
-                {...intakeForm.register('no_period_of_performance')} />
-              No Period of Performance (e.g. one-time purchase)
-            </label>
-            <FormField label="Base year start" htmlFor="rev-bys" error={flagged('base_year_start')}>
-              <Input id="rev-bys" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_start')} />
-            </FormField>
-            <FormField label="Base year end" htmlFor="rev-bye" error={flagged('base_year_end')}>
-              <Input id="rev-bye" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_end')} />
-            </FormField>
-            <FormField label="Delivery schedule" htmlFor="rev-del">
+            {isService && (
+              <label htmlFor="rev-no-pop" className="flex items-center gap-2 text-sm font-medium text-gray-700 md:col-span-2">
+                <input id="rev-no-pop" type="checkbox" className="h-4 w-4 rounded border-gray-300"
+                  {...intakeForm.register('no_period_of_performance')} />
+                No Period of Performance (this service has none)
+              </label>
+            )}
+            {isService && (
+              <>
+                <FormField label="Base year start" htmlFor="rev-bys" error={periodMissing && !liveStart ? 'Required for a service' : undefined}>
+                  <Input id="rev-bys" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_start')} />
+                </FormField>
+                <FormField label="Base year end" htmlFor="rev-bye" error={periodMissing && !liveEnd ? 'Required for a service' : undefined}>
+                  <Input id="rev-bye" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_end')} />
+                </FormField>
+                <FormField label="Option years" htmlFor="rev-opt">
+                  <Input id="rev-opt" type="number" min="0" max="4" disabled={liveNoPop ?? false} {...intakeForm.register('option_years', { valueAsNumber: true })} />
+                </FormField>
+              </>
+            )}
+            <FormField label="Delivery date" htmlFor="rev-del" error={deliveryMissing ? 'Required for a supply' : undefined}
+              helpText={isService ? undefined : 'Printed on FITARA as the estimated delivery date.'}>
               <Input id="rev-del" type="date" {...intakeForm.register('delivery_schedule')} />
-            </FormField>
-            <FormField label="Option years" htmlFor="rev-opt">
-              <Input id="rev-opt" type="number" min="0" max="4" disabled={liveNoPop ?? false} {...intakeForm.register('option_years', { valueAsNumber: true })} />
             </FormField>
           </Section>
 
@@ -219,6 +236,24 @@ export function QuickStartReview({
           </Section>
 
           <Section title="Compliance">
+            <FormField
+              label="IT purchase?"
+              htmlFor="rev-it-yes"
+              error={itRequired ? 'Required — please confirm whether this is an IT purchase' : undefined}
+            >
+              <div className="flex gap-4 items-center pt-1">
+                <label className="flex items-center gap-1 text-sm">
+                  <input id="rev-it-yes" type="radio" name="rev-it" checked={liveIt === true}
+                    onChange={() => intakeForm.setValue('is_it_purchase', true, { shouldDirty: true })} />
+                  <span>Yes</span>
+                </label>
+                <label className="flex items-center gap-1 text-sm">
+                  <input id="rev-it-no" type="radio" name="rev-it" checked={liveIt === false}
+                    onChange={() => intakeForm.setValue('is_it_purchase', false, { shouldDirty: true })} />
+                  <span>No</span>
+                </label>
+              </div>
+            </FormField>
             <FormField label="Section 508 applicable" htmlFor="rev-508-yes" error={flagged('section_508_applicable')}>
               <div className="flex gap-4 items-center pt-1">
                 <label className="flex items-center gap-1 text-sm">
@@ -420,6 +455,15 @@ export function QuickStartReview({
             onSave={(data) => { setQuoteState(data); setQuoteDirty(true); }}
             onCancel={() => { /* keep latest committed state */ }}
           />
+        </CardBody>
+      </Card>
+
+      {/* Card 4 — What generation will produce */}
+      <Card>
+        <CardHeader><CardTitle>This package will include</CardTitle></CardHeader>
+        <CardBody>
+          <ChecklistPreview entries={preview.data?.entries} isLoading={preview.isLoading} error={preview.error} />
+          <p className="mt-3 text-xs text-gray-500">Based on the saved intake. Your answers above are saved when you generate.</p>
         </CardBody>
       </Card>
 

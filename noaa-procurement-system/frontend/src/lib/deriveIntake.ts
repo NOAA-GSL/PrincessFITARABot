@@ -39,7 +39,9 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
     const isoEnd = toIsoDate(extracted.period_end) ?? extracted.period_end;
     if (isoStart) out.base_year_start = isoStart;
     if (isoEnd) out.base_year_end = isoEnd;
-    if (isoStart) out.delivery_schedule = isoStart;
+    // A supply's delivery date defaults to the quote's start date. A service
+    // keeps its period instead.
+    if (isoStart && extracted.requirement_kind === 'supply') out.delivery_schedule = isoStart;
   }
 
   // Smart-default the NOAALink categories so the review screen's multi-select

@@ -50,7 +50,17 @@ describe('deriveIntake — quote-derived fields', () => {
     const out = callDerive();
     expect(out.base_year_start).toBe('2026-06-01');
     expect(out.base_year_end).toBe('2027-05-31');
+    expect(out.delivery_schedule).toBeUndefined();
+  });
+
+  it('derives the delivery date from the period start only for a supply', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, requirement_kind: 'supply' } });
     expect(out.delivery_schedule).toBe('2026-06-01');
+    expect(callDerive({ extracted: { ...fullExtraction, requirement_kind: 'service' } }).delivery_schedule).toBeUndefined();
+  });
+
+  it('never sets the kind itself', () => {
+    expect(callDerive().requirement_kind).toBeUndefined();
   });
 
   it('omits period fields when extraction lacks dates', () => {
@@ -85,10 +95,10 @@ describe('deriveIntake — defaults', () => {
     expect(out.section_508_applicable).toBeUndefined();
   });
 
-  it('does not include contract_type/requirement_type (those are POSTed at create time)', () => {
+  it('does not include contract_type/requirement_kind (the contract type is POSTed at create time; the kind is suggested)', () => {
     const out = callDerive();
     expect(out.contract_type).toBeUndefined();
-    expect(out.requirement_type).toBeUndefined();
+    expect(out.requirement_kind).toBeUndefined();
   });
 
   it('does NOT include backend-managed fields (no clobber via PUT)', () => {

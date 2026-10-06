@@ -58,6 +58,7 @@ describe('quickStartOrchestrator — research', () => {
 
   function stubUpToSeed(seeded: ReturnType<typeof makeEstimate>) {
     vi.spyOn(intakeApi, 'create').mockResolvedValue({ id: 'PR-1' } as never);
+    vi.spyOn(intakeApi, 'update').mockResolvedValue({ id: 'PR-1' } as never);
     vi.spyOn(quotesApi, 'upload').mockResolvedValue({ id: 'q1' } as never);
     vi.spyOn(quotesApi, 'analyze').mockResolvedValue(ok);
     vi.spyOn(estimatesApi, 'seed').mockResolvedValue(seeded);
@@ -86,6 +87,27 @@ describe('quickStartOrchestrator — research', () => {
     const result = await quickStartOrchestrator(input(() => {}));
 
     expect(result.researching).toBe(false);
+  });
+
+  it('creates the intake without a kind so the backend suggests one', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.create).toHaveBeenCalledWith({ requisition_number: 'PR-1', procurement_name: 'Servers', contract_type: 'FFP' });
+  });
+
+  it('applies the quote\'s classification to the intake after analysis', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({
+      ...ok, extracted_data: { ...fullExtraction, requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' },
+    });
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', { requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' });
+  });
+
+  it('leaves the backend suggestion alone when the quote has no classification', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).not.toHaveBeenCalled();
   });
 });
 

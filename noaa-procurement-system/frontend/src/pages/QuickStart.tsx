@@ -115,12 +115,7 @@ export default function QuickStart({ researchWait }: QuickStartProps = {}) {
       // Always update intake before generate (carries any inline edits + sets quote_id).
       await intakeApi.update(result.intakeId, { ...args.intake, quote_id: result.quoteId });
 
-      const pkg = await packagesApi.generate({
-        intake_id: result.intakeId,
-        // Honor the user's sole-source choice from the review screen.
-        include_sole_source: !!args.intake.is_sole_source,
-        convert_to_pdf: true,
-      });
+      const pkg = await packagesApi.generate({ intake_id: result.intakeId, convert_to_pdf: true });
       toast.success('Generation started');
       navigate(`/packages/${pkg.id}`);
     } catch (err) {
@@ -191,12 +186,6 @@ function computeGaps(extracted: ExtractedQuoteData | null | undefined): ReviewGa
   // Section 508 applicability is always a required user decision in quick-start —
   // we never default it because the call depends on what's being procured.
   const gaps: ReviewGap[] = ['section_508_applicable'];
-  if (!extracted) {
-    return [...gaps, 'base_year_start', 'base_year_end', 'vendor_name'];
-  }
-  if (!extracted.period_start && !extracted.period_end) {
-    gaps.push('base_year_start', 'base_year_end');
-  }
-  if (!extracted.vendor_name) gaps.push('vendor_name');
+  if (!extracted || !extracted.vendor_name) gaps.push('vendor_name');
   return gaps;
 }
