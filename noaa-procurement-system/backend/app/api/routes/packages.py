@@ -99,15 +99,7 @@ def generate_package(
         settings,
     )
 
-    return PackageResponse(
-        id=package_id,
-        intake_id=request.intake_id,
-        requisition_number=intake_data["requisition_number"],
-        procurement_name=intake_data["procurement_name"],
-        status=PackageStatus.GENERATING,
-        documents=[],
-        created_at=now,
-    )
+    return PackageResponse(**package_data)
 
 
 def generate_package_documents(
@@ -195,8 +187,9 @@ def generate_package_documents(
 
         package_data["status"] = PackageStatus.COMPLETED.value
         package_data["documents"] = documents
-        stored = [ChecklistEntry(**e) for e in package_data.get("checklist") or []]
-        checklist = package_rules.finalize_checklist(stored, documents)
+        # Built from this task's intake, not re-read from the file, so it always
+        # matches the applies() calls that picked the documents above.
+        checklist = package_rules.finalize_checklist(package_rules.build_checklist(intake_data), documents)
         package_data["checklist"] = [e.model_dump() for e in checklist]
         issues = [f"{e.title} was not generated." for e in checklist if e.status == "missing"]
         package_data["validation_issues"] = issues
@@ -216,6 +209,13 @@ def generate_package_documents(
                 package_data = json.load(f)
             package_data["status"] = PackageStatus.FAILED.value
             package_data["error"] = str(e)
+            try:  # nothing was recorded, so generated items are missing, not pending
+                stored = [ChecklistEntry(**c) for c in package_data.get("checklist") or []]
+                if stored:
+                    settled = package_rules.finalize_checklist(stored, [])
+                    package_data["checklist"] = [c.model_dump() for c in settled]
+            except (ValidationError, TypeError):
+                pass
             with open(package_file, "w") as f:
                 json.dump(package_data, f, indent=2)
 
@@ -279,7 +279,25 @@ def documents_for_zip(documents: list) -> list:
     return included
 
 
-def _package_summary(pkg_data: dict, output_dir: Path) -> tuple[str | None, float | None]:
+def _read_intake(pkg_data: dict, output_dir: Path) -> dict | None:
+    """The package's intake as it is stored now, or None when it is gone or unreadable."""
+    intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
+    if not intake_file.exists():
+        return None
+    try:
+        intake = json.loads(intake_file.read_text())
+    except (OSError, ValueError) as e:
+        logger.warning("Couldn't read intake %s: %s", pkg_data["intake_id"], e)
+        return None
+    if not isinstance(intake, dict):
+        logger.warning("Intake %s is not a JSON object", pkg_data["intake_id"])
+        return None
+    return intake
+
+
+def _package_summary(
+    pkg_data: dict, intake: dict | None, output_dir: Path
+) -> tuple[str | None, float | None]:
     """Look up the vendor name and total for a package.
 
     The vendor comes from the linked quote. The total is the estimate total
@@ -288,33 +306,34 @@ def _package_summary(pkg_data: dict, output_dir: Path) -> tuple[str | None, floa
     were built from.
     """
     extracted: dict = {}
-    intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
-    if intake_file.exists():
-        quote_id = json.loads(intake_file.read_text()).get("quote_id")
-        extracted = load_quote_extracted(output_dir, quote_id) or {}
+    if intake is not None:
+        extracted = load_quote_extracted(output_dir, intake.get("quote_id")) or {}
 
     total = pkg_data["total_amount"] if "total_amount" in pkg_data else extracted.get("total_amount")
     return extracted.get("vendor_name"), total
 
 
-def _merge_checklist(pkg_data: dict, output_dir: Path) -> None:
+def _merge_checklist(pkg_data: dict, intake: dict | None) -> None:
     """Fold the intake's current ticks into the package's stored checklist.
 
-    Packages generated before the checklist existed stay ``None``. When the
-    intake is gone or cannot be read, the stored snapshot is returned unchanged.
+    Packages generated before the checklist existed stay ``None``, and a stored
+    snapshot that no longer validates reads as ``None``. When the intake is gone
+    or cannot be read, the stored snapshot is returned unchanged.
     """
     stored = pkg_data.get("checklist")
     if stored is None:
         return
-    intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
-    if not intake_file.exists():
-        return
     try:
-        intake = json.loads(intake_file.read_text())
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning("Couldn't read intake %s for checklist ticks: %s", pkg_data["intake_id"], e)
+        if not isinstance(stored, list):
+            raise TypeError(f"checklist is a {type(stored).__name__}, not a list")
+        entries = [ChecklistEntry(**c) for c in stored]
+    except (ValidationError, TypeError) as exc:
+        logger.warning("Ignoring unreadable checklist on package %s: %s", pkg_data.get("id"), exc)
+        pkg_data["checklist"] = None
         return
-    pkg_data["checklist"] = [e.model_dump() for e in package_rules.merge_ticks(stored, intake)]
+    if intake is None:
+        return
+    pkg_data["checklist"] = [e.model_dump() for e in package_rules.merge_ticks(entries, intake)]
 
 
 @router.get("/packages", response_model=PackageListResponse)
@@ -337,10 +356,11 @@ async def list_packages(
             continue
         try:
             pkg_data = json.loads(package_file.read_text())
-            vendor, total = _package_summary(pkg_data, base)
+            intake = _read_intake(pkg_data, base)
+            vendor, total = _package_summary(pkg_data, intake, base)
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
-            _merge_checklist(pkg_data, base)
+            _merge_checklist(pkg_data, intake)
             packages.append(PackageResponse(**pkg_data))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             logger.warning("Skipping unreadable package %s: %s", pkg_dir.name, e)
@@ -372,10 +392,11 @@ def get_package(
     with open(package_file, "r") as f:
         pkg_data = json.load(f)
 
-    vendor, total = _package_summary(pkg_data, Path(settings.OUTPUT_DIR))
+    intake = _read_intake(pkg_data, Path(settings.OUTPUT_DIR))
+    vendor, total = _package_summary(pkg_data, intake, Path(settings.OUTPUT_DIR))
     pkg_data["vendor_name"] = vendor
     pkg_data["total_amount"] = total
-    _merge_checklist(pkg_data, Path(settings.OUTPUT_DIR))
+    _merge_checklist(pkg_data, intake)
 
     return PackageResponse(**pkg_data)
 

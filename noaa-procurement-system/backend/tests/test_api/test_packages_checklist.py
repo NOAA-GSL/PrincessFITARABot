@@ -1,13 +1,12 @@
 """The package records which checklist items applied and how generation went."""
 import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-
-from app import package_rules
-from app.api.routes.packages import _merge_checklist
 
 SOURCE = {"source_type": "gsa_advantage", "name": "GSA Advantage",
           "reference": "https://www.gsaadvantage.gov/item/123", "unit_price": 6100.0, "as_of_date": "2026-09-30"}
@@ -32,21 +31,37 @@ def _priced_estimate(client: TestClient) -> None:
     assert client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE).status_code == 200
 
 
+@dataclass
+class FillerSpy:
+    """What the fake filler was asked to do, and how it should misbehave."""
+    calls: list[str] = field(default_factory=list)
+    skip: set[str] = field(default_factory=set)                              # methods that return None
+    before: dict[str, Callable[[], None]] = field(default_factory=dict)      # run first; may raise
+    intake_data: dict[str, Any] = field(default_factory=dict)
+
+
 @pytest.fixture
-def fake_filler(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """A form filler that writes a tiny file for every fill_* it is asked for and
-    records which ones were called. ``skip`` names methods that return None."""
-    calls: list[str] = []
-    skip: set[str] = set()
+def fake_filler(monkeypatch: pytest.MonkeyPatch) -> FillerSpy:
+    """A form filler that writes a tiny file for every method it is asked for and
+    records which ones were called. Only methods the real filler has exist."""
+    from app.processors.form_filler import NOAAFormFiller as RealFiller
+
+    spy = FillerSpy()
 
     class FakeFiller:
         def __init__(self, intake_data: dict[str, Any], output_dir: Path, **_: Any) -> None:
             self.output_dir = output_dir
+            spy.intake_data = intake_data
 
         def __getattr__(self, name: str) -> Any:
+            if not hasattr(RealFiller, name):
+                raise AttributeError(name)
+
             def fill(*args: Any, **kwargs: Any):
-                calls.append(name)
-                if name in skip:
+                spy.calls.append(name)
+                if name in spy.before:
+                    spy.before[name]()
+                if name in spy.skip:
                     return None
                 path = self.output_dir / f"{name}.pdf"
                 path.write_bytes(b"%PDF-1.4 fake")
@@ -54,20 +69,30 @@ def fake_filler(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             return fill
 
     monkeypatch.setattr("app.processors.form_filler.NOAAFormFiller", FakeFiller)
-    return calls, skip
+    return spy
 
 
-def _generate(client: TestClient) -> dict:
+def _generate(client: TestClient, status: str = "completed") -> dict:
     r = client.post("/api/packages/generate", json={"intake_id": "PR-1"})
     assert r.status_code == 200, r.text
-    return client.get(f"/api/packages/{r.json()['id']}").json()
+    pkg = client.get(f"/api/packages/{r.json()['id']}").json()
+    assert pkg["status"] == status, pkg
+    return pkg
 
 
-def test_snapshot_marks_generated_and_not_applicable(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
+def _by_key(pkg: dict) -> dict[str, dict]:
+    return {e["key"]: e for e in pkg["checklist"]}
+
+
+def _package_file(output_dir: Path, pkg: dict) -> Path:
+    return output_dir / "packages" / pkg["id"] / "package.json"
+
+
+def test_snapshot_marks_generated_and_not_applicable(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir)
     _priced_estimate(client)
     pkg = _generate(client)
-    by = {e["key"]: e for e in pkg["checklist"]}
+    by = _by_key(pkg)
     assert by["igce"]["status"] == "generated"
     assert by["igce"]["download_url"].endswith("fill_igce.pdf")
     assert by["requirements_document"]["status"] == "generated"
@@ -78,34 +103,72 @@ def test_snapshot_marks_generated_and_not_applicable(client: TestClient, temp_ou
     assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == []
 
 
-def test_rules_decide_conditional_documents(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
-    calls, _ = fake_filler
+def test_generate_response_carries_the_snapshot(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    body = client.post("/api/packages/generate", json={"intake_id": "PR-1"}).json()
+    assert body["status"] == "generating"
+    by = _by_key(body)
+    assert by["igce"]["status"] == "will_generate"
+    assert by["sole_source"]["status"] == "not_applicable"
+    assert by["eo_14222"]["status"] == "needed"
+    assert body["price_basis"] == "independent_estimate"
+    assert body["total_amount"] == 12200.0
+
+
+def test_rules_decide_conditional_documents(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir, is_sole_source=False, is_it_purchase=False)
     _priced_estimate(client)
     _generate(client)
-    assert "fill_brand_sole_source" not in calls
-    assert "fill_section_508" not in calls
+    assert "fill_brand_sole_source" not in fake_filler.calls
+    assert "fill_section_508" not in fake_filler.calls
 
-    calls.clear()
+    fake_filler.calls.clear()
     _write_intake(temp_output_dir, is_sole_source=True, is_it_purchase=True)
     _generate(client)
-    assert "fill_brand_sole_source" in calls
-    assert "fill_section_508" in calls
+    assert "fill_brand_sole_source" in fake_filler.calls
+    assert "fill_section_508" in fake_filler.calls
 
 
-def test_missing_document_is_an_issue(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
-    _, skip = fake_filler
-    skip.add("fill_fitara")
+def test_unset_it_purchase_skips_section_508(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, is_it_purchase=None)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert _by_key(pkg)["section_508"]["status"] == "not_applicable"
+    assert "fill_section_508" not in fake_filler.calls
+
+
+def test_sole_source_document_is_generated(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, is_sole_source=True)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    sole_source = _by_key(pkg)["sole_source"]
+    assert sole_source["status"] == "generated"
+    assert sole_source["download_url"].endswith("fill_brand_sole_source.pdf")
+    assert pkg["validation_passed"] is True
+
+
+def test_missing_sole_source_is_an_issue(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    fake_filler.skip.add("fill_brand_sole_source")
+    _write_intake(temp_output_dir, is_sole_source=True)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert _by_key(pkg)["sole_source"]["status"] == "missing"
+    assert pkg["validation_issues"] == ["Sole source justification was not generated."]
+    assert pkg["validation_passed"] is False
+
+
+def test_missing_document_is_an_issue(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    fake_filler.skip.add("fill_fitara")
     _write_intake(temp_output_dir)
     _priced_estimate(client)
     pkg = _generate(client)
-    by = {e["key"]: e for e in pkg["checklist"]}
-    assert by["fitara"]["status"] == "missing"
+    assert _by_key(pkg)["fitara"]["status"] == "missing"
     assert pkg["validation_passed"] is False
     assert pkg["validation_issues"] == ["FITARA was not generated."]
 
 
-def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
+def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir, delivery_schedule=None)
     _priced_estimate(client)
     pkg = _generate(client)
@@ -113,26 +176,166 @@ def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_f
     assert pkg["validation_passed"] is True
 
 
-def test_ticks_are_merged_on_read(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
+def test_half_a_period_of_performance_is_a_warning(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, requirement_kind="service", delivery_schedule=None, base_year_start="2026-11-01")
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert pkg["validation_warnings"] == ["Period of performance is incomplete."]
+    assert pkg["validation_passed"] is True
+
+
+def test_failed_generation_settles_the_checklist(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    def template_missing() -> None:
+        raise RuntimeError("FITARA template missing")
+
+    fake_filler.before["fill_fitara"] = template_missing
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client, status="failed")
+    assert pkg["documents"] == []
+    by = _by_key(pkg)
+    # Generated items: none was recorded, including the ones filled before the failure.
+    for key in ("requirements_document", "igce", "it_checklist", "fitara", "section_508"):
+        assert by[key]["status"] == "missing", key
+        assert by[key]["download_url"] is None, key
+    assert by["eo_14222"]["status"] == "needed"
+    assert by["other_procurement_information"]["status"] == "needed"
+    assert by["sole_source"]["status"] == "not_applicable"
+    assert pkg["validation_passed"] is None
+    assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == []
+
+
+def test_checklist_is_finalized_from_the_intake_generation_ran_with(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy
+) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+
+    def another_request_rewrites_the_package() -> None:
+        package_file = temp_output_dir / "packages" / "pkg-PR-1" / "package.json"
+        data = json.loads(package_file.read_text())
+        by = {e["key"]: e for e in data["checklist"]}
+        by["sole_source"].update(applies=True, reason=None, status="will_generate")
+        by["section_508"].update(applies=False, reason="Marked as not an IT purchase", status="not_applicable")
+        package_file.write_text(json.dumps(data))
+
+    fake_filler.before["fill_igce"] = another_request_rewrites_the_package
+    pkg = _generate(client)
+    by = _by_key(pkg)
+    assert "fill_brand_sole_source" not in fake_filler.calls
+    assert by["sole_source"]["status"] == "not_applicable"
+    assert by["section_508"]["status"] == "generated"
+    assert pkg["validation_issues"] == [] and pkg["validation_passed"] is True
+
+
+def test_ticks_are_merged_on_read(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir)
     _priced_estimate(client)
     pkg = _generate(client)
-    assert {e["key"]: e for e in pkg["checklist"]}["eo_14222"]["status"] == "needed"
-    client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True, "note": "Sent"})
+    assert _by_key(pkg)["eo_14222"]["status"] == "needed"
+    r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True, "note": "Sent"})
+    assert r.status_code == 200, r.text
     detail = client.get(f"/api/packages/{pkg['id']}").json()
-    assert {e["key"]: e for e in detail["checklist"]}["eo_14222"]["status"] == "provided"
+    assert _by_key(detail)["eo_14222"]["status"] == "provided"
     listed = client.get("/api/packages").json()["packages"][0]
-    assert {e["key"]: e for e in listed["checklist"]}["eo_14222"]["note"] == "Sent"
+    assert _by_key(listed)["eo_14222"]["note"] == "Sent"
 
 
-def test_corrupt_intake_leaves_the_snapshot_alone(temp_output_dir: Path) -> None:
-    # Called directly: on a package read, _package_summary parses the same file
-    # first and has no such guard.
-    _write_intake(temp_output_dir).write_text("{not json")
-    stored = [e.model_dump() for e in package_rules.build_checklist({"requirement_kind": "supply"})]
-    pkg_data = {"intake_id": "PR-1", "checklist": stored}
-    _merge_checklist(pkg_data, temp_output_dir)
-    assert pkg_data["checklist"] is stored
+def test_snapshot_does_not_follow_later_intake_edits(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    r = client.put("/api/intake/PR-1", json={
+        "is_sole_source": True, "is_it_purchase": False, "requirement_kind": "service",
+    })
+    assert r.status_code == 200, r.text
+    # The preview for the intake has moved on; the package has not.
+    preview = {e["key"]: e for e in client.get("/api/intake/PR-1/checklist").json()["entries"]}
+    assert preview["sole_source"]["applies"] is True
+    assert preview["section_508"]["applies"] is False
+    assert preview["requirements_document"]["source"] == "external"
+
+    detail = client.get(f"/api/packages/{pkg['id']}").json()
+    assert detail["checklist"] == pkg["checklist"]
+    by = _by_key(detail)
+    assert by["sole_source"]["status"] == "not_applicable"
+    assert by["section_508"]["status"] == "generated"
+    assert by["requirements_document"]["source"] == "generated"
+    assert by["requirements_document"]["status"] == "generated"
+    assert client.get("/api/packages").json()["packages"][0]["checklist"] == pkg["checklist"]
+
+
+def test_deleted_intake_leaves_the_snapshot_alone(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert client.delete("/api/intake/PR-1").status_code == 200
+    r = client.get(f"/api/packages/{pkg['id']}")
+    assert r.status_code == 200, r.text
+    assert r.json()["checklist"] == pkg["checklist"]
+    assert client.get("/api/packages").json()["packages"][0]["checklist"] == pkg["checklist"]
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"PR-1"'], ids=["not-json", "a-list", "a-string"])
+def test_corrupt_intake_leaves_the_snapshot_alone(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, content: str
+) -> None:
+    path = _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    path.write_text(content)
+
+    r = client.get(f"/api/packages/{pkg['id']}")
+    assert r.status_code == 200, r.text
+    assert r.json()["checklist"] == pkg["checklist"]
+    assert r.json()["total_amount"] == pkg["total_amount"]
+
+    r = client.get("/api/packages")
+    assert r.status_code == 200, r.text
+    assert [p["id"] for p in r.json()["packages"]] == [pkg["id"]]
+    assert r.json()["packages"][0]["checklist"] == pkg["checklist"]
+
+
+def _unknown_status(checklist: list[dict]) -> Any:
+    return [{**checklist[0], "status": "on_order"}, *checklist[1:]]
+
+
+def _entry_not_a_dict(checklist: list[dict]) -> Any:
+    return ["igce", *checklist[1:]]
+
+
+@pytest.mark.parametrize("intake_present", [True, False], ids=["intake-present", "intake-deleted"])
+@pytest.mark.parametrize("broken", [
+    _unknown_status, _entry_not_a_dict, lambda _: "eight items", lambda _: 8, lambda _: "", lambda _: {},
+], ids=["unknown-status", "entry-not-a-dict", "a-string", "a-number", "an-empty-string", "an-empty-object"])
+def test_unreadable_snapshot_reads_as_no_checklist(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy,
+    broken: Callable[[list[dict]], Any], intake_present: bool,
+) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    package_file = _package_file(temp_output_dir, pkg)
+    stored = json.loads(package_file.read_text())
+    # A second package whose snapshot is fine.
+    good_dir = temp_output_dir / "packages" / "pkg-GOOD"
+    good_dir.mkdir()
+    (good_dir / "package.json").write_text(json.dumps({**stored, "id": "pkg-GOOD"}))
+    stored["checklist"] = broken(stored["checklist"])
+    package_file.write_text(json.dumps(stored))
+    if not intake_present:
+        (temp_output_dir / "sessions" / "intake-PR-1.json").unlink()
+
+    r = client.get(f"/api/packages/{pkg['id']}")
+    assert r.status_code == 200, r.text
+    assert r.json()["checklist"] is None
+    assert r.json()["status"] == "completed"
+
+    r = client.get("/api/packages")
+    assert r.status_code == 200, r.text
+    listed = {p["id"]: p for p in r.json()["packages"]}
+    assert listed[pkg["id"]]["checklist"] is None
+    assert listed["pkg-GOOD"]["checklist"] == pkg["checklist"]
 
 
 def test_old_package_without_snapshot_returns_null(client: TestClient, temp_output_dir: Path) -> None:
@@ -145,7 +348,7 @@ def test_old_package_without_snapshot_returns_null(client: TestClient, temp_outp
     assert client.get("/api/packages/pkg-OLD").json()["checklist"] is None
 
 
-def test_legacy_intake_is_migrated_before_generation(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
+def test_legacy_intake_is_migrated_before_generation(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     path = _write_intake(temp_output_dir)
     data = json.loads(path.read_text())
     del data["requirement_kind"]
@@ -153,15 +356,14 @@ def test_legacy_intake_is_migrated_before_generation(client: TestClient, temp_ou
     path.write_text(json.dumps(data))
     _priced_estimate(client)
     pkg = _generate(client)
-    by = {e["key"]: e for e in pkg["checklist"]}
-    assert by["requirements_document"]["source"] == "external"
+    assert _by_key(pkg)["requirements_document"]["source"] == "external"
+    assert fake_filler.intake_data["requirement_kind"] == "service"
+    assert "requirement_type" not in fake_filler.intake_data
 
 
-def test_generate_request_no_longer_takes_include_sole_source(client: TestClient, temp_output_dir: Path, fake_filler) -> None:
-    calls, _ = fake_filler
+def test_generate_request_no_longer_takes_include_sole_source(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir, is_sole_source=True)
     _priced_estimate(client)
     r = client.post("/api/packages/generate", json={"intake_id": "PR-1", "include_sole_source": False})
     assert r.status_code == 200
-    client.get(f"/api/packages/{r.json()['id']}")
-    assert "fill_brand_sole_source" in calls   # the flag is ignored; the rule decides
+    assert "fill_brand_sole_source" in fake_filler.calls   # the flag is ignored; the rule decides
