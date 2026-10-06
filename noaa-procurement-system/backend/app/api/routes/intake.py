@@ -8,10 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
 from app import defaults
+from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import basis
 from app.estimates import store as estimate_store
 from app.estimates.quote_data import load_quote_extracted
+from app.intake_migration import migrate_intake
 from app.models import (
     IntakeCreate,
     IntakeData,
@@ -34,12 +36,15 @@ def get_sessions_dir(settings: Settings = Depends(get_settings)) -> Path:
 
 
 def load_intake(intake_id: str, sessions_dir: Path) -> dict:
-    """Load intake data from file."""
+    """Load intake data from file, migrating legacy records in place."""
     intake_file = sessions_dir / f"intake-{intake_id}.json"
     if not intake_file.exists():
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
     with open(intake_file, "r") as f:
-        return json.load(f)
+        data = json.load(f)
+    if migrate_intake(data):
+        save_intake(intake_id, data, sessions_dir)
+    return data
 
 
 def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
@@ -110,6 +115,7 @@ async def list_intakes(
         try:
             with intake_file.open("r") as f:
                 data = json.load(f)
+                migrate_intake(data)
             records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
@@ -142,11 +148,18 @@ async def create_intake(
     # Initialize intake data with per-team defaults from defaults.json
     tm = defaults.contacts()["task_manager"]
     off = defaults.office()
+    # A kind the client sends is the person's choice. Otherwise suggest one from
+    # the title and keep the reason so the forms can show it.
+    if request.requirement_kind is not None:
+        kind, reason = request.requirement_kind, None
+    else:
+        kind, reason = suggest_requirement_kind(request.procurement_name)
     intake_data = IntakeData(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         contract_type=request.contract_type,
-        requirement_type=request.requirement_type,
+        requirement_kind=kind,
+        requirement_kind_reason=reason,
         contact_name=tm["name"],
         contact_phone=tm["phone"],
         contact_email=tm["email"],
@@ -208,6 +221,11 @@ async def update_intake(
     for key, value in update_data.items():
         if value is not None:
             data[key] = value
+
+    # The reason belongs to the kind: an update that sets the kind also sets the
+    # reason to what it carries, and None (or absent) means the person chose.
+    if "requirement_kind" in update_data:
+        data["requirement_kind_reason"] = update_data.get("requirement_kind_reason")
 
     # The opt-out is a decision about one quote. Choosing another one ends it
     # unless the same update opts out again.
