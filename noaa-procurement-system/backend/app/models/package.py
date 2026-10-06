@@ -1,10 +1,14 @@
 """Package data models."""
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.models.checklist import ChecklistEntry
-from app.models.intake import IntakePriceBasis
+
+# What a package's documents were priced from. "partly_vendor_quote": some
+# lines took the quote's price because research found no independent one.
+PackagePriceBasis = Literal["independent_estimate", "vendor_quote", "partly_vendor_quote"]
 
 
 class PackageStatus(str, Enum):
@@ -50,7 +54,7 @@ class PackageResponse(BaseModel):
     total_amount: float | None = None
     # What the documents were priced from. Packages generated before the
     # estimate opt-out existed have none recorded.
-    price_basis: IntakePriceBasis | None = None
+    price_basis: PackagePriceBasis | None = None
     # Requirements Package Checklist as it stood at generation, with the
     # intake's ticks for outside items merged on read. Packages generated
     # before the checklist existed have none.
