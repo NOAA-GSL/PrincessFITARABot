@@ -40,12 +40,12 @@ describe('intake mutations — cached estimate', () => {
     server.use(http.post(`${API}/intake`, () => HttpResponse.json({
       id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'X', status: 'draft',
       created_at: '2026-01-01', updated_at: '2026-01-01',
-      data: { requisition_number: 'PR-1', procurement_name: 'X', contract_type: 'FFP', requirement_type: 'IT' },
+      data: { requisition_number: 'PR-1', procurement_name: 'X', contract_type: 'FFP', requirement_kind: 'supply' },
     })));
     const { result } = renderHook(() => useCreateIntake(), { wrapper });
 
     await act(() => result.current.mutateAsync({
-      requisition_number: 'PR-1', procurement_name: 'X', contract_type: 'FFP', requirement_type: 'IT',
+      requisition_number: 'PR-1', procurement_name: 'X', contract_type: 'FFP', requirement_kind: 'supply',
     }));
 
     expect(qc.getQueryData(estimateKey('PR-1'))).toBeUndefined();

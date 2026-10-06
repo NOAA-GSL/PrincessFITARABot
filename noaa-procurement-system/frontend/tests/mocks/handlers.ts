@@ -62,5 +62,7 @@ export const handlers = [
   http.get(`${API}/packages`, () =>
     HttpResponse.json({ packages: [], total: 0, page: 1, per_page: 20 })
   ),
+  // By default nothing applies yet; tests that render a preview override this.
+  http.get(`${API}/intake/:intakeId/checklist`, () => HttpResponse.json({ entries: [] })),
   ...settingsHandlers,
 ];
