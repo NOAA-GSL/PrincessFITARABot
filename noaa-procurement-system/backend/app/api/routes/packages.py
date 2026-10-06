@@ -10,10 +10,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
+from app import package_rules
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
 from app.estimates.merge import EstimateNotReadyError, build_generation_data
 from app.estimates.quote_data import load_quote_extracted
+from app.intake_migration import migrate_intake
 from app.models import (
     PackageGenerateRequest,
     PackageListResponse,
@@ -21,6 +23,7 @@ from app.models import (
     PackageStatus,
     SuccessResponse,
 )
+from app.models.checklist import ChecklistEntry
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,7 @@ def generate_package(
 
     with open(intake_file, "r") as f:
         intake_data = json.load(f)
+    migrate_intake(intake_data)
 
     # Prices come from the independent estimate; the linked quote contributes
     # descriptive fields only (see app.estimates.merge).
@@ -74,6 +78,10 @@ def generate_package(
         # Later edits to the estimate must not relabel an existing package.
         "total_amount": intake_data["total_amount"],
         "price_basis": intake_data["price_basis"],
+        # Which checklist items apply, decided now so later intake edits do not
+        # change what this package says about itself. Statuses are filled in
+        # by the background task.
+        "checklist": [e.model_dump() for e in package_rules.build_checklist(intake_data)],
     }
 
     # Save package metadata
@@ -87,7 +95,6 @@ def generate_package(
         package_id,
         intake_data,
         output_dir,
-        request.include_sole_source,
         request.convert_to_pdf,
         settings,
     )
@@ -107,7 +114,6 @@ def generate_package_documents(
     package_id: str,
     intake_data: dict,
     output_dir: Path,
-    include_sole_source: bool,
     convert_to_pdf: bool,
     settings: Settings,
 ) -> None:
@@ -142,15 +148,16 @@ def generate_package_documents(
         iaa_path = filler.fill_iaa_attachment_b()
         add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
 
-        # Generate Brand/Sole Source (if applicable; Word source kept for editing + PDF)
-        if include_sole_source and intake_data.get("is_sole_source"):
+        # Generate Brand/Sole Source (when the checklist rules say so; Word source kept for editing + PDF)
+        if package_rules.applies(intake_data, "sole_source"):
             bss_path = filler.fill_brand_sole_source()
             add_document_with_word_source(documents, bss_path, "Brand/Sole Source", settings)
 
-        # Generate Section 508 Checklist
-        s508_path = filler.fill_section_508()
-        if s508_path:
-            documents.append(create_document_record(s508_path, "Section 508", settings))
+        # Generate Section 508 Checklist (IT purchases only, per the checklist rules)
+        if package_rules.applies(intake_data, "section_508"):
+            s508_path = filler.fill_section_508()
+            if s508_path:
+                documents.append(create_document_record(s508_path, "Section 508", settings))
 
         # Generate NOAALink Worksheet
         noaalink_path = filler.fill_noaalink()
@@ -188,6 +195,13 @@ def generate_package_documents(
 
         package_data["status"] = PackageStatus.COMPLETED.value
         package_data["documents"] = documents
+        stored = [ChecklistEntry(**e) for e in package_data.get("checklist") or []]
+        checklist = package_rules.finalize_checklist(stored, documents)
+        package_data["checklist"] = [e.model_dump() for e in checklist]
+        issues = [f"{e.title} was not generated." for e in checklist if e.status == "missing"]
+        package_data["validation_issues"] = issues
+        package_data["validation_warnings"] = package_rules.validation_warnings(intake_data)
+        package_data["validation_passed"] = not issues
         package_data["completed_at"] = datetime.now(UTC).isoformat()
         package_data["download_url"] = f"/api/packages/{package_id}/download"
 
@@ -283,6 +297,26 @@ def _package_summary(pkg_data: dict, output_dir: Path) -> tuple[str | None, floa
     return extracted.get("vendor_name"), total
 
 
+def _merge_checklist(pkg_data: dict, output_dir: Path) -> None:
+    """Fold the intake's current ticks into the package's stored checklist.
+
+    Packages generated before the checklist existed stay ``None``. When the
+    intake is gone or cannot be read, the stored snapshot is returned unchanged.
+    """
+    stored = pkg_data.get("checklist")
+    if stored is None:
+        return
+    intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
+    if not intake_file.exists():
+        return
+    try:
+        intake = json.loads(intake_file.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        logger.warning("Couldn't read intake %s for checklist ticks: %s", pkg_data["intake_id"], e)
+        return
+    pkg_data["checklist"] = [e.model_dump() for e in package_rules.merge_ticks(stored, intake)]
+
+
 @router.get("/packages", response_model=PackageListResponse)
 async def list_packages(
     page: int = 1,
@@ -306,6 +340,7 @@ async def list_packages(
             vendor, total = _package_summary(pkg_data, base)
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
+            _merge_checklist(pkg_data, base)
             packages.append(PackageResponse(**pkg_data))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             logger.warning("Skipping unreadable package %s: %s", pkg_dir.name, e)
@@ -340,6 +375,7 @@ def get_package(
     vendor, total = _package_summary(pkg_data, Path(settings.OUTPUT_DIR))
     pkg_data["vendor_name"] = vendor
     pkg_data["total_amount"] = total
+    _merge_checklist(pkg_data, Path(settings.OUTPUT_DIR))
 
     return PackageResponse(**pkg_data)
 

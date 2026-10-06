@@ -3,6 +3,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from app.models.checklist import ChecklistEntry
 from app.models.intake import IntakePriceBasis
 
 
@@ -27,7 +28,6 @@ class GeneratedDocument(BaseModel):
 class PackageGenerateRequest(BaseModel):
     """Request to generate a procurement package."""
     intake_id: str = Field(..., description="Intake session ID")
-    include_sole_source: bool = Field(default=True, description="Include Brand/Sole Source form")
     convert_to_pdf: bool = Field(default=True, description="Convert Word docs to PDF")
 
 
@@ -51,6 +51,10 @@ class PackageResponse(BaseModel):
     # What the documents were priced from. Packages generated before the
     # estimate opt-out existed have none recorded.
     price_basis: IntakePriceBasis | None = None
+    # Requirements Package Checklist as it stood at generation, with the
+    # intake's ticks for outside items merged on read. Packages generated
+    # before the checklist existed have none.
+    checklist: list[ChecklistEntry] | None = None
 
 
 class PackageListResponse(BaseModel):
