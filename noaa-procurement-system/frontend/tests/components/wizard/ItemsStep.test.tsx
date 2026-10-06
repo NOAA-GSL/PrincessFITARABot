@@ -18,6 +18,7 @@ function renderStep(props: Partial<React.ComponentProps<typeof ItemsStep>> = {})
           intakeId="PR-1"
           selectedQuoteId={null}
           hasEstimate={false}
+          intake={{ requirement_kind: 'supply', requirement_kind_reason: null }}
           onQuoteSelected={vi.fn()}
           onEnterByHand={vi.fn()}
           onNext={vi.fn()}
@@ -122,5 +123,31 @@ describe('ItemsStep', () => {
     renderStep({ hasEstimate: true, onNext });
     await userEvent.click(screen.getByRole('button', { name: /^next$/i }));
     expect(onNext).toHaveBeenCalledOnce();
+  });
+
+  const serviceQuote = http.get(`${API}/quotes`, () =>
+    HttpResponse.json({
+      quotes: [{
+        quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1', file_size: 100,
+        uploaded_at: '2026-04-01T00:00:00',
+        extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1,
+          requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' },
+      }],
+      total: 1,
+    }),
+  );
+
+  it('warns when the analysed quote looks like the other kind', async () => {
+    server.use(serviceQuote);
+    renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: null } });
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription.');
+    expect(screen.getByRole('link', { name: /change this on the intake step/i })).toHaveAttribute('href', '/new/PR-1');
+  });
+
+  it('stays quiet when the kind was only suggested, or when they agree', async () => {
+    server.use(serviceQuote);
+    renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.' } });
+    await screen.findByText('a.pdf');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });

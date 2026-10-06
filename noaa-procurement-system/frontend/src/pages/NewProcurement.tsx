@@ -197,6 +197,7 @@ export default function NewProcurement() {
       {step === 2 && (
         <ItemsStep
           intakeId={intakeId!}
+          intake={intake?.data ?? { requirement_kind: 'supply', requirement_kind_reason: null }}
           selectedQuoteId={intake?.data.quote_id ?? null}
           hasEstimate={!!estimate}
           onQuoteSelected={handleQuoteSelected}
