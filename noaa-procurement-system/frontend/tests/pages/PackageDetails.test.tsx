@@ -48,8 +48,11 @@ const NEEDED_ITEM = {
 // Midday UTC, so the local date is the same in every US time zone.
 const PROVIDED_ITEM = { ...NEEDED_ITEM, status: 'provided', note: 'Drive link', provided_at: '2026-10-05T12:00:00+00:00' };
 
+// The client of the most recent render, for tests that look at the cache.
+let qc: QueryClient;
+
 function renderAt(id: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[`/packages/${id}`]}>
@@ -216,6 +219,17 @@ describe('PackageDetails page', () => {
     expect(await screen.findByText('The intake for this package was deleted, so items can no longer be marked.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /mark provided/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
+  });
+
+  it('does not claim the intake was deleted when it merely could not be loaded', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [NEEDED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => new HttpResponse(null, { status: 500 })),
+    );
+    renderAt('pkg-PR-1');
+    await waitFor(() => expect(qc.getQueryState(['intake', 'PR-1'])?.status).toBe('error'));
+    expect(screen.getByRole('button', { name: /mark provided/i })).toBeInTheDocument();
+    expect(screen.queryByText(/intake for this package was deleted/i)).not.toBeInTheDocument();
   });
 
   it('offers ticks while the intake exists', async () => {

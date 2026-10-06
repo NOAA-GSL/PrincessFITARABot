@@ -40,7 +40,7 @@ export function GenerateStep({ intakeId, intake, onBack, onGenerate, isSubmittin
       <Card>
         <CardHeader><CardTitle>This package will include</CardTitle></CardHeader>
         <CardBody>
-          <ChecklistPreview entries={preview.data?.entries} isLoading={preview.isLoading} error={preview.error} />
+          <ChecklistPreview entries={preview.data?.entries} isLoading={preview.isLoading} />
         </CardBody>
       </Card>
 

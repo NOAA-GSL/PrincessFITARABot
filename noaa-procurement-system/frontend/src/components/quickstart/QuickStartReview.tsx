@@ -13,13 +13,14 @@ import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { ChecklistPreview } from '@/components/packages/ChecklistPreview';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
-import { intakeUpdateKey, useChecklistPreview } from '@/hooks/useIntake';
+import { intakeUpdateKey, useChecklistPreview, useUpdateIntake } from '@/hooks/useIntake';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
-import { toIsoDate } from '@/lib/dates';
+import { strictIsoDate, toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { NO_QUOTE_PRICES_MESSAGE, quoteTotal } from '@/lib/priceBasis';
 import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
+import type { UpdateIntakeRequest } from '@/api/intake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
 export type ReviewGap = 'vendor_name' | 'section_508_applicable';
@@ -47,7 +48,16 @@ const COMPLIANCE_HELPER = 'Required — please confirm whether Section 508 appli
 export function QuickStartReview({
   intakeId, quoteId, intake, quote, gaps, isGenerating, onGenerate,
 }: QuickStartReviewProps) {
-  const intakeForm = useForm<IntakeData>({ defaultValues: intake });
+  const intakeForm = useForm<IntakeData>({
+    defaultValues: {
+      ...intake,
+      // A date input shows anything but a date as blank, so a stored value it
+      // cannot show (legacy free text) starts empty and is asked for again.
+      base_year_start: strictIsoDate(intake.base_year_start) ?? '',
+      base_year_end: strictIsoDate(intake.base_year_end) ?? '',
+      delivery_schedule: strictIsoDate(intake.delivery_schedule) ?? '',
+    },
+  });
   const { setValue } = intakeForm;
 
   const [quoteState, setQuoteState] = useState<ExtractedQuoteData>(quote);
@@ -62,8 +72,19 @@ export function QuickStartReview({
     : estimateQuery.data?.ready ? estimateQuery.data.base_year_total : null;
   const estimateReady = estimateTotal !== null;
   const researching = !optedOut && isResearching(estimateQuery.data);
-  // A switch of price basis still in flight is not final.
-  const isChangingBasis = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
+  // The kind, the IT question and the sole-source question decide the checklist
+  // preview, which follows the saved intake, so each is saved as it changes.
+  const updateIntake = useUpdateIntake(intakeId);
+  async function saveAnswer(answer: Pick<UpdateIntakeRequest,
+    'is_it_purchase' | 'is_sole_source' | 'requirement_kind' | 'requirement_kind_reason'>) {
+    try {
+      await updateIntake.mutateAsync(answer);
+    } catch {
+      /* toast handled globally; Generate saves the whole form again */
+    }
+  }
+  // A switch of price basis or an answer still being saved is not final.
+  const isSavingIntake = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
   // The total describes the last saved state; wait for edits in flight to land.
   const estimateSaving = useEstimateIsSaving(intakeId);
 
@@ -109,18 +130,14 @@ export function QuickStartReview({
   // they pick Yes or No, and if Yes, also pick a rationale type.
   const soleSourceRequired = liveSoleSource === null || liveSoleSource === undefined;
   const soleRationaleRequired = liveSoleSource === true && !liveSoleRationaleType;
-  const intakeGapsRemaining = gaps.some((g) => {
-    if (g === 'vendor_name') return false;
-    if (g === 'section_508_applicable') {
-      // false is a valid choice; only null/undefined counts as unfilled.
-      return live508 === null || live508 === undefined;
-    }
-    return !intakeForm.watch(g as keyof IntakeData);
-  });
+  // The 508 answer is the only gap on the intake side. false is a valid
+  // choice; only null/undefined counts as unfilled.
+  const intakeGapsRemaining = gaps.includes('section_508_applicable')
+    && (live508 === null || live508 === undefined);
   const quoteGapsRemaining = gaps.includes('vendor_name') ? !quoteState.vendor_name : false;
   const gapsRemaining = intakeGapsRemaining || quoteGapsRemaining || reasonRequired || soleSourceRequired
     || soleRationaleRequired || itRequired || deliveryMissing || periodMissing
-    || !estimateReady || estimateSaving || isChangingBasis;
+    || !estimateReady || estimateSaving || isSavingIntake;
 
   function flagged(field: ReviewGap) {
     if (!gaps.includes(field)) return undefined;
@@ -176,7 +193,10 @@ export function QuickStartReview({
             </FormField>
             <FormField label="Requirement kind" htmlFor="rev-kind" helpText={liveReason ?? undefined}>
               <Select id="rev-kind" {...intakeForm.register('requirement_kind', {
-                onChange: () => intakeForm.setValue('requirement_kind_reason', null, { shouldDirty: true }),
+                onChange: (e) => {
+                  intakeForm.setValue('requirement_kind_reason', null, { shouldDirty: true });
+                  void saveAnswer({ requirement_kind: e.target.value, requirement_kind_reason: null });
+                },
               })}>
                 <option value="supply">Supply (goods delivered once)</option>
                 <option value="service">Service (has a period of performance)</option>
@@ -198,20 +218,26 @@ export function QuickStartReview({
             )}
             {isService && (
               <>
-                <FormField label="Base year start" htmlFor="rev-bys" error={periodMissing && !liveStart ? 'Required for a service' : undefined}>
+                <FormField label="Base year start" htmlFor="rev-bys" required={!liveNoPop}
+                  error={periodMissing && !liveStart ? 'Required for a service' : undefined}>
                   <Input id="rev-bys" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_start')} />
+                  <PreviouslyEntered stored={intake.base_year_start} />
                 </FormField>
-                <FormField label="Base year end" htmlFor="rev-bye" error={periodMissing && !liveEnd ? 'Required for a service' : undefined}>
+                <FormField label="Base year end" htmlFor="rev-bye" required={!liveNoPop}
+                  error={periodMissing && !liveEnd ? 'Required for a service' : undefined}>
                   <Input id="rev-bye" type="date" disabled={liveNoPop ?? false} {...intakeForm.register('base_year_end')} />
+                  <PreviouslyEntered stored={intake.base_year_end} />
                 </FormField>
                 <FormField label="Option years" htmlFor="rev-opt">
                   <Input id="rev-opt" type="number" min="0" max="4" disabled={liveNoPop ?? false} {...intakeForm.register('option_years', { valueAsNumber: true })} />
                 </FormField>
               </>
             )}
-            <FormField label="Delivery date" htmlFor="rev-del" error={deliveryMissing ? 'Required for a supply' : undefined}
+            <FormField label="Delivery date" htmlFor="rev-del" required={!isService}
+              error={deliveryMissing ? 'Required for a supply' : undefined}
               helpText={isService ? undefined : 'Printed on FITARA as the estimated delivery date.'}>
               <Input id="rev-del" type="date" {...intakeForm.register('delivery_schedule')} />
+              <PreviouslyEntered stored={intake.delivery_schedule} />
             </FormField>
           </Section>
 
@@ -236,24 +262,39 @@ export function QuickStartReview({
           </Section>
 
           <Section title="Compliance">
-            <FormField
-              label="IT purchase?"
-              htmlFor="rev-it-yes"
-              error={itRequired ? 'Required — please confirm whether this is an IT purchase' : undefined}
+            {/* A group of radios, not a FormField: the question labels the group, not one answer. */}
+            <div
+              role="radiogroup"
+              aria-labelledby="rev-it-label"
+              aria-required="true"
+              aria-describedby={itRequired ? 'rev-it-error' : undefined}
+              className="space-y-1"
             >
+              <span id="rev-it-label" className="block text-sm font-medium text-gray-700">IT purchase?</span>
               <div className="flex gap-4 items-center pt-1">
                 <label className="flex items-center gap-1 text-sm">
                   <input id="rev-it-yes" type="radio" name="rev-it" checked={liveIt === true}
-                    onChange={() => intakeForm.setValue('is_it_purchase', true, { shouldDirty: true })} />
+                    onChange={() => {
+                      intakeForm.setValue('is_it_purchase', true, { shouldDirty: true });
+                      void saveAnswer({ is_it_purchase: true });
+                    }} />
                   <span>Yes</span>
                 </label>
                 <label className="flex items-center gap-1 text-sm">
                   <input id="rev-it-no" type="radio" name="rev-it" checked={liveIt === false}
-                    onChange={() => intakeForm.setValue('is_it_purchase', false, { shouldDirty: true })} />
+                    onChange={() => {
+                      intakeForm.setValue('is_it_purchase', false, { shouldDirty: true });
+                      void saveAnswer({ is_it_purchase: false });
+                    }} />
                   <span>No</span>
                 </label>
               </div>
-            </FormField>
+              {itRequired && (
+                <p id="rev-it-error" className="text-xs text-red-600" role="alert">
+                  Required — please confirm whether this is an IT purchase
+                </p>
+              )}
+            </div>
             <FormField label="Section 508 applicable" htmlFor="rev-508-yes" error={flagged('section_508_applicable')}>
               <div className="flex gap-4 items-center pt-1">
                 <label className="flex items-center gap-1 text-sm">
@@ -349,6 +390,7 @@ export function QuickStartReview({
                       intakeForm.setValue('is_sole_source', false, { shouldDirty: true });
                       intakeForm.setValue('sole_source_rationale_type', null, { shouldDirty: true });
                       intakeForm.setValue('sole_source_rationale', null, { shouldDirty: true });
+                      void saveAnswer({ is_sole_source: false });
                     }}
                   />
                   <span>No</span>
@@ -359,7 +401,10 @@ export function QuickStartReview({
                     type="radio"
                     name="rev-ss"
                     checked={liveSoleSource === true}
-                    onChange={() => intakeForm.setValue('is_sole_source', true, { shouldDirty: true })}
+                    onChange={() => {
+                      intakeForm.setValue('is_sole_source', true, { shouldDirty: true });
+                      void saveAnswer({ is_sole_source: true });
+                    }}
                   />
                   <span>Yes</span>
                 </label>
@@ -462,8 +507,11 @@ export function QuickStartReview({
       <Card>
         <CardHeader><CardTitle>This package will include</CardTitle></CardHeader>
         <CardBody>
-          <ChecklistPreview entries={preview.data?.entries} isLoading={preview.isLoading} error={preview.error} />
-          <p className="mt-3 text-xs text-gray-500">Based on the saved intake. Your answers above are saved when you generate.</p>
+          <ChecklistPreview entries={preview.data?.entries} isLoading={preview.isLoading} />
+          <p className="mt-3 text-xs text-gray-500">
+            Based on the saved intake. The requirement kind, IT purchase and sole-source answers are saved as you
+            change them; everything else above is saved when you generate.
+          </p>
         </CardBody>
       </Card>
 
@@ -505,6 +553,15 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">{children}</div>
     </div>
   );
+}
+
+// A stored value the date input cannot show (legacy free text). Same wording
+// as the Intake form's help text, but its own line under the input: FormField
+// hides help text while an error shows, and here "Required" shows at once.
+function PreviouslyEntered({ stored }: { stored: string | null | undefined }) {
+  const text = stored?.trim();
+  if (!text || strictIsoDate(text)) return null;
+  return <p className="text-xs text-gray-500">{`Previously entered: ${text}`}</p>;
 }
 
 // LLMs return MM/DD/YYYY but <input type="date"> needs YYYY-MM-DD. Convert

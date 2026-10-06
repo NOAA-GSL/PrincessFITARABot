@@ -2,18 +2,20 @@
 // The quote supplies dates and descriptive fields only. The estimated value
 // comes from the independent estimate, so it is not derived here.
 
-import type { ExtractedQuoteData, IntakeData } from '@/types';
-import { toIsoDate } from '@/lib/dates';
+import type { ExtractedQuoteData, IntakeData, RequirementKind } from '@/types';
+import { strictIsoDate } from '@/lib/dates';
 
 export interface DeriveIntakeInput {
   pr: string;
   ird: string;
   title: string;
   extracted: ExtractedQuoteData | null;
+  /** The kind stored on the intake. Read here, never set. */
+  kind: RequirementKind;
 }
 
 export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
-  const { ird, title, extracted } = input;
+  const { ird, title, extracted, kind } = input;
 
   const out: Partial<IntakeData> = {
     procurement_name: title,
@@ -33,15 +35,15 @@ export function deriveIntake(input: DeriveIntakeInput): Partial<IntakeData> {
 
   if (extracted !== null) {
     // Normalize to YYYY-MM-DD: the LLM returns MM/DD/YYYY but HTML date inputs
-    // require ISO format. Falls back to the original string if the format is
-    // unrecognized so the value is at least preserved on the intake.
-    const isoStart = toIsoDate(extracted.period_start) ?? extracted.period_start;
-    const isoEnd = toIsoDate(extracted.period_end) ?? extracted.period_end;
+    // require ISO format. A date that cannot be read is not derived at all: a
+    // date input would show it as blank while it still counted as filled in.
+    const isoStart = strictIsoDate(extracted.period_start);
+    const isoEnd = strictIsoDate(extracted.period_end);
     if (isoStart) out.base_year_start = isoStart;
     if (isoEnd) out.base_year_end = isoEnd;
     // A supply's delivery date defaults to the quote's start date. A service
     // keeps its period instead.
-    if (isoStart && extracted.requirement_kind === 'supply') out.delivery_schedule = isoStart;
+    if (isoStart && kind === 'supply') out.delivery_schedule = isoStart;
   }
 
   // Smart-default the NOAALink categories so the review screen's multi-select

@@ -6,8 +6,6 @@ import type { ChecklistEntry } from '@/types';
 interface Props {
   entries: ChecklistEntry[] | undefined;
   isLoading: boolean;
-  /** Not read: a failed first load has no entries, and a failed refetch keeps the list. */
-  error: unknown;
 }
 
 export function ChecklistPreview({ entries, isLoading }: Props) {

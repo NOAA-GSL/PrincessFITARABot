@@ -11,7 +11,7 @@ import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/Quic
 import { quickStartOrchestrator, QuickStartError, waitForResearch } from '@/lib/quickStartOrchestrator';
 import type { ProgressStep, OrchestratorResult, ResearchWaitOptions } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
-import { useIntake } from '@/hooks/useIntake';
+import { intakeKey, useIntake } from '@/hooks/useIntake';
 import { estimateKey } from '@/hooks/useEstimate';
 import { useHealth } from '@/hooks/useHealth';
 import { useQuote, useUpdateQuote } from '@/hooks/useQuotes';
@@ -58,6 +58,7 @@ export default function QuickStart({ researchWait }: QuickStartProps = {}) {
       // The intake is new, so anything cached under its id belongs to an
       // earlier intake that used the same id.
       qc.removeQueries({ queryKey: estimateKey(r.intakeId) });
+      qc.removeQueries({ queryKey: intakeKey(r.intakeId) });
 
       if (r.severity === 'failed') {
         toast.error("Couldn't analyze the quote. You can retry or upload a different file.");
@@ -70,6 +71,7 @@ export default function QuickStart({ researchWait }: QuickStartProps = {}) {
         ird: values.ird,
         title: values.title,
         extracted: r.extracted,
+        kind: r.requirementKind,
       });
       // Link the quote now, not only at Generate, so the wizard and "Reset from
       // quote" know about it if the user leaves the review screen.
@@ -92,6 +94,7 @@ export default function QuickStart({ researchWait }: QuickStartProps = {}) {
       const createdIntakeId = r?.intakeId ?? (err instanceof QuickStartError ? err.intakeId : undefined);
       if (createdIntakeId) {
         qc.removeQueries({ queryKey: estimateKey(createdIntakeId) });
+        qc.removeQueries({ queryKey: intakeKey(createdIntakeId) });
         // Intake was created; recover via the wizard's Items step rather than dropping the user on a fresh form.
         toast.error('Something went wrong after creating the intake. Continuing in the full wizard.');
         navigate(`/new/${createdIntakeId}/items`);

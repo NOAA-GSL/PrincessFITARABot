@@ -3,9 +3,11 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Routes, Route } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
 import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
+import { reportMutationError } from '@/lib/queryClient';
+import { toast } from '@/lib/toast';
 import App from '@/App';
 
 const API = '*/api';
@@ -160,6 +162,48 @@ describe('NewProcurement — intake that cannot be loaded', () => {
 
     expect(screen.getByText('Rack server')).toBeInTheDocument();
     expect(screen.queryByText(/couldn't load intake/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('NewProcurement — Intake step', () => {
+  it('reports a save the backend refuses, once, and stays on the step', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let puts = 0;
+    server.use(
+      intakeHandler({ delivery_schedule: '2026-07-01' }), noEstimate,
+      http.put(`${API}/intake/PR-1`, () => {
+        puts += 1;
+        return HttpResponse.json({ detail: [{ msg: 'bad value' }] }, { status: 422 });
+      }),
+    );
+    // As in the app, failed mutations are reported by the client.
+    renderRoute('/new/PR-1', new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      mutationCache: new MutationCache({ onError: reportMutationError }),
+    }));
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith('Invalid input'));
+    expect(error).toHaveBeenCalledOnce();
+    expect(puts).toBe(1);
+    expect(screen.getByText(/Procurement basics/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+  });
+
+  it('marks the intakes list out of date after a save', async () => {
+    server.use(
+      intakeHandler({ delivery_schedule: '2026-07-01' }), noEstimate, noQuotes,
+      http.put(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ current_step: 2 }))),
+    );
+    renderRoute('/new/PR-1');
+    // The list as the dashboard loaded it earlier.
+    qc.setQueryData(['intakes'], []);
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(qc.getQueryState(['intakes'])?.isInvalidated).toBe(true);
   });
 });
 

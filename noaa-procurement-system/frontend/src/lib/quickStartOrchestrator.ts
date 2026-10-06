@@ -1,8 +1,9 @@
 import { intakeApi } from '@/api/intake';
 import { quotesApi } from '@/api/quotes';
 import { estimatesApi } from '@/api/estimates';
+import { suggestRequirementKind } from '@/lib/classify';
 import { isResearching } from '@/lib/estimate';
-import type { ExtractedQuoteData, QuoteAnalysisResponse } from '@/types';
+import type { ExtractedQuoteData, QuoteAnalysisResponse, RequirementKind } from '@/types';
 
 export type Severity = 'ok' | 'sparse' | 'failed';
 
@@ -12,6 +13,8 @@ export interface OrchestratorResult {
   intakeId: string;
   quoteId: string;
   extracted: ExtractedQuoteData | null;
+  /** The kind as stored on the intake once the quote has been analysed. */
+  requirementKind: RequirementKind;
   severity: Severity;
   /** True when seeding the estimate started price research that is still running. */
   researching: boolean;
@@ -92,7 +95,7 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
 
   onProgress('create');
   // Quick-start defaults to FFP. No kind is sent: the backend suggests one from
-  // the title, and the quote's own classification replaces it below.
+  // the title, and the suggestion made with the quote replaces it below.
   const intake = await intakeApi.create({
     requisition_number: pr,
     procurement_name: title,
@@ -106,14 +109,19 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
   const analysis = await quotesApi.analyze(upload.id);
   const severity = classifySeverity(analysis);
 
-  // The extraction's service-or-supply call is a better suggestion than the
-  // title alone. It stays a suggestion (reason kept) until the person confirms.
-  const kind = analysis.extracted_data?.requirement_kind;
-  if (kind === 'service' || kind === 'supply') {
-    await intakeApi.update(intake.id, {
-      requirement_kind: kind,
-      requirement_kind_reason: analysis.extracted_data?.requirement_kind_reason || 'Suggested from the quote.',
-    });
+  // The quote says more about service-or-supply than the title alone, so the
+  // suggestion is made again with it. It stays a suggestion (reason kept) until
+  // the person confirms.
+  let requirementKind = intake.data.requirement_kind;
+  if (analysis.extracted_data) {
+    const { kind, reason } = suggestRequirementKind(title, analysis.extracted_data);
+    try {
+      await intakeApi.update(intake.id, { requirement_kind: kind, requirement_kind_reason: reason });
+      requirementKind = kind;
+    } catch (err) {
+      // Not fatal: the intake keeps the suggestion the backend made from the title.
+      console.warn('Quick-start could not save the suggested kind:', err);
+    }
   }
 
   // Seed the estimate with the quote's items. Prices are not copied. Where the
@@ -133,6 +141,7 @@ export async function quickStartOrchestrator(args: OrchestratorInput): Promise<O
     intakeId: intake.id,
     quoteId: upload.id,
     extracted: analysis.extracted_data ?? null,
+    requirementKind,
     severity,
     researching,
   };

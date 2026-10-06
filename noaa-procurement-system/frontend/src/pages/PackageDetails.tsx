@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { useParams, Link } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { usePackage, useGeneratePackage } from '@/hooks/usePackages';
@@ -77,6 +78,8 @@ export default function PackageDetails() {
   }
 
   const isGenerating = pkg.status === 'pending' || pkg.status === 'generating';
+  // Only a 404 says the intake is gone; any other failed read may be a blip.
+  const intakeDeleted = isAxiosError(intakeQuery.error) && intakeQuery.error.response?.status === 404;
 
   return (
     <div className="space-y-4">
@@ -106,7 +109,7 @@ export default function PackageDetails() {
           <ChecklistCard
             intakeId={pkg.intake_id}
             checklist={pkg.checklist}
-            canTick={!intakeQuery.isError}
+            canTick={!intakeDeleted}
             onDownload={handleDownloadChecklistDoc}
           />
           <DocumentsTable

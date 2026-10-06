@@ -19,7 +19,7 @@ const group = (title: string) => within(screen.getByRole('heading', { level: 3, 
 
 describe('ChecklistPreview', () => {
   it('groups entries by what happens to them', () => {
-    render(<ChecklistPreview entries={entries} isLoading={false} error={null} />);
+    render(<ChecklistPreview entries={entries} isLoading={false} />);
 
     const generated = group('Will be generated').getAllByRole('listitem');
     expect(generated).toHaveLength(1);
@@ -37,20 +37,14 @@ describe('ChecklistPreview', () => {
   });
 
   it('shows loading and error states', () => {
-    const { rerender } = render(<ChecklistPreview entries={undefined} isLoading error={null} />);
+    const { rerender } = render(<ChecklistPreview entries={undefined} isLoading />);
     expect(screen.getByRole('status')).toHaveTextContent(/working out which documents apply/i);
-    rerender(<ChecklistPreview entries={undefined} isLoading={false} error={new Error('x')} />);
+    rerender(<ChecklistPreview entries={undefined} isLoading={false} />);
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load the checklist/i);
   });
 
   it('says the checklist is unavailable when there are no entries', () => {
-    render(<ChecklistPreview entries={[]} isLoading={false} error={null} />);
+    render(<ChecklistPreview entries={[]} isLoading={false} />);
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load the checklist/i);
-  });
-
-  it('keeps a loaded list when a later refetch fails', () => {
-    render(<ChecklistPreview entries={entries} isLoading={false} error={new Error('x')} />);
-    expect(group('Will be generated').getByText('IGCE')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

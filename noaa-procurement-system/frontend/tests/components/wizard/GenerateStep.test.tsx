@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -9,8 +9,11 @@ import { GenerateStep } from '@/components/wizard/GenerateStep';
 
 const API = '*/api';
 
+// The client of the most recent render, for tests that change the cache.
+let qc: QueryClient;
+
 function renderStep(ui: React.ReactElement) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}><MemoryRouter>{ui}</MemoryRouter></QueryClientProvider>);
 }
 
@@ -38,6 +41,21 @@ describe('GenerateStep', () => {
     renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={vi.fn()} />);
     expect(await screen.findByText('IGCE')).toBeInTheDocument();
     expect(screen.getByText('EO 14222 approval information')).toBeInTheDocument();
+  });
+
+  it('keeps a loaded list when a later refetch fails', async () => {
+    server.use(http.get(`${API}/intake/PR-1/checklist`, () => HttpResponse.json({ entries: [
+      { key: 'igce', title: 'IGCE', source: 'generated', applies: true, status: 'will_generate' },
+    ] })));
+    renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={vi.fn()} />);
+    expect(await screen.findByText('IGCE')).toBeInTheDocument();
+
+    server.use(http.get(`${API}/intake/PR-1/checklist`, () => new HttpResponse(null, { status: 500 })));
+    await act(() => qc.invalidateQueries({ queryKey: ['intake', 'PR-1', 'checklist'] }));
+    await waitFor(() => expect(qc.getQueryState(['intake', 'PR-1', 'checklist'])?.status).toBe('error'));
+
+    expect(screen.getByText('IGCE')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('still generates when the checklist cannot be loaded', async () => {
