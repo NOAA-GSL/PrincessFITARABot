@@ -44,6 +44,30 @@ def test_tick_and_untick_external_item(client: TestClient, temp_output_dir: Path
 
     r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": False})
     assert r.json()["data"]["checklist_provided"] == {}
+    assert json.loads(path.read_text())["checklist_provided"] == {}
+
+
+def test_tick_changes_updated_at(client: TestClient, temp_output_dir: Path) -> None:
+    path = _write(temp_output_dir)
+    r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True})
+    assert r.json()["updated_at"] != "2026-10-01T00:00:00"
+    assert json.loads(path.read_text())["updated_at"] == r.json()["updated_at"]
+
+
+def test_untick_without_a_mark_writes_nothing(client: TestClient, temp_output_dir: Path) -> None:
+    # A file already in the current shape, so reading it migrates nothing.
+    path = _write(temp_output_dir, requirement_kind_reason=None)
+    before = path.read_text()
+    r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": False})
+    assert r.status_code == 200
+    assert r.json()["updated_at"] == "2026-10-01T00:00:00"
+    assert r.json()["data"]["checklist_provided"] == {}
+    assert path.read_text() == before
+
+
+def test_tick_404_for_unknown_intake(client: TestClient, temp_output_dir: Path) -> None:
+    assert client.patch("/api/intake/nope/checklist/eo_14222", json={"provided": True}).status_code == 404
+    assert client.patch("/api/intake/nope/checklist/bogus", json={"provided": True}).status_code == 404
 
 
 def test_tick_rejects_unknown_and_generated_keys(client: TestClient, temp_output_dir: Path) -> None:
@@ -54,9 +78,44 @@ def test_tick_rejects_unknown_and_generated_keys(client: TestClient, temp_output
     assert client.patch("/api/intake/PR-1/checklist/requirements_document", json={"provided": True}).status_code == 422
     _write(temp_output_dir, requirement_kind="service")
     assert client.patch("/api/intake/PR-1/checklist/requirements_document", json={"provided": True}).status_code == 200
+    # An unknown key is refused whichever way it is set.
+    assert client.patch("/api/intake/PR-1/checklist/bogus", json={"provided": False}).status_code == 422
+
+
+def test_stale_tick_on_a_generated_key_can_be_cleared(client: TestClient, temp_output_dir: Path) -> None:
+    path = _write(temp_output_dir, requirement_kind="service")
+    assert client.patch("/api/intake/PR-1/checklist/requirements_document", json={"provided": True}).status_code == 200
+    # Switching to a supply makes item 1 generated; the tick is now stale.
+    assert client.put("/api/intake/PR-1", json={"requirement_kind": "supply"}).status_code == 200
+    preview = client.get("/api/intake/PR-1/checklist").json()
+    assert {e["key"]: e for e in preview["entries"]}["requirements_document"]["status"] == "will_generate"
+    assert "requirements_document" in json.loads(path.read_text())["checklist_provided"]
+
+    r = client.patch("/api/intake/PR-1/checklist/requirements_document", json={"provided": False})
+    assert r.status_code == 200
+    assert "requirements_document" not in json.loads(path.read_text())["checklist_provided"]
+
+
+def test_put_does_not_touch_the_ticks(client: TestClient, temp_output_dir: Path) -> None:
+    path = _write(temp_output_dir)
+    client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True, "note": "Drive link"})
+    ticks = json.loads(path.read_text())["checklist_provided"]
+    assert "eo_14222" in ticks
+
+    for sent in ({}, {"bogus": {"note": "x", "provided_at": "2026-10-01T00:00:00"}}):
+        r = client.put("/api/intake/PR-1", json={"checklist_provided": sent})
+        assert r.status_code == 200
+        assert r.json()["data"]["checklist_provided"] == ticks
+        assert json.loads(path.read_text())["checklist_provided"] == ticks
 
 
 def test_tick_when_stored_marks_are_null(client: TestClient, temp_output_dir: Path) -> None:
+    path = _write(temp_output_dir, checklist_provided=None)
+    assert [i["id"] for i in client.get("/api/intake").json()["intakes"]] == ["PR-1"]
+    assert client.get("/api/intake/PR-1").status_code == 200
+    # Reading it wrote the empty dict back, like any other migration.
+    assert json.loads(path.read_text())["checklist_provided"] == {}
+
     path = _write(temp_output_dir, checklist_provided=None)
     r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True})
     assert r.status_code == 200

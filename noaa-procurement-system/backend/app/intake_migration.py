@@ -40,7 +40,8 @@ def migrate_intake(data: dict[str, Any]) -> bool:
     if "requirement_kind_reason" not in data:
         data["requirement_kind_reason"] = None
         changed = True
-    if "checklist_provided" not in data:
+    # Missing, null or any other non-dict: start from no ticks.
+    if not isinstance(data.get("checklist_provided"), dict):
         data["checklist_provided"] = {}
         changed = True
     return changed

@@ -61,3 +61,10 @@ def test_current_file_is_untouched() -> None:
     before = dict(data)
     assert migrate_intake(data) is False
     assert data == before
+
+
+def test_checklist_provided_that_is_not_a_dict_becomes_empty() -> None:
+    for stored in (None, ["eo_14222"]):
+        data = _legacy(requirement_kind="service", requirement_kind_reason=None, checklist_provided=stored)
+        assert migrate_intake(data) is True
+        assert data["checklist_provided"] == {}
