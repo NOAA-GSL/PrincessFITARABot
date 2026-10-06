@@ -1,4 +1,4 @@
-import type { EstimateResponse, PriceBasis, SourceType } from '@/types';
+import type { EstimateLine, EstimateResponse, PriceBasis, SourceType } from '@/types';
 
 export const SOURCE_TYPES: { value: SourceType; label: string }[] = [
   { value: 'gsa_advantage', label: 'GSA Advantage' },
@@ -17,6 +17,7 @@ export const BASIS_LABELS: Record<PriceBasis, string> = {
   median: 'Median of sources',
   override: 'Override',
   unsourced: 'No independent source',
+  vendor_quote: 'From vendor quote',
 };
 
 // Bounds mirror backend/app/models/estimate.py.
@@ -47,4 +48,25 @@ export function todayIso(): string {
 /** True while the agent is still researching any line. */
 export function isResearching(estimate: EstimateResponse | null | undefined): boolean {
   return !!estimate?.lines.some((line) => line.research_status === 'running');
+}
+
+/**
+ * True when "Search again" may run on a line: research has been through it,
+ * it is not running now, and the person has not priced it themselves. Mirrors
+ * is_target(force=True) in backend/app/research/runner.py.
+ */
+export function canSearchAgain(line: EstimateLine): boolean {
+  if (line.research_status === 'running') return false;
+  if (line.manual_unit_price != null || line.sources.some((s) => s.found_by === 'user')) return false;
+  return line.research_status === 'done' || line.research_status === 'failed' || line.sources.length > 0;
+}
+
+/** The lines the quote's price is on offer for: research finished and found nothing. */
+export function quoteOfferLines(estimate: EstimateResponse | null | undefined): EstimateLine[] {
+  return estimate?.lines.filter((line) => line.quote_price_offer != null) ?? [];
+}
+
+/** "1 line", "3 lines". */
+export function linesPhrase(count: number): string {
+  return count === 1 ? '1 line' : `${count} lines`;
 }

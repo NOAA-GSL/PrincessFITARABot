@@ -1,5 +1,5 @@
 import { clsx } from 'clsx';
-import type { IntakePriceBasis, PackageStatus } from '@/types';
+import type { PackagePriceBasis, PackageStatus } from '@/types';
 
 const PACKAGE_STATUS: Record<PackageStatus, { label: string; classes: string }> = {
   pending: { label: 'Pending', classes: 'bg-blue-100 text-blue-800' },
@@ -42,7 +42,7 @@ export function FileTypeBadge({ fileType }: { fileType: string }) {
 }
 
 /** Shown only for a package priced from the vendor quote; the default basis needs no label. */
-export function PriceBasisBadge({ basis }: { basis: IntakePriceBasis | null | undefined }) {
+export function PriceBasisBadge({ basis }: { basis: PackagePriceBasis | null | undefined }) {
   if (basis !== 'vendor_quote') return null;
   return <span className={clsx(BASE, 'whitespace-nowrap bg-amber-100 text-amber-800')}>Priced from vendor quote</span>;
 }

@@ -78,6 +78,21 @@ export const estimatesApi = {
     );
     return response.data;
   },
+
+  /** Price lines from the vendor quote. `null` means every line with a price on offer. */
+  applyQuotePrices: async (intakeId: string, lineIds: string[] | null): Promise<EstimateResponse> => {
+    const response = await apiClient.post<EstimateResponse>(
+      `/estimates/${intakeId}/quote-prices`, { line_ids: lineIds },
+    );
+    return response.data;
+  },
+
+  removeQuotePrice: async (intakeId: string, lineId: string): Promise<EstimateResponse> => {
+    const response = await apiClient.delete<EstimateResponse>(
+      `/estimates/${intakeId}/lines/${lineId}/quote-price`,
+    );
+    return response.data;
+  },
 };
 
 export default estimatesApi;

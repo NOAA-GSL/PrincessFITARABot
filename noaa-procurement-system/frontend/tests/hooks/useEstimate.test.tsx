@@ -93,6 +93,31 @@ describe('useEstimateMutations — response ordering', () => {
     expect(cached()?.revision).toBe(2);
     expect(result.current.query.data?.lines).toHaveLength(2);
   });
+
+  it('applies quote prices to named lines and removes one', async () => {
+    const { wrapper } = setup();
+    const bodies: unknown[] = [];
+    let removed = '';
+    server.use(
+      http.post(`${API}/estimates/PR-1/quote-prices`, async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(makeEstimate({ revision: 2 }));
+      }),
+      http.delete(`${API}/estimates/PR-1/lines/:lineId/quote-price`, ({ params }) => {
+        removed = String(params.lineId);
+        return HttpResponse.json(makeEstimate({ revision: 3 }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    const { result } = renderHook(() => useEstimateMutations('PR-1'), { wrapper });
+
+    await act(() => result.current.applyQuotePrices.mutateAsync(['l1']));
+    await act(() => result.current.applyQuotePrices.mutateAsync(null));
+    await act(() => result.current.removeQuotePrice.mutateAsync('l1'));
+
+    expect(bodies).toEqual([{ line_ids: ['l1'] }, { line_ids: null }]);
+    expect(removed).toBe('l1');
+  });
 });
 
 describe('useEstimate — research', () => {

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isResearching, validateQuantity, validateUnitPrice } from '@/lib/estimate';
-import { makeEstimate, makeLine } from '../mocks/estimate';
+import {
+  BASIS_LABELS, canSearchAgain, isResearching, linesPhrase, quoteOfferLines, validateQuantity,
+  validateUnitPrice,
+} from '@/lib/estimate';
+import { makeEstimate, makeLine, makePricedLine, makeSource } from '../mocks/estimate';
 
 describe('validateUnitPrice', () => {
   it('accepts prices from one cent to the cap', () => {
@@ -41,4 +44,54 @@ describe('isResearching', () => {
     expect(isResearching(null)).toBe(false);
     expect(isResearching(undefined)).toBe(false);
   });
+});
+
+describe('canSearchAgain', () => {
+  it('is true for a line research finished on, with or without findings', () => {
+    expect(canSearchAgain(makeLine({ research_status: 'done' }))).toBe(true);
+    expect(canSearchAgain(makeLine({ research_status: 'failed' }))).toBe(true);
+    expect(canSearchAgain(makePricedLine({ sources: [makeSource({ found_by: 'agent' })] }))).toBe(true);
+  });
+
+  it('is true for a line priced from the quote', () => {
+    expect(canSearchAgain(makeLine({
+      research_status: 'done', quote_unit_price: 50, price_basis: 'vendor_quote', priced: true,
+    }))).toBe(true);
+  });
+
+  it('is false while the line is being researched', () => {
+    expect(canSearchAgain(makeLine({ research_status: 'running' }))).toBe(false);
+  });
+
+  it('is false for a line the person priced', () => {
+    expect(canSearchAgain(makePricedLine({ research_status: 'done' }))).toBe(false);
+    expect(canSearchAgain(makeLine({
+      research_status: 'done', manual_unit_price: 5, manual_note: 'why',
+    }))).toBe(false);
+  });
+
+  it('is false for a line research has never run on', () => {
+    expect(canSearchAgain(makeLine())).toBe(false);
+  });
+});
+
+describe('quoteOfferLines', () => {
+  it('lists the lines with a quote price on offer', () => {
+    const estimate = makeEstimate({
+      lines: [makeLine(), makeLine({ id: 'l2', quote_price_offer: 50 })],
+    });
+    expect(quoteOfferLines(estimate).map((l) => l.id)).toEqual(['l2']);
+    expect(quoteOfferLines(null)).toEqual([]);
+  });
+});
+
+describe('linesPhrase', () => {
+  it('counts lines in words', () => {
+    expect(linesPhrase(1)).toBe('1 line');
+    expect(linesPhrase(3)).toBe('3 lines');
+  });
+});
+
+it('labels the vendor quote basis', () => {
+  expect(BASIS_LABELS.vendor_quote).toBe('From vendor quote');
 });

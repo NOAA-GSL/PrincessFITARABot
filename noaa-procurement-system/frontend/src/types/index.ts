@@ -15,6 +15,12 @@ export type IntakeStatus = 'draft' | 'complete' | 'generated';
  */
 export type IntakePriceBasis = 'independent_estimate' | 'vendor_quote';
 
+/**
+ * What a package's documents were priced from. "partly_vendor_quote": some
+ * lines took the quote's price because research found no independent one.
+ */
+export type PackagePriceBasis = IntakePriceBasis | 'partly_vendor_quote';
+
 export interface IntakeData {
   // Required (set on create)
   requisition_number: string;
@@ -184,7 +190,7 @@ export type SourceType =
   | 'prior_purchase'
   | 'other';
 
-export type PriceBasis = 'median' | 'override' | 'unsourced';
+export type PriceBasis = 'median' | 'override' | 'unsourced' | 'vendor_quote';
 
 export type ResearchStatus = 'idle' | 'running' | 'done' | 'failed';
 
@@ -228,6 +234,10 @@ export interface EstimateLine extends EstimateLineInput {
   research_note: string | null;
   /** Google's search-suggestions HTML, shown with agent-found sources. */
   research_search_suggestions: string | null;
+  /** Which item of the seeded quote this line came from; null for a line added by hand. */
+  quote_item_index: number | null;
+  /** The quote's unit price, once applied because research found no independent price. */
+  quote_unit_price: number | null;
   // Computed by the backend
   /** Median of the source prices, whether or not it has been overridden. */
   suggested_unit_price: number | null;
@@ -237,6 +247,8 @@ export interface EstimateLine extends EstimateLineInput {
   priced: boolean;
   /** The line's source prices are far enough apart that one is probably for a different item. */
   sources_disagree: boolean;
+  /** The quote's unit price, offered when research has come up short; null otherwise. */
+  quote_price_offer: number | null;
 }
 
 export interface EstimateResponse {
@@ -346,7 +358,7 @@ export interface PackageResponse {
   total_amount?: number | null;
   // What the documents were priced from; packages generated before the
   // estimate opt-out existed have none recorded.
-  price_basis?: IntakePriceBasis | null;
+  price_basis?: PackagePriceBasis | null;
   /** Checklist as it stood at generation, with the intake's ticks merged on read. null for older packages. */
   checklist?: ChecklistEntry[] | null;
 }

@@ -14,7 +14,7 @@ type MutationName = keyof EstimateMutations;
 function makeMutations(pending: MutationName[] = []): EstimateMutations {
   const names: MutationName[] = [
     'seed', 'research', 'addLine', 'updateLine', 'deleteLine', 'addSource', 'updateSource',
-    'deleteSource',
+    'deleteSource', 'applyQuotePrices', 'removeQuotePrice',
   ];
   return Object.fromEntries(names.map((name) => [name, {
     mutate: vi.fn((_vars: unknown, options?: { onSuccess?: () => void }) => options?.onSuccess?.()),
