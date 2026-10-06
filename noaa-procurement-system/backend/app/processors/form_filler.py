@@ -105,13 +105,7 @@ class NOAAFormFiller:
 
             # Period of performance: dates for a service, N/A plus the delivery
             # date for a supply.
-            if not self._is_service():
-                pop = f"N/A, estimated delivery {self.data.get('delivery_schedule') or 'TBD'}"
-            elif self.data.get("no_period_of_performance"):
-                pop = "N/A"
-            else:
-                pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
-            self._set_cell(summary, "C12", pop)
+            self._set_cell(summary, "C12", self._period_text())
 
             # Basis for estimate. A package priced from the vendor quote says
             # so first, ahead of anything the person wrote.
@@ -127,10 +121,8 @@ class NOAAFormFiller:
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
             if self._period_applies():
-                base_year_label = (
-                    f"BASE YEAR: {self.data.get('base_year_start', '')} - "
-                    f"{self.data.get('base_year_end', '')}"
-                )
+                start, end = self.data.get("base_year_start"), self.data.get("base_year_end")
+                base_year_label = f"BASE YEAR: {start} - {end}" if start and end else "BASE YEAR: TBD"
             else:
                 base_year_label = "BASE YEAR: N/A"
             self._set_cell(base_year, "B2", base_year_label)
@@ -535,7 +527,7 @@ class NOAAFormFiller:
                 "[Insert justification here]": background_text,
                 # "[Insert technical specifications here]" handled separately
                 # below so the quote items can render as a table, not text.
-                "[Insert delivery date here]": self.data.get("delivery_schedule", ""),
+                "[Insert delivery date here]": self.data.get("delivery_schedule") or "TBD",
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().astimezone().strftime("%B %d, %Y"),
                 "Insert date here": datetime.now().astimezone().strftime("%B %d, %Y"),
@@ -666,8 +658,9 @@ class NOAAFormFiller:
             requisition_number = self.data.get("requisition_number", "")
             # A supply, or a service with the override, has no period of performance.
             period_applies = self._period_applies()
-            base_year_start = self.data.get("base_year_start", "") if period_applies else "N/A"
-            base_year_end = self.data.get("base_year_end", "") if period_applies else "N/A"
+            # The intake stores a missing date as null, hence `or`.
+            base_year_start = (self.data.get("base_year_start") or "") if period_applies else "N/A"
+            base_year_end = (self.data.get("base_year_end") or "") if period_applies else "N/A"
 
             # Procurement integrity: the reselling vendor may only be named on
             # sole-source justifications. On competitive procurements we use the
@@ -1043,7 +1036,7 @@ class NOAAFormFiller:
                 "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
                 "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
                 "[ESTIMATED_VALUE]": f"${self.data.get('estimated_value', '')}",
-                "[DELIVERY_DATE]": self.data.get("delivery_schedule", ""),
+                "[DELIVERY_DATE]": self.data.get("delivery_schedule") or "TBD",
                 "[SOLE_SOURCE_RATIONALE]": self.data.get("sole_source_rationale", ""),
                 "[RATIONALE_JUSTIFICATION]": rationale_justification,
                 "[DATE]": datetime.now().astimezone().strftime("%m/%d/%Y"),
@@ -1056,7 +1049,7 @@ class NOAAFormFiller:
                 "<Office Name>": office.get("name", ""),
                 "<Abbreviation>": office.get("abbreviation", ""),
                 "<Estimated Value from quote>": f"${self.data.get('estimated_value', '')}",
-                "<Expected Delivery date from quote>": self.data.get("delivery_schedule", ""),
+                "<Expected Delivery date from quote>": self.data.get("delivery_schedule") or "TBD",
                 "<Task Manager Name>": tm.get("name", ""),
                 "<Task Manager Title>": tm.get("title", ""),
             }
@@ -1141,6 +1134,15 @@ class NOAAFormFiller:
 
     def _delivery_text(self) -> str:
         return f"Estimated delivery: {self.data.get('delivery_schedule') or 'TBD'}"
+
+    def _period_text(self) -> str:
+        """Period of performance as the IGCE Summary and the Package Summary print it."""
+        if not self._is_service():
+            return f"N/A, estimated delivery {self.data.get('delivery_schedule') or 'TBD'}"
+        if self.data.get("no_period_of_performance"):
+            return "N/A"
+        start, end = self.data.get("base_year_start"), self.data.get("base_year_end")
+        return f"{start} to {end}" if start and end else "TBD"
 
     def _narrative_variant(self) -> str:
         """Boilerplate family for the Statement of Need: IT, Services or Supplies."""
@@ -1264,7 +1266,8 @@ class NOAAFormFiller:
 
         Returns any of "Software", "Hardware", "Services" whose keywords appear
         in the procurement name / product description / line items, plus a
-        requirement_kind signal. Falls back to Software for IT, else Hardware.
+        requirement_kind signal. A service always includes Services; a supply
+        with no Software or Hardware match is Hardware.
         """
         parts = [
             self.data.get("procurement_name") or "",
@@ -1289,9 +1292,6 @@ class NOAAFormFiller:
                 cats.append("Services")
         elif "Software" not in cats and "Hardware" not in cats:
             cats.append("Hardware")
-
-        if not cats:
-            cats.append("Software" if self._is_it_for_508() else "Hardware")
         return cats
 
     def _noaalink_categories(self) -> set:
@@ -1940,7 +1940,7 @@ class NOAAFormFiller:
 - **Contact:** {self.data.get('contact_name', '')} ({self.data.get('contact_email', '')})
 - **Office:** {self.data.get('office', '')}
 - **Estimated Value:** ${self.data.get('estimated_value', '')}
-- **Period of Performance:** {self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}
+- **Period of Performance:** {self._period_text()}
 
 ---
 
