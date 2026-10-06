@@ -6,12 +6,13 @@ import type { ChecklistEntry } from '@/types';
 interface Props {
   entries: ChecklistEntry[] | undefined;
   isLoading: boolean;
+  /** Not read: a failed first load has no entries, and a failed refetch keeps the list. */
   error: unknown;
 }
 
-export function ChecklistPreview({ entries, isLoading, error }: Props) {
-  if (isLoading) return <p className="text-sm text-gray-500">Working out which documents apply…</p>;
-  if (error || !entries) return <p className="text-sm text-red-700">Couldn't load the checklist. Generate still works.</p>;
+export function ChecklistPreview({ entries, isLoading }: Props) {
+  if (isLoading) return <p className="text-sm text-gray-500" role="status">Working out which documents apply…</p>;
+  if (!entries?.length) return <p className="text-sm text-red-700" role="alert">Couldn't load the checklist. Generate still works.</p>;
 
   const generated = entries.filter((e) => e.status === 'will_generate');
   const outside = entries.filter((e) => e.status === 'needed' || e.status === 'provided');
@@ -47,7 +48,7 @@ function Group({ title, entries, muted, render }: {
   if (entries.length === 0) return null;
   return (
     <div>
-      <h4 className={`text-xs font-semibold uppercase mb-1 ${muted ? 'text-gray-400' : 'text-gray-500'}`}>{title}</h4>
+      <h3 className="text-xs font-semibold uppercase mb-1 text-gray-500">{title}</h3>
       <ul className={`space-y-1 ${muted ? 'text-gray-500' : 'text-gray-900'}`}>
         {entries.map((e) => <li key={e.key} className="flex items-start gap-2">{render(e)}</li>)}
       </ul>

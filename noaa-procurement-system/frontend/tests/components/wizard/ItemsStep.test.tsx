@@ -125,29 +125,86 @@ describe('ItemsStep', () => {
     expect(onNext).toHaveBeenCalledOnce();
   });
 
-  const serviceQuote = http.get(`${API}/quotes`, () =>
-    HttpResponse.json({
-      quotes: [{
-        quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1', file_size: 100,
-        uploaded_at: '2026-04-01T00:00:00',
-        extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1,
-          requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' },
-      }],
-      total: 1,
-    }),
-  );
+  const quotesHandler = (...quotes: Array<{ quote_id: string; extracted_data: Record<string, unknown> }>) =>
+    http.get(`${API}/quotes`, () =>
+      HttpResponse.json({
+        quotes: quotes.map((q) => ({
+          status: 'completed', filename: `${q.quote_id}.pdf`, intake_id: 'PR-1', file_size: 100,
+          uploaded_at: '2026-04-01T00:00:00', ...q,
+          extracted_data: { vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1, ...q.extracted_data },
+        })),
+        total: quotes.length,
+      }),
+    );
+
+  const serviceQuote = quotesHandler({
+    quote_id: 'q1',
+    extracted_data: { requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' },
+  });
 
   it('warns when the analysed quote looks like the other kind', async () => {
     server.use(serviceQuote);
     renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: null } });
-    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription.');
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription. Change this on the Intake step.');
     expect(screen.getByRole('link', { name: /change this on the intake step/i })).toHaveAttribute('href', '/new/PR-1');
   });
 
-  it('stays quiet when the kind was only suggested, or when they agree', async () => {
+  it('ends the reason with a full stop when the extraction left it off', async () => {
+    server.use(quotesHandler({
+      quote_id: 'q1',
+      extracted_data: { requirement_kind: 'service', requirement_kind_reason: 'Annual subscription ' },
+    }));
+    renderStep();
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription. Change this on the Intake step.');
+  });
+
+  it('keeps the notice but drops its link while a step save is in flight', async () => {
+    server.use(serviceQuote);
+    renderStep({ isSubmitting: true });
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription.');
+    expect(screen.queryByRole('link', { name: /change this on the intake step/i })).not.toBeInTheDocument();
+  });
+
+  it('stays quiet when the kind was only suggested', async () => {
     server.use(serviceQuote);
     renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.' } });
-    await screen.findByText('a.pdf');
+    await screen.findByText('q1.pdf');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('stays quiet when the chosen kind and the quote agree', async () => {
+    server.use(serviceQuote);
+    renderStep({ intake: { requirement_kind: 'service', requirement_kind_reason: null } });
+    await screen.findByText('q1.pdf');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('warns a chosen supply when the quote gives no kind but both period dates', async () => {
+    server.use(quotesHandler({
+      quote_id: 'q1', extracted_data: { period_start: '2026-10-01', period_end: '2027-09-30' },
+    }));
+    renderStep();
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The quote looks like a service: The quote gives a service period 2026-10-01 to 2027-09-30.',
+    );
+  });
+
+  it('stays quiet when the only signal is a service word in a line item', async () => {
+    server.use(quotesHandler({
+      quote_id: 'q1',
+      extracted_data: { line_items: [{ description: 'Annual support', quantity: 1, unit_price: 100, total: 100 }] },
+    }));
+    renderStep();
+    await screen.findByText('q1.pdf');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('goes by the selected quote when more than one is analysed', async () => {
+    server.use(quotesHandler(
+      { quote_id: 'q1', extracted_data: { requirement_kind: 'supply', requirement_kind_reason: 'Hardware only.' } },
+      { quote_id: 'q2', extracted_data: { requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' } },
+    ));
+    renderStep({ selectedQuoteId: 'q2' });
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription.');
   });
 });

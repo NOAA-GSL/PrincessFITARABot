@@ -256,6 +256,47 @@ describe('NewProcurement — Items step', () => {
     expect(seeded).toBe(false);
     expect(screen.getByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
   });
+
+  it('drops the kind notice once the kind is changed on the Intake step', async () => {
+    // The person chose supply (no reason stored); the quote says service.
+    let saved: Record<string, unknown> = { requirement_kind: 'supply', requirement_kind_reason: null };
+    server.use(
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse(saved))),
+      noEstimate,
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: {
+            vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1,
+            requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.',
+          },
+        }],
+        total: 1,
+      })),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        saved = { ...saved, ...(await request.json() as Record<string, unknown>) };
+        return HttpResponse.json(intakeResponse(saved));
+      }),
+    );
+    // As in the app, a loaded intake is not refetched on its own for a while.
+    renderRoute('/new/PR-1/items', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+    // A checklist preview loaded on an earlier visit to the Generate step.
+    qc.setQueryData(['intake', 'PR-1', 'checklist'], { entries: [] });
+    const user = userEvent.setup();
+
+    expect(await screen.findByText(/the quote looks like a service/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: /change this on the intake step/i }));
+    await user.selectOptions(await screen.findByLabelText(/requirement kind/i), 'service');
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByText('a.pdf')).toBeInTheDocument();
+    expect(saved.requirement_kind).toBe('service');
+    expect(screen.queryByText(/the quote looks like a/i)).not.toBeInTheDocument();
+    expect(qc.getQueryState(['intake', 'PR-1', 'checklist'])?.isInvalidated).toBe(true);
+  });
 });
 
 describe('NewProcurement — Items step, Next', () => {
@@ -463,5 +504,58 @@ describe('NewProcurement — Generate step', () => {
     expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
     expect(await screen.findByText('Not priced')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  });
+
+  it('previews the checklist for the intake as edited after going back', async () => {
+    // A realistic backend: the checklist follows the saved intake.
+    let saved: Record<string, unknown> = { current_step: 5, is_sole_source: false };
+    let checklistCalls = 0;
+    server.use(
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse(saved))),
+      estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        saved = { ...saved, ...(await request.json() as Record<string, unknown>) };
+        return HttpResponse.json(intakeResponse(saved));
+      }),
+      http.get(`${API}/intake/PR-1/checklist`, () => {
+        checklistCalls += 1;
+        return HttpResponse.json({ entries: [saved.is_sole_source
+          ? { key: 'sole_source', title: 'Sole source justification', source: 'generated', applies: true, status: 'will_generate' }
+          : { key: 'sole_source', title: 'Sole source justification', source: 'generated', applies: false,
+            status: 'not_applicable', reason: 'Not a sole-source procurement' }] });
+      }),
+    );
+    // As in the app, a loaded preview is not refetched on its own for a while.
+    renderRoute('/new/PR-1/generate', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole('heading', { name: 'Not applicable' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^back$/i }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Sole source' }));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Will be generated' })).toBeInTheDocument();
+    expect(screen.queryByText(/not a sole-source procurement/i)).not.toBeInTheDocument();
+    expect(checklistCalls).toBe(2);
+  });
+
+  it('sends only the intake and the PDF choice when generating', async () => {
+    let body: unknown = null;
+    server.use(
+      intakeHandler({ current_step: 5, is_sole_source: true }),
+      estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.post(`${API}/packages/generate`, async ({ request }) => {
+        body = await request.json();
+        // Only the request matters here; a refusal keeps the test inside the wizard.
+        return HttpResponse.json({ detail: 'The cost estimate is not ready.' }, { status: 409 });
+      }),
+    );
+    renderRoute('/new/PR-1/generate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^generate$/i }));
+
+    await waitFor(() => expect(body).toEqual({ intake_id: 'PR-1', convert_to_pdf: true }));
   });
 });

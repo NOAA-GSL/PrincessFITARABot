@@ -1,7 +1,10 @@
 import { isAxiosError } from 'axios';
 import { Link, Navigate, useNavigate, useParams, useLocation } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
-import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useIntake, useCreateIntake, useUpdateIntake, intakeKey, checklistPreviewKey,
+} from '@/hooks/useIntake';
 import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { useQuote } from '@/hooks/useQuotes';
@@ -35,6 +38,7 @@ export default function NewProcurement() {
   const navigate = useNavigate();
   const step = stepFromPath(location.pathname);
 
+  const qc = useQueryClient();
   const intakeQuery = useIntake(intakeId);
   const estimateQuery = useEstimate(intakeId);
   const createIntake = useCreateIntake();
@@ -90,11 +94,15 @@ export default function NewProcurement() {
       // useUpdateIntake hook is bound to the URL intakeId, which may not exist yet on a fresh create.
       // The kind and its reason travel together: the backend sets the reason to
       // whatever this update carries (null = the person chose).
-      await intakeApi.update(id, {
+      const updated = await intakeApi.update(id, {
         ...rest,
         requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason,
         current_step: 2,
       });
+      // What useUpdateIntake does on success: later steps read the intake from
+      // the cache, and the checklist preview follows the saved intake.
+      qc.setQueryData(intakeKey(id), updated);
+      qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
       navigate(currentStepToUrl(id, 2));
     } catch {
       // mutation onError handles toast
@@ -194,11 +202,11 @@ export default function NewProcurement() {
           isSubmitting={createIntake.isPending || updateIntake.isPending}
         />
       )}
-      {step === 2 && (
+      {step === 2 && intake && (
         <ItemsStep
           intakeId={intakeId!}
-          intake={intake?.data ?? { requirement_kind: 'supply', requirement_kind_reason: null }}
-          selectedQuoteId={intake?.data.quote_id ?? null}
+          intake={intake.data}
+          selectedQuoteId={intake.data.quote_id ?? null}
           hasEstimate={!!estimate}
           onQuoteSelected={handleQuoteSelected}
           onEnterByHand={handleEnterByHand}

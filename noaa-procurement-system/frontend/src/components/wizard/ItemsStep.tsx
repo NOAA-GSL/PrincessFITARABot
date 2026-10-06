@@ -42,8 +42,8 @@ export function ItemsStep({
   const quotes = quotesQuery.data ?? [];
 
   // A kind the person confirmed (reason null) is never overwritten, but the
-  // quote may disagree; say so once, with the quote's reason. Only quote
-  // signals count here (empty title), so the title is not re-litigated.
+  // quote may disagree; say so for as long as it does, with the quote's reason.
+  // Only quote signals count here (empty title), so the title is not re-litigated.
   const analysed = quotes.find((q) => q.quote_id === selectedQuoteId && q.extracted_data)
     ?? quotes.find((q) => q.extracted_data);
   const quoteSuggestion = analysed?.extracted_data ? suggestRequirementKind('', analysed.extracted_data) : null;
@@ -83,8 +83,12 @@ export function ItemsStep({
 
       {disagreement && (
         <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          The quote looks like a {REQUIREMENT_KIND_LABELS[disagreement.kind].toLowerCase()}: {disagreement.reason}{' '}
-          <Link to={`/new/${intakeId}`} className="underline">Change this on the Intake step.</Link>
+          The quote looks like a {REQUIREMENT_KIND_LABELS[disagreement.kind].toLowerCase()}:{' '}
+          {disagreement.reason.replace(/\.?\s*$/, '.')}
+          {/* No leaving the step while a save is in flight, the same way Back is disabled then. */}
+          {!isSubmitting && (
+            <>{' '}<Link to={`/new/${intakeId}`} className="underline">Change this on the Intake step.</Link></>
+          )}
         </p>
       )}
 

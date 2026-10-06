@@ -40,6 +40,17 @@ describe('GenerateStep', () => {
     expect(screen.getByText('EO 14222 approval information')).toBeInTheDocument();
   });
 
+  it('still generates when the checklist cannot be loaded', async () => {
+    server.use(http.get(`${API}/intake/PR-1/checklist`, () => new HttpResponse(null, { status: 500 })));
+    const onGenerate = vi.fn();
+    renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={onGenerate} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load the checklist/i);
+    const generate = screen.getByRole('button', { name: /Generate/i });
+    expect(generate).toBeEnabled();
+    await userEvent.click(generate);
+    expect(onGenerate).toHaveBeenCalledWith({ convert_to_pdf: true });
+  });
+
   it('calls onGenerate with the PDF flag only', async () => {
     const onGenerate = vi.fn();
     const user = userEvent.setup();

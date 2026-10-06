@@ -37,6 +37,8 @@ export function useUpdateIntake(id: string) {
     onSuccess: (updated) => {
       qc.setQueryData(intakeKey(id), updated);
       qc.invalidateQueries({ queryKey: intakesKey });
+      // Which checklist items apply follows the saved intake.
+      qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
     },
   });
 }
