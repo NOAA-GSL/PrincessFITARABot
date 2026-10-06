@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../../mocks/server';
 import { makeEstimate, makeLine, makePricedLine, makeSource } from '../../mocks/estimate';
 import { EstimateEditor } from '@/components/estimate/EstimateEditor';
+import { toast } from '@/lib/toast';
 
 const API = '*/api';
 
@@ -490,6 +491,91 @@ describe('EstimateEditor', () => {
     status: 'healthy', version: '1.0.0', environment: 'test', checks: { api: true },
     llm_provider: 'gemini', research_mode: 'agent',
   }));
+
+  const shortLine = (id: string, description: string) => makeLine({
+    id, description, research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0, quote_price_offer: 50,
+  });
+  const quoteLine = (id: string, description: string) => makeLine({
+    id, description, research_status: 'done', quote_item_index: 0, quote_unit_price: 50,
+    selected_unit_price: 50, extended_price: 100, price_basis: 'vendor_quote', priced: true,
+  });
+
+  it('applies the quote price to every line research could not price', async () => {
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    let posted: unknown = null;
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makePricedLine(), shortLine('l2', 'Rail kit'), shortLine('l3', 'Patch cable')],
+      }))),
+      http.post(`${API}/estimates/PR-1/quote-prices`, async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json(makeEstimate({
+          revision: 2,
+          lines: [makePricedLine(), quoteLine('l2', 'Rail kit'), quoteLine('l3', 'Patch cable')],
+        }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Use quote prices for 2 lines' }));
+
+    await waitFor(() => expect(posted).toEqual({ line_ids: null }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      '2 lines priced from the vendor quote. The IGCE will say so.',
+    ));
+    expect(await screen.findByText(/2 lines are priced from the vendor quote\. the igce will say so\./i)).toBeInTheDocument();
+    expect(screen.getByText(/estimate is ready/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /use quote prices for/i })).not.toBeInTheDocument();
+  });
+
+  it('words the bulk button and the note for one line', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [shortLine('l1', 'Rail kit'), quoteLine('l2', 'Patch cable')],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: 'Use quote prices for 1 line' })).toBeEnabled();
+    expect(screen.getByText(/1 line is priced from the vendor quote\. the igce will say so\./i)).toBeInTheDocument();
+  });
+
+  it('holds the bulk button back while a line is still being researched', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [shortLine('l1', 'Rail kit'), makeLine({ id: 'l2', description: 'Patch cable', research_status: 'running' })],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: 'Use quote prices for 1 line' })).toBeDisabled();
+  });
+
+  it('shows no bulk button and no note when nothing is offered or priced from the quote', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))),
+    );
+    renderEditor();
+    expect(await screen.findByText(/estimate is ready/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /use quote prices for/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/priced from the vendor quote/i)).not.toBeInTheDocument();
+  });
+
+  it('does not count a line priced from the quote as one to research', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [quoteLine('l1', 'Rail kit')],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByRole('button', { name: /research prices/i })).toBeDisabled();
+  });
 
   it('offers to research prices in agent mode and starts research', async () => {
     let posted: unknown = null;

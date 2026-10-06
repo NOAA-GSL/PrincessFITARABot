@@ -6,10 +6,11 @@ import { FormField } from '@/components/ui/FormField';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Spinner } from '@/components/ui/Spinner';
 import { EstimateLineRow } from './EstimateLineRow';
-import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
+import { useEstimate, useEstimateIsSaving, useEstimateMutations } from '@/hooks/useEstimate';
 import { useHealth } from '@/hooks/useHealth';
-import { isResearching, validateQuantity } from '@/lib/estimate';
+import { isResearching, linesPhrase, quoteOfferLines, validateQuantity } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
+import { toast } from '@/lib/toast';
 import type { EstimateLineInput } from '@/types';
 
 interface EstimateEditorProps {
@@ -27,6 +28,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const estimateQuery = useEstimate(intakeId);
   const mutations = useEstimateMutations(intakeId);
   const health = useHealth();
+  const saving = useEstimateIsSaving(intakeId);
   const researchAvailable = health.data?.research_mode === 'agent';
   const newLine = useForm<EstimateLineInput>({
     defaultValues: { description: '', part_number: '', quantity: 1 },
@@ -56,10 +58,14 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const sourcedCount = estimate.lines.filter((l) => l.sources.length > 0).length;
   const researchingCount = estimate.lines.filter((l) => l.research_status === 'running').length;
   const disagreeingCount = estimate.lines.filter((l) => l.sources_disagree).length;
-  // The lines "Research prices" would act on: nothing priced or found yet.
+  // The lines "Research prices" would act on: nothing priced or found yet. A
+  // line settled with the quote's price is searched again only when asked.
   const researchableCount = estimate.lines.filter(
-    (l) => l.sources.length === 0 && l.manual_unit_price == null && l.research_status !== 'running',
+    (l) => l.sources.length === 0 && l.manual_unit_price == null &&
+      l.quote_unit_price == null && l.research_status !== 'running',
   ).length;
+  const offerCount = quoteOfferLines(estimate).length;
+  const quotePricedCount = estimate.lines.filter((l) => l.price_basis === 'vendor_quote').length;
 
   async function handleAddLine(values: EstimateLineInput) {
     try {
@@ -135,6 +141,14 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
                 : `${disagreeingCount} lines have sources that differ widely. Check them before you generate.`}
             </p>
           )}
+          {/* Shown wherever lines are priced from the quote, so it is no surprise on the IGCE. */}
+          {quotePricedCount > 0 && (
+            <p className="flex items-center gap-2 text-sm text-amber-700">
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {quotePricedCount === 1 ? '1 line is' : `${quotePricedCount} lines are`} priced from
+              the vendor quote. The IGCE will say so.
+            </p>
+          )}
           {researchAvailable && (
             <Button
               variant="secondary" size="sm"
@@ -142,6 +156,19 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
               onClick={() => mutations.research.mutate({})}
             >
               <Search className="h-4 w-4 mr-1" /> Research prices
+            </Button>
+          )}
+          {offerCount > 0 && (
+            <Button
+              variant="secondary" size="sm"
+              disabled={researchingCount > 0 || saving}
+              onClick={() => mutations.applyQuotePrices.mutate(null, {
+                onSuccess: () => toast.info(
+                  `${linesPhrase(offerCount)} priced from the vendor quote. The IGCE will say so.`,
+                ),
+              })}
+            >
+              Use quote prices for {linesPhrase(offerCount)}
             </Button>
           )}
         </div>
