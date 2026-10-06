@@ -24,6 +24,7 @@ const BASIS_CLASSES: Record<string, string> = {
   median: 'bg-green-100 text-green-800',
   override: 'bg-amber-100 text-amber-800',
   unsourced: 'bg-amber-100 text-amber-800',
+  vendor_quote: 'bg-amber-100 text-amber-800',
 };
 
 export function EstimateLineRow({ line, mutations, researchAvailable = false }: EstimateLineRowProps) {
@@ -43,6 +44,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     resetOptions: { keepDirtyValues: true },
   });
   const researching = line.research_status === 'running';
+  const quotePriced = line.price_basis === 'vendor_quote';
   const sourcePrices = line.sources.map((s) => s.unit_price);
   // Edits made while a save is in flight would be dropped when it lands.
   const itemLocked = mutations.updateLine.isPending;
@@ -50,7 +52,8 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
   const busy =
     mutations.updateLine.isPending || mutations.addSource.isPending ||
     mutations.updateSource.isPending || mutations.deleteSource.isPending ||
-    mutations.deleteLine.isPending;
+    mutations.deleteLine.isPending || mutations.applyQuotePrices.isPending ||
+    mutations.removeQuotePrice.isPending;
 
   async function saveItem(values: EstimateLineInput) {
     const data = {
@@ -137,6 +140,15 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             <RefreshCw className="h-4 w-4 mr-1" aria-hidden /> Search again
           </Button>
         )}
+        {line.quote_price_offer != null && (
+          <Button
+            variant="secondary" size="sm" disabled={busy}
+            aria-label={`Use the quote price (${formatCurrency(line.quote_price_offer)}) for ${line.description}`}
+            onClick={() => mutations.applyQuotePrices.mutate([line.id])}
+          >
+            Use the quote price ({formatCurrency(line.quote_price_offer)})
+          </Button>
+        )}
         <Button
           ref={toggleRef}
           variant="ghost" size="sm"
@@ -185,6 +197,21 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
 
           {/* Price */}
           <div className="space-y-3">
+            {quotePriced && (
+              <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
+                <p>
+                  Priced from the vendor quote because research found no independent price.
+                  The IGCE will say so.
+                </p>
+                <Button
+                  variant="secondary" size="sm" disabled={busy}
+                  aria-label={`Remove quote price for ${line.description}`}
+                  onClick={() => mutations.removeQuotePrice.mutate(line.id)}
+                >
+                  Remove quote price
+                </Button>
+              </div>
+            )}
             {line.sources_disagree && sourcePrices.length > 0 && (
               // The median of prices this far apart is likely wrong: one of the
               // sources is probably for a different item.
@@ -212,7 +239,13 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
                 isSubmitting={mutations.updateLine.isPending}
                 onSave={(values) =>
                   mutations.updateLine.mutateAsync({ lineId: line.id, data: values })
-                    .then(() => undefined, () => { /* toast handled globally */ })}
+                    .then(
+                      () => {
+                        // The backend drops a quote price when a price is entered by hand.
+                        if (quotePriced) toast.info('The quote price was replaced by the price you entered.');
+                      },
+                      () => { /* toast handled globally */ },
+                    )}
                 onClear={() =>
                   mutations.updateLine.mutateAsync({
                     lineId: line.id, data: { manual_unit_price: null, manual_note: null },

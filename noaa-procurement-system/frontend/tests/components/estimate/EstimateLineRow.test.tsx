@@ -588,3 +588,101 @@ describe('EstimateLineRow — sources that disagree', () => {
     expect(screen.queryByText(notice)).not.toBeInTheDocument();
   });
 });
+
+describe('EstimateLineRow — the vendor quote price', () => {
+  const cameUpShort = (overrides: Partial<EstimateLine> = {}) => makeLine({
+    research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0, quote_price_offer: 7777.77, ...overrides,
+  });
+  const quotePriced = (overrides: Partial<EstimateLine> = {}) => makeLine({
+    research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0, quote_unit_price: 7777.77,
+    selected_unit_price: 7777.77, extended_price: 15555.54,
+    price_basis: 'vendor_quote', priced: true, ...overrides,
+  });
+
+  it('offers the quote price, with its amount, on a line research could not price', async () => {
+    const user = userEvent.setup();
+    const { mutations } = renderRow(cameUpShort(), makeMutations(), true);
+
+    const button = screen.getByRole('button', { name: 'Use the quote price ($7,777.77) for Rack server' });
+    expect(button).toHaveTextContent('Use the quote price ($7,777.77)');
+    await user.click(button);
+
+    expect(mutations.applyQuotePrices.mutate).toHaveBeenCalledWith(['l1']);
+  });
+
+  it('does not offer the quote price when the backend offers none', () => {
+    renderRow(cameUpShort({ quote_price_offer: null }), makeMutations(), true);
+    expect(screen.queryByRole('button', { name: /use the quote price/i })).not.toBeInTheDocument();
+  });
+
+  it('disables the offer while it is being applied', () => {
+    renderRow(cameUpShort(), makeMutations(['applyQuotePrices']), true);
+    expect(screen.getByRole('button', { name: /use the quote price/i })).toBeDisabled();
+  });
+
+  it('mentions the quote price in the notice when it is on offer', async () => {
+    const user = userEvent.setup();
+    renderRow(cameUpShort(), makeMutations(), true);
+    await expand(user);
+    expect(screen.getByText(/enter a price with a reason, or use the quote price/i)).toBeInTheDocument();
+  });
+
+  it('labels a line priced from the quote and can still search again', () => {
+    renderRow(quotePriced(), makeMutations(), true);
+    expect(screen.getByText('$7,777.77 each')).toBeInTheDocument();
+    expect(screen.getByText('From vendor quote')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /use the quote price/i })).not.toBeInTheDocument();
+  });
+
+  it('explains a quote-priced line and removes the quote price', async () => {
+    const user = userEvent.setup();
+    const { mutations } = renderRow(quotePriced(), makeMutations(), true);
+    await expand(user);
+
+    expect(screen.getByText(/priced from the vendor quote because research found no independent price/i)).toBeInTheDocument();
+    // The came-up-short notice and the empty-sources hint no longer apply.
+    expect(screen.queryByText(/found no independent pricing for this item/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no sources yet/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove quote price for Rack server' }));
+    expect(mutations.removeQuotePrice.mutate).toHaveBeenCalledWith('l1');
+  });
+
+  it('says the quote price was replaced when a price is entered by hand', async () => {
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const user = userEvent.setup();
+    const { mutations } = renderRow(quotePriced(), makeMutations(), true);
+    await expand(user);
+
+    await user.type(screen.getByLabelText(/^unit price/i), '7000');
+    await user.type(screen.getByLabelText(/reason no independent pricing was found/i), 'Phone quote');
+    await user.click(screen.getByRole('button', { name: /save price/i }));
+
+    await waitFor(() => expect(mutations.updateLine.mutateAsync).toHaveBeenCalledWith({
+      lineId: 'l1', data: { manual_unit_price: 7000, manual_note: 'Phone quote' },
+    }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      'The quote price was replaced by the price you entered.',
+    ));
+  });
+
+  it('says the quote price was replaced when a source is added', async () => {
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const user = userEvent.setup();
+    renderRow(quotePriced(), makeMutations(), true);
+    await expand(user);
+
+    await user.click(screen.getByRole('button', { name: /^add source$/i }));
+    await user.type(screen.getByLabelText(/source name/i), 'GSA Advantage');
+    await user.type(screen.getByLabelText(/link or reference/i), 'https://www.gsaadvantage.gov/1');
+    await user.type(screen.getByLabelText(/^unit price/i, { selector: '[id^="new-src-"]' }), '7000');
+    await user.click(screen.getAllByRole('button', { name: /^add source$/i }).at(-1)!);
+
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      'The quote price was replaced by the new source.',
+    ));
+  });
+});

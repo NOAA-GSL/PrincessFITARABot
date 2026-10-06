@@ -21,10 +21,11 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
 
   const hasManualPrice = line.manual_unit_price != null;
   const researching = line.research_status === 'running';
+  const quotePriced = line.quote_unit_price != null;
   // Research ended without pricing the line: say so and offer another go.
   const researchCameUpShort =
     (line.research_status === 'failed' || line.research_status === 'done') &&
-    line.sources.length === 0 && !hasManualPrice && !!line.research_note;
+    line.sources.length === 0 && !hasManualPrice && !quotePriced && !!line.research_note;
 
   return (
     <div className="space-y-3">
@@ -36,12 +37,13 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
       </div>
       {researchCameUpShort && (
         <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
-          {line.research_status === 'failed'
-            ? `${line.research_note}. Add a source, or enter a price with a reason.`
-            : 'The agent found no independent pricing for this item. Add a source, or enter a price with a reason.'}
+          {line.research_status === 'failed' ? `${line.research_note}. ` : 'The agent found no independent pricing for this item. '}
+          {line.quote_price_offer != null
+            ? 'Add a source, enter a price with a reason, or use the quote price.'
+            : 'Add a source, or enter a price with a reason.'}
         </p>
       )}
-      {line.sources.length === 0 && !addingSource && !researchCameUpShort && !researching && (
+      {line.sources.length === 0 && !addingSource && !researchCameUpShort && !researching && !quotePriced && (
         <p className="text-sm text-gray-500">No sources yet. Add at least one independent source for this item.</p>
       )}
       {line.research_note && !researching && line.sources.some((s) => s.found_by === 'agent') && (
@@ -141,6 +143,8 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
               if (hasManualPrice && line.sources.length === 0) {
                 toast.info('The hand-entered price was replaced by the new source.');
               }
+              // The backend replaces a price taken from the quote as well.
+              if (quotePriced) toast.info('The quote price was replaced by the new source.');
             } catch { /* toast handled globally */ }
           }}
         />
