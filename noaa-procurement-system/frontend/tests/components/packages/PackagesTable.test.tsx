@@ -68,5 +68,6 @@ describe('PackagesTable', () => {
   it('shows no basis label otherwise', () => {
     renderTable([PKG, { ...PKG, id: 'pkg-2', price_basis: 'independent_estimate' }]);
     expect(screen.queryByText('Priced from vendor quote')).not.toBeInTheDocument();
+    expect(screen.queryByText('Partly priced from vendor quote')).not.toBeInTheDocument();
   });
 });

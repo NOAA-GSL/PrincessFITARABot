@@ -50,15 +50,35 @@ export function isResearching(estimate: EstimateResponse | null | undefined): bo
   return !!estimate?.lines.some((line) => line.research_status === 'running');
 }
 
+/** True when the line's price is the vendor quote's, taken because research found no independent one. */
+export function isQuotePriced(line: EstimateLine): boolean {
+  return line.price_basis === 'vendor_quote';
+}
+
 /**
- * True when "Search again" may run on a line: research has been through it,
- * it is not running now, and the person has not priced it themselves. Mirrors
- * is_target(force=True) in backend/app/research/runner.py.
+ * True when "Research prices" would act on a line: nothing priced or found
+ * yet, and not being researched now. A line settled with the quote's price is
+ * searched again only when asked. Mirrors is_target(force=False) in
+ * backend/app/research/runner.py.
+ */
+export function isResearchTarget(line: EstimateLine): boolean {
+  return line.sources.length === 0 && line.manual_unit_price == null &&
+    !isQuotePriced(line) && line.research_status !== 'running';
+}
+
+/**
+ * True when "Search again" is offered on a line: it is not being researched
+ * now, the person has not priced it themselves, and there is an earlier result
+ * to replace (research has been through the line, it has sources, or it is
+ * priced from the quote). Narrower than is_target(force=True) in
+ * backend/app/research/runner.py, which accepts any line the person has not
+ * priced, and, unlike it, a stale `running` line gets no special treatment.
  */
 export function canSearchAgain(line: EstimateLine): boolean {
   if (line.research_status === 'running') return false;
   if (line.manual_unit_price != null || line.sources.some((s) => s.found_by === 'user')) return false;
-  return line.research_status === 'done' || line.research_status === 'failed' || line.sources.length > 0;
+  return isQuotePriced(line) || line.research_status === 'done' ||
+    line.research_status === 'failed' || line.sources.length > 0;
 }
 
 /** The lines the quote's price is on offer for: research finished and found nothing. */

@@ -120,6 +120,16 @@ describe('PackageDetails page', () => {
     expect(await screen.findByText('Priced from vendor quote')).toBeInTheDocument();
   });
 
+  it('labels a package partly priced from the vendor quote', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, price_basis: 'partly_vendor_quote' })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('Partly priced from vendor quote')).toBeInTheDocument();
+    expect(screen.queryByText('Priced from vendor quote')).not.toBeInTheDocument();
+  });
+
   it('renders the checklist card above the documents', async () => {
     server.use(
       http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [GENERATED_ITEM] })),

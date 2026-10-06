@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { CheckCircle2, AlertTriangle, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -8,7 +9,9 @@ import { Spinner } from '@/components/ui/Spinner';
 import { EstimateLineRow } from './EstimateLineRow';
 import { useEstimate, useEstimateIsSaving, useEstimateMutations } from '@/hooks/useEstimate';
 import { useHealth } from '@/hooks/useHealth';
-import { isResearching, linesPhrase, quoteOfferLines, validateQuantity } from '@/lib/estimate';
+import {
+  isQuotePriced, isResearchTarget, isResearching, linesPhrase, quoteOfferLines, validateQuantity,
+} from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateLineInput } from '@/types';
@@ -21,14 +24,17 @@ interface EstimateEditorProps {
 
 /**
  * Editor for an intake's independent cost estimate. Shared by the wizard's
- * Estimate step and the quick-start review screen. Quote prices are never
- * shown here: the estimate must stand on its own sources.
+ * Estimate step and the quick-start review screen. The estimate stands on its
+ * own sources: a quote price is shown only as an offer on a line research
+ * could not price, and a line that takes it is labelled as priced from the quote.
  */
 export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const estimateQuery = useEstimate(intakeId);
   const mutations = useEstimateMutations(intakeId);
   const health = useHealth();
   const saving = useEstimateIsSaving(intakeId);
+  // Where focus goes when the bulk quote button removes itself.
+  const summaryRef = useRef<HTMLDivElement>(null);
   const researchAvailable = health.data?.research_mode === 'agent';
   const newLine = useForm<EstimateLineInput>({
     defaultValues: { description: '', part_number: '', quantity: 1 },
@@ -58,14 +64,25 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const sourcedCount = estimate.lines.filter((l) => l.sources.length > 0).length;
   const researchingCount = estimate.lines.filter((l) => l.research_status === 'running').length;
   const disagreeingCount = estimate.lines.filter((l) => l.sources_disagree).length;
-  // The lines "Research prices" would act on: nothing priced or found yet. A
-  // line settled with the quote's price is searched again only when asked.
-  const researchableCount = estimate.lines.filter(
-    (l) => l.sources.length === 0 && l.manual_unit_price == null &&
-      l.quote_unit_price == null && l.research_status !== 'running',
-  ).length;
+  // The lines "Research prices" would act on.
+  const researchableCount = estimate.lines.filter(isResearchTarget).length;
   const offerCount = quoteOfferLines(estimate).length;
-  const quotePricedCount = estimate.lines.filter((l) => l.price_basis === 'vendor_quote').length;
+  const quotePricedCount = estimate.lines.filter(isQuotePriced).length;
+
+  function handleApplyQuotePrices() {
+    mutations.applyQuotePrices.mutate(null, {
+      onSuccess: (saved) => {
+        // Count what the backend priced: an offer on screen at the click may
+        // have gone by the time the request arrived.
+        const applied = saved.lines.filter(isQuotePriced).length - quotePricedCount;
+        if (applied > 0) {
+          toast.info(`${linesPhrase(applied)} priced from the vendor quote. The IGCE will say so.`);
+        }
+        // The button goes once nothing is on offer; keep focus in the summary.
+        if (quoteOfferLines(saved).length === 0) summaryRef.current?.focus();
+      },
+    });
+  }
 
   async function handleAddLine(values: EstimateLineInput) {
     try {
@@ -94,11 +111,14 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
       {!health.isPending && (
         <p className="text-sm text-gray-600">
           {researchAvailable
-            ? 'Prices are researched automatically from independent sources such as GSA Advantage, manufacturer list prices and commercial catalogs. Check each source before you generate; the agent reads prices from search results and can get one wrong. A vendor quote cannot be the basis for the estimate.'
+            ? 'Prices are researched automatically from independent sources such as GSA Advantage, manufacturer list prices and commercial catalogs. Check each source before you generate; the agent reads prices from search results and can get one wrong. Where research finds no independent price for a line, you can use the quote\'s price for that line, and the IGCE will say so.'
             : 'Price each line from independent market research, such as GSA Advantage, manufacturer list prices, or prior purchases. A vendor quote cannot be the basis for the estimate.'}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-gray-50 px-4 py-3">
+      <div
+        ref={summaryRef} tabIndex={-1} role="group" aria-label="Estimate summary"
+        className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-gray-50 px-4 py-3"
+      >
         <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
           <div>
             <dt className="text-gray-500">Base-year total</dt>
@@ -115,7 +135,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
           {isResearching(estimate) ? (
             <p className="flex items-center gap-2 text-sm text-gray-700" role="status">
               <Spinner className="h-4 w-4" />
-              Researching prices for {researchingCount === 1 ? '1 line' : `${researchingCount} lines`}...
+              Researching prices for {linesPhrase(researchingCount)}...
               {estimateQuery.isError && (
                 <span className="text-amber-700">Can't reach the server. Retrying.</span>
               )}
@@ -129,7 +149,8 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
               <AlertTriangle className="h-4 w-4" aria-hidden />
               {estimate.lines.length === 0
                 ? 'Add at least one line.'
-                : 'Every line needs a cited source, or a price with a reason.'}
+                : `Every line needs a cited source, or a price with a reason.${
+                  offerCount > 0 ? ' Lines research could not price can take the quote price.' : ''}`}
             </p>
           )}
           {/* A warning only: whether the estimate is ready is still the backend's call. */}
@@ -143,7 +164,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
           )}
           {/* Shown wherever lines are priced from the quote, so it is no surprise on the IGCE. */}
           {quotePricedCount > 0 && (
-            <p className="flex items-center gap-2 text-sm text-amber-700">
+            <p className="flex items-center gap-2 text-sm text-amber-700" role="status">
               <AlertTriangle className="h-4 w-4" aria-hidden />
               {quotePricedCount === 1 ? '1 line is' : `${quotePricedCount} lines are`} priced from
               the vendor quote. The IGCE will say so.
@@ -162,11 +183,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
             <Button
               variant="secondary" size="sm"
               disabled={researchingCount > 0 || saving}
-              onClick={() => mutations.applyQuotePrices.mutate(null, {
-                onSuccess: () => toast.info(
-                  `${linesPhrase(offerCount)} priced from the vendor quote. The IGCE will say so.`,
-                ),
-              })}
+              onClick={handleApplyQuotePrices}
             >
               Use quote prices for {linesPhrase(offerCount)}
             </Button>

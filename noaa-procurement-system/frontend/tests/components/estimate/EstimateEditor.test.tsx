@@ -527,9 +527,97 @@ describe('EstimateEditor', () => {
     await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
       '2 lines priced from the vendor quote. The IGCE will say so.',
     ));
-    expect(await screen.findByText(/2 lines are priced from the vendor quote\. the igce will say so\./i)).toBeInTheDocument();
+    // Announced, since nothing else on the page says the prices changed.
+    expect(await screen.findByText(/2 lines are priced from the vendor quote\. the igce will say so\./i))
+      .toHaveAttribute('role', 'status');
     expect(screen.getByText(/estimate is ready/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use quote prices for/i })).not.toBeInTheDocument();
+    // The button is gone; focus is on the summary it belonged to, not lost.
+    expect(screen.getByRole('group', { name: 'Estimate summary' })).toHaveFocus();
+  });
+
+  it('counts the lines the backend priced, not the offers on screen at the click', async () => {
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [quoteLine('l1', 'Rack server'), shortLine('l2', 'Rail kit'), shortLine('l3', 'Patch cable')],
+      }))),
+      // One offer had gone by the time the request arrived (a source was found).
+      http.post(`${API}/estimates/PR-1/quote-prices`, () => HttpResponse.json(makeEstimate({
+        revision: 2,
+        lines: [
+          quoteLine('l1', 'Rack server'), quoteLine('l2', 'Rail kit'),
+          makePricedLine({ id: 'l3', description: 'Patch cable', sources: [makeSource({ found_by: 'agent' })] }),
+        ],
+      }))),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    renderEditor();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Use quote prices for 2 lines' }));
+
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      '1 line priced from the vendor quote. The IGCE will say so.',
+    ));
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the bulk button back while another estimate change is being saved', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [shortLine('l1', 'Rail kit'), makeLine({ id: 'l2', description: 'Patch cable' })],
+      }))),
+      http.delete(`${API}/estimates/PR-1/lines/l2`, async () => {
+        await held;
+        return HttpResponse.json(makeEstimate({ revision: 2, lines: [shortLine('l1', 'Rail kit')] }));
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({})),
+    );
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderEditor();
+    const user = userEvent.setup();
+    const bulk = await screen.findByRole('button', { name: 'Use quote prices for 1 line' });
+    expect(bulk).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /show details for patch cable/i }));
+    await user.click(screen.getByRole('button', { name: /remove line/i }));
+
+    // Nothing is being researched; the delete alone holds it back.
+    await waitFor(() => expect(bulk).toBeDisabled());
+    expect(qc.isMutating()).toBe(1);
+
+    release();
+    await waitFor(() => expect(qc.isMutating()).toBe(0));
+    expect(screen.getByRole('button', { name: 'Use quote prices for 1 line' })).toBeEnabled();
+  });
+
+  it('says in the not-ready hint that the quote price can be used, when it is on offer', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makePricedLine(), shortLine('l2', 'Rail kit')],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByText(
+      'Every line needs a cited source, or a price with a reason. Lines research could not price can take the quote price.',
+    )).toBeInTheDocument();
+  });
+
+  it('leaves the quote price out of the not-ready hint when none is on offer', async () => {
+    server.use(
+      agentHealth(),
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        lines: [makePricedLine(), makeLine({ id: 'l2', description: 'Rail kit', research_status: 'done' })],
+      }))),
+    );
+    renderEditor();
+    expect(await screen.findByText('Every line needs a cited source, or a price with a reason.')).toBeInTheDocument();
   });
 
   it('words the bulk button and the note for one line', async () => {
@@ -623,7 +711,8 @@ describe('EstimateEditor', () => {
 
     expect(screen.queryByRole('button', { name: /research prices/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /search again/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/price each line from independent market research/i)).toBeInTheDocument();
+    expect(screen.getByText(/price each line from independent market research/i))
+      .toHaveTextContent(/a vendor quote cannot be the basis for the estimate\.$/i);
   });
 
   it('explains in agent mode that prices are researched automatically', async () => {
@@ -632,7 +721,11 @@ describe('EstimateEditor', () => {
       http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate())),
     );
     renderEditor();
-    expect(await screen.findByText(/researched automatically/i)).toBeInTheDocument();
+    const intro = await screen.findByText(/researched automatically/i);
+    expect(intro).toHaveTextContent(
+      'Where research finds no independent price for a line, you can use the quote\'s price for that line, and the IGCE will say so.',
+    );
+    expect(intro).not.toHaveTextContent(/cannot be the basis/i);
   });
 
   it('offers "Search again" on a line whose research failed, in agent mode', async () => {

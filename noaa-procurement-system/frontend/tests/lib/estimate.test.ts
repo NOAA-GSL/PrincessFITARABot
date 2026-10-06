@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BASIS_LABELS, canSearchAgain, isResearching, linesPhrase, quoteOfferLines, validateQuantity,
-  validateUnitPrice,
+  BASIS_LABELS, canSearchAgain, isQuotePriced, isResearching, isResearchTarget, linesPhrase,
+  quoteOfferLines, validateQuantity, validateUnitPrice,
 } from '@/lib/estimate';
 import { makeEstimate, makeLine, makePricedLine, makeSource } from '../mocks/estimate';
 
@@ -59,8 +59,17 @@ describe('canSearchAgain', () => {
     }))).toBe(true);
   });
 
+  it('is true for a line priced from the quote whatever research last recorded', () => {
+    expect(canSearchAgain(makeLine({
+      research_status: 'idle', quote_unit_price: 50, price_basis: 'vendor_quote', priced: true,
+    }))).toBe(true);
+  });
+
   it('is false while the line is being researched', () => {
     expect(canSearchAgain(makeLine({ research_status: 'running' }))).toBe(false);
+    expect(canSearchAgain(makeLine({
+      research_status: 'running', quote_unit_price: 50, price_basis: 'vendor_quote', priced: true,
+    }))).toBe(false);
   });
 
   it('is false for a line the person priced', () => {
@@ -72,6 +81,35 @@ describe('canSearchAgain', () => {
 
   it('is false for a line research has never run on', () => {
     expect(canSearchAgain(makeLine())).toBe(false);
+  });
+});
+
+describe('isQuotePriced', () => {
+  it('goes by the basis the backend computed', () => {
+    expect(isQuotePriced(makeLine({ quote_unit_price: 50, price_basis: 'vendor_quote' }))).toBe(true);
+    expect(isQuotePriced(makeLine())).toBe(false);
+    expect(isQuotePriced(makePricedLine())).toBe(false);
+  });
+});
+
+describe('isResearchTarget', () => {
+  it('is true for a line with nothing priced or found, researched before or not', () => {
+    expect(isResearchTarget(makeLine())).toBe(true);
+    expect(isResearchTarget(makeLine({ research_status: 'done' }))).toBe(true);
+    expect(isResearchTarget(makeLine({ research_status: 'failed' }))).toBe(true);
+  });
+
+  it('is false for a line with a source, a hand-entered price or the quote price', () => {
+    expect(isResearchTarget(makePricedLine())).toBe(false);
+    expect(isResearchTarget(makePricedLine({ sources: [makeSource({ found_by: 'agent' })] }))).toBe(false);
+    expect(isResearchTarget(makeLine({ manual_unit_price: 5, manual_note: 'why' }))).toBe(false);
+    expect(isResearchTarget(makeLine({
+      research_status: 'done', quote_unit_price: 50, price_basis: 'vendor_quote', priced: true,
+    }))).toBe(false);
+  });
+
+  it('is false while the line is being researched', () => {
+    expect(isResearchTarget(makeLine({ research_status: 'running' }))).toBe(false);
   });
 });
 

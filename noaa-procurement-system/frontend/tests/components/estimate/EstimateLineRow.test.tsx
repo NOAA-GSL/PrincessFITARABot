@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { makeEstimate, makeLine, makePricedLine, makeSource } from '../../mocks/estimate';
 import { EstimateLineRow } from '@/components/estimate/EstimateLineRow';
@@ -358,7 +358,7 @@ describe('EstimateLineRow — research', () => {
     expect(screen.queryByText('You can set a price once research finishes.')).not.toBeInTheDocument();
   });
 
-  it('shows why research failed and offers to try again', async () => {
+  it('shows why research failed and offers to search again', async () => {
     const user = userEvent.setup();
     renderRow(
       makeLine({ research_status: 'failed', research_note: 'Research timed out' }),
@@ -411,6 +411,32 @@ describe('EstimateLineRow — research', () => {
     );
     await expand(user);
     expect(screen.getByText('Searched again and found nothing new.')).toBeInTheDocument();
+  });
+
+  it('drops the nothing-new note once the person has priced the line themselves', async () => {
+    const user = userEvent.setup();
+    const kept = {
+      research_status: 'done' as const, research_note: 'Searched again and found nothing new',
+    };
+    // A source of their own beside the agent's.
+    const { setLine } = renderRow(
+      makePricedLine({
+        ...kept, sources: [makeSource({ found_by: 'agent' }), makeSource({ id: 's2', name: 'CDW' })],
+      }),
+      makeMutations(), true,
+    );
+    await expand(user);
+    expect(screen.getByText('Found by agent')).toBeInTheDocument();
+    expect(screen.queryByText('Searched again and found nothing new.')).not.toBeInTheDocument();
+
+    // An override of the agent's price.
+    setLine(makePricedLine({
+      ...kept, sources: [makeSource({ found_by: 'agent' })],
+      manual_unit_price: 90, manual_note: 'Volume discount', selected_unit_price: 90,
+      price_basis: 'override', extended_price: 180,
+    }));
+    expect(screen.getByText('Found by agent')).toBeInTheDocument();
+    expect(screen.queryByText('Searched again and found nothing new.')).not.toBeInTheDocument();
   });
 
   it('says nothing about research on a line the agent priced', async () => {
@@ -537,6 +563,58 @@ describe('EstimateLineRow — research after an item edit', () => {
     expect(mutations.research.mutate).not.toHaveBeenCalled();
   });
 
+  const quotePricedLine = (overrides: Partial<EstimateLine> = {}) => makeLine({
+    research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0, quote_unit_price: 7777.77,
+    selected_unit_price: 7777.77, extended_price: 15555.54,
+    price_basis: 'vendor_quote', priced: true, ...overrides,
+  });
+  // The same line once the backend has dropped the quote price with the old part number.
+  const quotePriceDropped = () => makeLine({
+    part_number: 'RS-950', research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0,
+  });
+
+  it('starts no research when a renamed line is still priced from the quote', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    // The backend keeps the quote price through a change of description.
+    const mutations = savingReturns(quotePricedLine({ description: 'Blade server' }));
+    renderRow(quotePricedLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), descriptionInput, 'Blade server');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('says the quote price went with the old part number, and researches the line again', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const mutations = savingReturns(quotePriceDropped());
+    renderRow(quotePricedLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), partNumberInput, 'RS-950');
+
+    expect(mutations.research.mutate).toHaveBeenCalledWith({ line_ids: ['l1'] });
+    expect(toast.info).toHaveBeenCalledWith(
+      'The quote price was removed with the old part number. Researching again.',
+    );
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the quote price went with the old part number where research is unavailable', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const mutations = savingReturns(quotePriceDropped());
+    renderRow(quotePricedLine(), mutations);
+
+    await saveItem(userEvent.setup(), partNumberInput, 'RS-950');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith('The quote price was removed with the old part number.');
+  });
+
   it('does not start research where research is unavailable', async () => {
     vi.spyOn(toast, 'success').mockImplementation(() => '');
     vi.spyOn(toast, 'info').mockImplementation(() => '');
@@ -609,7 +687,27 @@ describe('EstimateLineRow — the vendor quote price', () => {
     expect(button).toHaveTextContent('Use the quote price ($7,777.77)');
     await user.click(button);
 
-    expect(mutations.applyQuotePrices.mutate).toHaveBeenCalledWith(['l1']);
+    expect(mutations.applyQuotePrices.mutate).toHaveBeenCalledWith(['l1'], expect.anything());
+  });
+
+  it('moves focus to the row\'s toggle once the quote price is applied', async () => {
+    const user = userEvent.setup();
+    renderRow(cameUpShort(), makeMutations(), true);
+    // The button goes once the line is priced; focus must not go with it.
+    await user.click(screen.getByRole('button', { name: /use the quote price/i }));
+    expect(screen.getByRole('button', { name: /show details for rack server/i })).toHaveFocus();
+  });
+
+  it('leaves focus on the offer when the quote price could not be applied', async () => {
+    const user = userEvent.setup();
+    const mutations = makeMutations();
+    // A refused request: the caller's onSuccess never runs.
+    vi.mocked(mutations.applyQuotePrices.mutate).mockImplementation(() => {});
+    renderRow(cameUpShort(), mutations, true);
+    const button = screen.getByRole('button', { name: /use the quote price/i });
+    await user.click(button);
+    expect(mutations.applyQuotePrices.mutate).toHaveBeenCalled();
+    expect(button).toHaveFocus();
   });
 
   it('does not offer the quote price when the backend offers none', () => {
@@ -622,6 +720,19 @@ describe('EstimateLineRow — the vendor quote price', () => {
     expect(screen.getByRole('button', { name: /use the quote price/i })).toBeDisabled();
   });
 
+  it('disables the offer while a research request is being sent', () => {
+    // "Search again" was just clicked; the line is about to stop having an offer.
+    renderRow(cameUpShort(), makeMutations(['research']), true);
+    expect(screen.getByRole('button', { name: /use the quote price/i })).toBeDisabled();
+  });
+
+  it('disables "Remove quote price" while it is being removed', async () => {
+    const user = userEvent.setup();
+    renderRow(quotePriced(), makeMutations(['removeQuotePrice']), true);
+    await expand(user);
+    expect(screen.getByRole('button', { name: 'Remove quote price for Rack server' })).toBeDisabled();
+  });
+
   it('mentions the quote price in the notice when it is on offer', async () => {
     const user = userEvent.setup();
     renderRow(cameUpShort(), makeMutations(), true);
@@ -632,9 +743,14 @@ describe('EstimateLineRow — the vendor quote price', () => {
   it('labels a line priced from the quote and can still search again', () => {
     renderRow(quotePriced(), makeMutations(), true);
     expect(screen.getByText('$7,777.77 each')).toBeInTheDocument();
-    expect(screen.getByText('From vendor quote')).toBeInTheDocument();
+    expect(screen.getByText('From vendor quote')).toHaveClass('bg-amber-100', 'text-amber-800');
     expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /use the quote price/i })).not.toBeInTheDocument();
+  });
+
+  it('offers "Search again" on a quote-priced line whatever research last recorded', () => {
+    renderRow(quotePriced({ research_status: 'idle', research_note: null }), makeMutations(), true);
+    expect(screen.getByRole('button', { name: 'Search again for Rack server' })).toBeEnabled();
   });
 
   it('explains a quote-priced line and removes the quote price', async () => {
@@ -642,13 +758,18 @@ describe('EstimateLineRow — the vendor quote price', () => {
     const { mutations } = renderRow(quotePriced(), makeMutations(), true);
     await expand(user);
 
-    expect(screen.getByText(/priced from the vendor quote because research found no independent price/i)).toBeInTheDocument();
+    const notice = screen.getByText(/priced from the vendor quote because research found no independent price/i);
+    // The announcement is the sentence alone, not the button beside it.
+    expect(notice).toHaveAttribute('role', 'status');
+    expect(within(notice).queryByRole('button')).not.toBeInTheDocument();
     // The came-up-short notice and the empty-sources hint no longer apply.
     expect(screen.queryByText(/found no independent pricing for this item/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/no sources yet/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Remove quote price for Rack server' }));
-    expect(mutations.removeQuotePrice.mutate).toHaveBeenCalledWith('l1');
+    expect(mutations.removeQuotePrice.mutate).toHaveBeenCalledWith('l1', expect.anything());
+    // The button goes with the quote price; focus stays on the row.
+    expect(screen.getByRole('button', { name: /hide details for rack server/i })).toHaveFocus();
   });
 
   it('says the quote price was replaced when a price is entered by hand', async () => {

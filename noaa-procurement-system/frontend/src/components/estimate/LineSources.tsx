@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { SourceForm } from './SourceForm';
-import { sourceTypeLabel } from '@/lib/estimate';
+import { isQuotePriced, sourceTypeLabel } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
@@ -21,7 +21,8 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
 
   const hasManualPrice = line.manual_unit_price != null;
   const researching = line.research_status === 'running';
-  const quotePriced = line.quote_unit_price != null;
+  const quotePriced = isQuotePriced(line);
+  const hasOwnSource = line.sources.some((s) => s.found_by === 'user');
   // Research ended without pricing the line: say so and offer another go.
   const researchCameUpShort =
     (line.research_status === 'failed' || line.research_status === 'done') &&
@@ -46,7 +47,8 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
       {line.sources.length === 0 && !addingSource && !researchCameUpShort && !researching && !quotePriced && (
         <p className="text-sm text-gray-500">No sources yet. Add at least one independent source for this item.</p>
       )}
-      {line.research_note && !researching && line.sources.some((s) => s.found_by === 'agent') && (
+      {line.research_note && !researching && !hasManualPrice && !hasOwnSource &&
+        line.sources.some((s) => s.found_by === 'agent') && (
         // Why the last search left the agent's earlier findings as they were:
         // it found nothing new, or it failed. A note left over from before the
         // person priced the line themselves is not shown.

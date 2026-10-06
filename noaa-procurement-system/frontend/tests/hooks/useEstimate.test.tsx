@@ -118,6 +118,27 @@ describe('useEstimateMutations — response ordering', () => {
     expect(bodies).toEqual([{ line_ids: ['l1'] }, { line_ids: null }]);
     expect(removed).toBe('l1');
   });
+
+  it('replaces the cached estimate with the response when a quote price is removed', async () => {
+    const { qc, wrapper, cached } = setup();
+    qc.setQueryData(estimateKey('PR-1'), makeEstimate({
+      revision: 5,
+      lines: [makeLine({
+        research_status: 'done', quote_unit_price: 50, selected_unit_price: 50, extended_price: 100,
+        price_basis: 'vendor_quote', priced: true,
+      })],
+    }));
+    server.use(http.delete(`${API}/estimates/PR-1/lines/l1/quote-price`, () => HttpResponse.json(
+      makeEstimate({ revision: 6, lines: [makeLine({ research_status: 'done', quote_price_offer: 50 })] }),
+    )));
+    const { result } = renderHook(() => useEstimateMutations('PR-1'), { wrapper });
+
+    await act(() => result.current.removeQuotePrice.mutateAsync('l1'));
+
+    expect(cached()?.revision).toBe(6);
+    expect(cached()?.lines[0].price_basis).toBeNull();
+    expect(cached()?.lines[0].quote_price_offer).toBe(50);
+  });
 });
 
 describe('useEstimate — research', () => {

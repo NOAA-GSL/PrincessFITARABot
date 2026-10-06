@@ -7,11 +7,13 @@ import { FormField } from '@/components/ui/FormField';
 import { Spinner } from '@/components/ui/Spinner';
 import { ManualPriceForm } from './ManualPriceForm';
 import { LineSources } from './LineSources';
-import { BASIS_LABELS, canSearchAgain, validateQuantity } from '@/lib/estimate';
+import {
+  BASIS_LABELS, canSearchAgain, isQuotePriced, isResearchTarget, validateQuantity,
+} from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
-import type { EstimateLine, EstimateLineInput, EstimateResponse } from '@/types';
+import type { EstimateLine, EstimateLineInput, EstimateResponse, PriceBasis } from '@/types';
 
 interface EstimateLineRowProps {
   line: EstimateLine;
@@ -20,7 +22,7 @@ interface EstimateLineRowProps {
   researchAvailable?: boolean;
 }
 
-const BASIS_CLASSES: Record<string, string> = {
+const BASIS_CLASSES: Record<PriceBasis, string> = {
   median: 'bg-green-100 text-green-800',
   override: 'bg-amber-100 text-amber-800',
   unsourced: 'bg-amber-100 text-amber-800',
@@ -44,7 +46,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     resetOptions: { keepDirtyValues: true },
   });
   const researching = line.research_status === 'running';
-  const quotePriced = line.price_basis === 'vendor_quote';
+  const quotePriced = isQuotePriced(line);
   const sourcePrices = line.sources.map((s) => s.unit_price);
   // Edits made while a save is in flight would be dropped when it lands.
   const itemLocked = mutations.updateLine.isPending;
@@ -68,6 +70,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
       data.part_number !== (line.part_number ?? null) ||
       data.manufacturer !== (line.manufacturer ?? null);
     const hadAgentSources = line.sources.some((s) => s.found_by === 'agent');
+    const hadQuotePrice = quotePriced;
 
     let saved: EstimateResponse;
     try {
@@ -84,14 +87,21 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     if (!identityChanged || !after) return;
     // The backend drops agent-found sources when the part number changes.
     const agentSourcesRemoved = hadAgentSources && !after.sources.some((s) => s.found_by === 'agent');
-    const researchAgain =
-      researchAvailable && after.sources.length === 0 &&
-      after.manual_unit_price == null && after.research_status !== 'running';
+    // The quote's price goes with it too: it stood for an item that is no
+    // longer the one on the line.
+    const quotePriceRemoved = hadQuotePrice && !isQuotePriced(after);
+    // A line still priced from the quote is left alone, as the backend would.
+    const researchAgain = researchAvailable && isResearchTarget(after);
     if (researchAgain) mutations.research.mutate({ line_ids: [line.id] });
     if (agentSourcesRemoved) {
       toast.info(researchAgain
         ? 'Prices found for the old part number were removed. Researching again.'
         : 'Prices found for the old part number were removed.');
+    }
+    if (quotePriceRemoved) {
+      toast.info(researchAgain
+        ? 'The quote price was removed with the old part number. Researching again.'
+        : 'The quote price was removed with the old part number.');
     }
   }
 
@@ -101,10 +111,16 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     mutations.research.mutate({ line_ids: [line.id], force: true });
   }
 
+  // The quote price buttons remove themselves when they succeed. Focus moves
+  // to the row's toggle then, and not before: a refused request leaves the
+  // button, and focus, where they were.
+  const focusToggle = () => toggleRef.current?.focus();
+
   return (
     <li className="border border-gray-200 rounded-md">
-      <div className="flex items-center gap-4 px-4 py-3">
-        <div className="flex-1 min-w-0">
+      {/* Wraps where the actions do not fit beside the description. */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+        <div className="flex-1 min-w-40">
           <p className="text-sm font-medium text-gray-900 truncate">{line.description}</p>
           <p className="text-xs text-gray-500">
             {line.part_number ? `Part # ${line.part_number} · ` : ''}Qty {line.quantity}
@@ -134,6 +150,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
         {researchAvailable && canSearchAgain(line) && (
           <Button
             variant="ghost" size="sm" disabled={mutations.research.isPending}
+            className="shrink-0 whitespace-nowrap"
             aria-label={`Search again for ${line.description}`}
             onClick={searchAgain}
           >
@@ -142,9 +159,11 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
         )}
         {line.quote_price_offer != null && (
           <Button
-            variant="secondary" size="sm" disabled={busy}
+            // A search just asked for is about to withdraw the offer.
+            variant="secondary" size="sm" disabled={busy || mutations.research.isPending}
+            className="shrink-0 whitespace-nowrap"
             aria-label={`Use the quote price (${formatCurrency(line.quote_price_offer)}) for ${line.description}`}
-            onClick={() => mutations.applyQuotePrices.mutate([line.id])}
+            onClick={() => mutations.applyQuotePrices.mutate([line.id], { onSuccess: focusToggle })}
           >
             Use the quote price ({formatCurrency(line.quote_price_offer)})
           </Button>
@@ -198,15 +217,15 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
           {/* Price */}
           <div className="space-y-3">
             {quotePriced && (
-              <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
-                <p>
+              <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                <p role="status">
                   Priced from the vendor quote because research found no independent price.
                   The IGCE will say so.
                 </p>
                 <Button
                   variant="secondary" size="sm" disabled={busy}
                   aria-label={`Remove quote price for ${line.description}`}
-                  onClick={() => mutations.removeQuotePrice.mutate(line.id)}
+                  onClick={() => mutations.removeQuotePrice.mutate(line.id, { onSuccess: focusToggle })}
                 >
                   Remove quote price
                 </Button>
