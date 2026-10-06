@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestRequirementKind, REQUIREMENT_KIND_LABELS, SERVICE_WORDS } from '@/lib/classify';
+import { isPeriodDate, suggestRequirementKind, REQUIREMENT_KIND_LABELS, SERVICE_WORDS } from '@/lib/classify';
 import type { ExtractedQuoteData } from '@/types';
 
 const quote = (over: Partial<ExtractedQuoteData> = {}): ExtractedQuoteData => ({
@@ -19,6 +19,13 @@ describe('suggestRequirementKind (mirrors backend/app/classification.py)', () =>
     ['Monitors', quote({ period_start: '06/01/2026', period_end: '05/31/2027' }), 'service',
       'The quote gives a service period 06/01/2026 to 05/31/2027.'],
     ['Monitors', quote({ period_start: '06/01/2026' }), 'supply', 'No service period or service terms found.'],
+    // A period value counts only if it has a digit in it.
+    ['Monitors', quote({ period_start: 'N/A', period_end: 'N/A' }), 'supply', 'No service period or service terms found.'],
+    ['Monitors', quote({ period_start: 'TBD', period_end: '05/31/2027' }), 'supply', 'No service period or service terms found.'],
+    ['Monitors', quote({ period_start: '06/01/2026', period_end: 'TBD' }), 'supply', 'No service period or service terms found.'],
+    ['Help desk support', quote({ period_start: 'N/A', period_end: 'N/A' }), 'service', "Found 'support' in the title."],
+    ['Monitors', quote({ period_start: 'June 1, 2026', period_end: 'May 31, 2027' }), 'service',
+      'The quote gives a service period June 1, 2026 to May 31, 2027.'],
     ['SaaS platform', null, 'service', "Found 'saas' in the title."],
     ['Janitorial services', null, 'service', "Found 'services' in the title."],
     ['', null, 'supply', 'No service period or service terms found.'],
@@ -73,6 +80,16 @@ describe('suggestRequirementKind (mirrors backend/app/classification.py)', () =>
   it('checks the title before the quote', () => {
     expect(suggestRequirementKind('Hosting contract', quote({ product_description: 'maintenance' })).reason)
       .toBe("Found 'hosting' in the title.");
+  });
+
+  it('counts a period value only when it has a digit in it', () => {
+    expect(isPeriodDate('06/01/2026')).toBe(true);
+    expect(isPeriodDate('June 1, 2026')).toBe(true);
+    expect(isPeriodDate('N/A')).toBe(false);
+    expect(isPeriodDate('TBD')).toBe(false);
+    expect(isPeriodDate('')).toBe(false);
+    expect(isPeriodDate(null)).toBe(false);
+    expect(isPeriodDate(undefined)).toBe(false);
   });
 
   it('has labels for both kinds', () => {

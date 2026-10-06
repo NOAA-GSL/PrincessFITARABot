@@ -191,6 +191,82 @@ describe('NewProcurement — Intake step', () => {
     expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
   });
 
+  // A backend for a new intake: what the create and the update that follows were sent.
+  function newIntakeBackend() {
+    const sent: { post: Record<string, unknown> | null; put: Record<string, unknown> | null } = { post: null, put: null };
+    server.use(
+      noEstimate, noQuotes,
+      http.post(`${API}/intake`, async ({ request }) => {
+        sent.post = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse());
+      }),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        sent.put = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse({ ...sent.put, current_step: 2 }));
+      }),
+      // The Items step reads the intake again once it is on screen.
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ ...sent.put, current_step: 2 }))),
+    );
+    return sent;
+  }
+
+  it('creates a new intake without a kind while the kind is only the suggestion', async () => {
+    const sent = newIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new');
+
+    await user.type(screen.getByLabelText(/requisition number/i), 'PR-1');
+    await user.type(screen.getByLabelText(/procurement name/i), 'Rack servers');
+    await user.type(screen.getByLabelText(/delivery date/i), '2026-07-01');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.post).toEqual({ requisition_number: 'PR-1', procurement_name: 'Rack servers', contract_type: 'FFP' });
+    // The update that follows carries the suggestion with its reason.
+    expect(sent.put).toMatchObject({
+      requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.',
+    });
+  });
+
+  it('creates a new intake with the kind the person picked', async () => {
+    const sent = newIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new');
+
+    await user.type(screen.getByLabelText(/requisition number/i), 'PR-1');
+    await user.type(screen.getByLabelText(/procurement name/i), 'Rack servers');
+    await user.selectOptions(screen.getByLabelText(/requirement kind/i), 'service');
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.post).toEqual({
+      requisition_number: 'PR-1', procurement_name: 'Rack servers', contract_type: 'FFP', requirement_kind: 'service',
+    });
+    expect(sent.put).toMatchObject({ requirement_kind: 'service', requirement_kind_reason: null });
+  });
+
+  it('keeps legacy delivery text out of the save when a service leaves the date blank', async () => {
+    let put: Record<string, unknown> | null = null;
+    server.use(
+      intakeHandler({
+        requirement_kind: 'service', no_period_of_performance: true, delivery_schedule: '30 days ARO',
+      }),
+      noEstimate, noQuotes,
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse({ requirement_kind: 'service', current_step: 2 }));
+      }),
+    );
+    renderRoute('/new/PR-1');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(put).toMatchObject({ requirement_kind: 'service', current_step: 2 });
+    expect(put).not.toHaveProperty('delivery_schedule');
+  });
+
   it('marks the intakes list out of date after a save', async () => {
     server.use(
       intakeHandler({ delivery_schedule: '2026-07-01' }), noEstimate, noQuotes,

@@ -222,6 +222,41 @@ describe('IntakeForm', () => {
     expect(submit.mock.calls[0][0]).toMatchObject({ delivery_schedule: '2026-07-01' });
   });
 
+  const legacyService = {
+    requisition_number: 'PR-9', procurement_name: 'Janitorial', requirement_kind: 'service' as const,
+    base_year_start: '2026-06-01', base_year_end: '2027-05-31', delivery_schedule: '30 days ARO',
+  };
+
+  it('a service leaves a legacy free-text delivery value as stored when no date is entered', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    renderForm(<IntakeForm onSubmit={submit} initial={legacyService} />);
+    expect(screen.getByLabelText(/Delivery date/i)).toHaveValue('');
+    expect(screen.getByText(/Previously entered: 30 days ARO/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).not.toHaveProperty('delivery_schedule');
+  });
+
+  it('a service replaces a legacy free-text delivery value once a date is entered', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    renderForm(<IntakeForm onSubmit={submit} initial={legacyService} />);
+    await user.type(screen.getByLabelText(/Delivery date/i), '2026-07-01');
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ delivery_schedule: '2026-07-01' });
+  });
+
+  it('a service with no stored delivery value still sends the blank one', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    renderForm(<IntakeForm onSubmit={submit} initial={{ ...legacyService, delivery_schedule: undefined }} />);
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ delivery_schedule: '' });
+  });
+
   it('shows stored numeric dates as ISO and keeps a legacy base-year value in view', () => {
     renderForm(<IntakeForm onSubmit={vi.fn()} initial={{
       requisition_number: 'PR-9', procurement_name: 'Janitorial', requirement_kind: 'service',
@@ -340,6 +375,43 @@ describe('IntakeForm', () => {
     await user.click(screen.getByRole('button', { name: /Next/i }));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit.mock.calls[0][0]).toMatchObject({ option_years: 3 });
+  });
+
+  it('the override skips the option-years check and sends the stored value', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    renderForm(<IntakeForm onSubmit={submit} initial={{
+      requisition_number: 'PR-9', procurement_name: 'Janitorial', requirement_kind: 'service',
+      base_year_start: '2026-06-01', base_year_end: '2027-05-31', option_years: 2,
+    }} />);
+    const optionYears = screen.getByLabelText(/Option years/i);
+    await user.clear(optionYears);
+    await user.type(optionYears, '7');
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    expect(await screen.findByText('Enter 0 to 4')).toBeInTheDocument();
+    // Ticking the override disables the input, and its message goes with it.
+    await user.click(screen.getByLabelText(/No Period of Performance/i));
+    expect(optionYears).toBeDisabled();
+    await waitFor(() => expect(screen.queryByText('Enter 0 to 4')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ no_period_of_performance: true, option_years: 2 });
+  });
+
+  it('unticking the override checks the option years again', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    renderForm(<IntakeForm onSubmit={submit} initial={{
+      requisition_number: 'PR-9', procurement_name: 'Janitorial', requirement_kind: 'service',
+      base_year_start: '2026-06-01', base_year_end: '2027-05-31',
+    }} />);
+    await user.clear(screen.getByLabelText(/Option years/i));
+    await user.type(screen.getByLabelText(/Option years/i), '7');
+    await user.click(screen.getByLabelText(/No Period of Performance/i));
+    await user.click(screen.getByLabelText(/No Period of Performance/i));
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    expect(await screen.findByText('Enter 0 to 4')).toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('a supply sends the stored option years, not a hidden out-of-range entry', async () => {

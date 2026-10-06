@@ -74,6 +74,8 @@ export function QuickStartReview({
   const researching = !optedOut && isResearching(estimateQuery.data);
   // The kind, the IT question and the sole-source question decide the checklist
   // preview, which follows the saved intake, so each is saved as it changes.
+  // Not while generating: the package would not reflect an answer saved then,
+  // so the three controls are disabled and their handlers do nothing.
   const updateIntake = useUpdateIntake(intakeId);
   async function saveAnswer(answer: Pick<UpdateIntakeRequest,
     'is_it_purchase' | 'is_sole_source' | 'requirement_kind' | 'requirement_kind_reason'>) {
@@ -150,7 +152,9 @@ export function QuickStartReview({
       // control; never send either from this form.
       const { estimated_value: _derived, price_basis: _basis, ...rest } = values;
       onGenerate({
-        intake: rest,
+        // The override belongs to a service; a supply hides its checkbox, so a
+        // tick left from before the switch is not sent.
+        intake: rest.requirement_kind === 'service' ? rest : { ...rest, no_period_of_performance: false },
         intakeDirty: intakeDirtyFlag,
         quote: quoteState,
         quoteDirty,
@@ -192,8 +196,9 @@ export function QuickStartReview({
               </Select>
             </FormField>
             <FormField label="Requirement kind" htmlFor="rev-kind" helpText={liveReason ?? undefined}>
-              <Select id="rev-kind" {...intakeForm.register('requirement_kind', {
+              <Select id="rev-kind" disabled={isGenerating} {...intakeForm.register('requirement_kind', {
                 onChange: (e) => {
+                  if (isGenerating) return;
                   intakeForm.setValue('requirement_kind_reason', null, { shouldDirty: true });
                   void saveAnswer({ requirement_kind: e.target.value, requirement_kind_reason: null });
                 },
@@ -273,16 +278,18 @@ export function QuickStartReview({
               <span id="rev-it-label" className="block text-sm font-medium text-gray-700">IT purchase?</span>
               <div className="flex gap-4 items-center pt-1">
                 <label className="flex items-center gap-1 text-sm">
-                  <input id="rev-it-yes" type="radio" name="rev-it" checked={liveIt === true}
+                  <input id="rev-it-yes" type="radio" name="rev-it" disabled={isGenerating} checked={liveIt === true}
                     onChange={() => {
+                      if (isGenerating) return;
                       intakeForm.setValue('is_it_purchase', true, { shouldDirty: true });
                       void saveAnswer({ is_it_purchase: true });
                     }} />
                   <span>Yes</span>
                 </label>
                 <label className="flex items-center gap-1 text-sm">
-                  <input id="rev-it-no" type="radio" name="rev-it" checked={liveIt === false}
+                  <input id="rev-it-no" type="radio" name="rev-it" disabled={isGenerating} checked={liveIt === false}
                     onChange={() => {
+                      if (isGenerating) return;
                       intakeForm.setValue('is_it_purchase', false, { shouldDirty: true });
                       void saveAnswer({ is_it_purchase: false });
                     }} />
@@ -385,8 +392,10 @@ export function QuickStartReview({
                     id="rev-ss-no"
                     type="radio"
                     name="rev-ss"
+                    disabled={isGenerating}
                     checked={liveSoleSource === false}
                     onChange={() => {
+                      if (isGenerating) return;
                       intakeForm.setValue('is_sole_source', false, { shouldDirty: true });
                       intakeForm.setValue('sole_source_rationale_type', null, { shouldDirty: true });
                       intakeForm.setValue('sole_source_rationale', null, { shouldDirty: true });
@@ -400,8 +409,10 @@ export function QuickStartReview({
                     id="rev-ss-yes"
                     type="radio"
                     name="rev-ss"
+                    disabled={isGenerating}
                     checked={liveSoleSource === true}
                     onChange={() => {
+                      if (isGenerating) return;
                       intakeForm.setValue('is_sole_source', true, { shouldDirty: true });
                       void saveAnswer({ is_sole_source: true });
                     }}

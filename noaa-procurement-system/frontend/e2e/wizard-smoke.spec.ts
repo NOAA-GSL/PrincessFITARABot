@@ -222,7 +222,10 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
 
   // Step 2 (Items) — quotes are stubbed via the API; "Use this quote" seeds the estimate.
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/items`));
-  expect(createBody).toMatchObject({ requisition_number: INTAKE_ID, requirement_kind: 'supply' });
+  // The kind is still only the suggestion, so the create leaves it to the
+  // backend and the update that follows carries it with its reason.
+  expect(createBody).toMatchObject({ requisition_number: INTAKE_ID });
+  expect(createBody).not.toHaveProperty('requirement_kind');
   expect(intakeUpdates[0]).toMatchObject({
     requirement_kind: 'supply',
     requirement_kind_reason: 'No service period or service terms found.',

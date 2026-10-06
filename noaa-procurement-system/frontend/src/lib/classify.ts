@@ -20,6 +20,11 @@ export interface KindSuggestion {
   reason: string;
 }
 
+/** A period value counts only if it has a digit in it: "N/A" and "TBD" are not dates. */
+export function isPeriodDate(value: string | null | undefined): value is string {
+  return !!value && /\d/.test(value);
+}
+
 /**
  * The extraction's own call wins; otherwise both period dates mean service,
  * then a service word in the title, product description or line items, else supply.
@@ -34,7 +39,7 @@ export function suggestRequirementKind(
   }
   const start = extracted?.period_start;
   const end = extracted?.period_end;
-  if (start && end) {
+  if (isPeriodDate(start) && isPeriodDate(end)) {
     return { kind: 'service', reason: `The quote gives a service period ${start} to ${end}.` };
   }
   const texts: Array<[string, string | null | undefined]> = [

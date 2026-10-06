@@ -165,16 +165,22 @@ describe('ItemsStep', () => {
     expect(screen.queryByRole('link', { name: /change this on the intake step/i })).not.toBeInTheDocument();
   });
 
-  it('stays quiet when the kind was only suggested', async () => {
+  it('warns when the kind was only suggested, too', async () => {
     server.use(serviceQuote);
     renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.' } });
-    await screen.findByText('q1.pdf');
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('The quote looks like a service: Annual subscription. Change this on the Intake step.');
   });
 
   it('stays quiet when the chosen kind and the quote agree', async () => {
     server.use(serviceQuote);
     renderStep({ intake: { requirement_kind: 'service', requirement_kind_reason: null } });
+    await screen.findByText('q1.pdf');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('stays quiet when a suggested kind and the quote agree', async () => {
+    server.use(serviceQuote);
+    renderStep({ intake: { requirement_kind: 'service', requirement_kind_reason: "Found 'subscription' in the title." } });
     await screen.findByText('q1.pdf');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
@@ -187,6 +193,27 @@ describe('ItemsStep', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'The quote looks like a service: The quote gives a service period 2026-10-01 to 2027-09-30.',
     );
+  });
+
+  it('warns a suggested supply when the quote gives both period dates', async () => {
+    server.use(quotesHandler({
+      quote_id: 'q1', extracted_data: { period_start: '2026-10-01', period_end: '2027-09-30' },
+    }));
+    renderStep({ intake: { requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.' } });
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The quote looks like a service: The quote gives a service period 2026-10-01 to 2027-09-30.',
+    );
+  });
+
+  it('stays quiet when the period fields hold text that is not a date', async () => {
+    // A service word puts the suggestion at service, but only a kind or a real period counts here.
+    server.use(quotesHandler({
+      quote_id: 'q1',
+      extracted_data: { period_start: 'N/A', period_end: 'N/A', product_description: 'Annual support' },
+    }));
+    renderStep();
+    await screen.findByText('q1.pdf');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('stays quiet when the only signal is a service word in a line item', async () => {

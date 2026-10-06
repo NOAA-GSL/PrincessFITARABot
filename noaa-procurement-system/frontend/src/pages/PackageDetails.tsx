@@ -36,7 +36,9 @@ export default function PackageDetails() {
   if (pkgQuery.isLoading) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
   }
-  if (pkgQuery.error || !pkgQuery.data) {
+  // Only a failed first load blocks the page. A failed refetch (every tick on
+  // the checklist starts one) keeps showing what is already loaded.
+  if (!pkgQuery.data) {
     return (
       <Card><CardBody>
         <p className="text-sm text-red-700">Couldn't load package.</p>

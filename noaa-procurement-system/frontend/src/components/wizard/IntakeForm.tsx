@@ -85,10 +85,10 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
     if (isNew && !userPicked) setValue('requirement_kind', liveSuggestion.kind);
   }, [isNew, userPicked, liveSuggestion.kind, setValue]);
 
-  // Which dates are required follows the kind and the override; once a submit
-  // has shown their messages, keep them current.
+  // Which dates are required, and whether option years are checked, follows the
+  // kind and the override; once a submit has shown their messages, keep them current.
   useEffect(() => {
-    if (isSubmitted) void trigger(['base_year_start', 'base_year_end', 'delivery_schedule']);
+    if (isSubmitted) void trigger(['base_year_start', 'base_year_end', 'option_years', 'delivery_schedule']);
   }, [kind, noPop, isSubmitted, trigger]);
 
   const suggestionReason = userPicked
@@ -104,13 +104,20 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
 
   function submit(values: IntakeFormValues) {
     const service = values.requirement_kind === 'service';
+    const noPeriod = service && !!values.no_period_of_performance;
+    const { delivery_schedule, ...rest } = values;
+    // Stored text the date input could not show stays as stored unless a date
+    // replaces it: a blank is left out of the save rather than sent over it.
+    const keepStoredDelivery = !delivery_schedule && !!previouslyEntered(initial?.delivery_schedule);
     return onSubmit({
-      ...values,
+      ...rest,
+      ...(keepStoredDelivery ? {} : { delivery_schedule }),
       requirement_kind_reason: suggestionReason,
       // The override and option years belong to a service; a supply hides
-      // their inputs, so whatever was left in them is not sent.
-      no_period_of_performance: service && !!values.no_period_of_performance,
-      option_years: service ? values.option_years : (initial?.option_years ?? 0),
+      // their inputs and the override disables option years, so whatever was
+      // left in them is not sent.
+      no_period_of_performance: noPeriod,
+      option_years: service && !noPeriod ? values.option_years : (initial?.option_years ?? 0),
     });
   }
 
@@ -198,8 +205,8 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
                   <Input id="option_years" type="number" min={0} max={4} disabled={noPop} hasError={!!errors.option_years}
                     {...register('option_years', {
                       valueAsNumber: true,
-                      min: { value: 0, message: 'Enter 0 to 4' },
-                      max: { value: 4, message: 'Enter 0 to 4' },
+                      min: noPop ? undefined : { value: 0, message: 'Enter 0 to 4' },
+                      max: noPop ? undefined : { value: 4, message: 'Enter 0 to 4' },
                     })} />
                 </FormField>
               </div>

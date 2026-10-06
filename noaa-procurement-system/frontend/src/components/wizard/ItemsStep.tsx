@@ -7,7 +7,7 @@ import { QuoteUploadZone } from './QuoteUploadZone';
 import { QuoteCard } from './QuoteCard';
 import { WizardNav } from './WizardNav';
 import { toast } from '@/lib/toast';
-import { suggestRequirementKind, REQUIREMENT_KIND_LABELS } from '@/lib/classify';
+import { isPeriodDate, suggestRequirementKind, REQUIREMENT_KIND_LABELS } from '@/lib/classify';
 import type { IntakeData } from '@/types';
 
 interface ItemsStepProps {
@@ -41,16 +41,17 @@ export function ItemsStep({
 
   const quotes = quotesQuery.data ?? [];
 
-  // A kind the person confirmed (reason null) is never overwritten, but the
-  // quote may disagree; say so for as long as it does, with the quote's reason.
-  // Only quote signals count here (empty title), so the title is not re-litigated.
+  // The intake's kind, chosen or only suggested from the title, is never
+  // overwritten here, but the quote may disagree; say so for as long as it
+  // does, with the quote's reason. Only quote signals count (empty title), and
+  // only an explicit kind or a real period, so the title is not re-litigated.
   const analysed = quotes.find((q) => q.quote_id === selectedQuoteId && q.extracted_data)
     ?? quotes.find((q) => q.extracted_data);
   const quoteSuggestion = analysed?.extracted_data ? suggestRequirementKind('', analysed.extracted_data) : null;
   const disagreement = quoteSuggestion
-    && intake.requirement_kind_reason == null
     && quoteSuggestion.kind !== intake.requirement_kind
-    && (analysed?.extracted_data?.requirement_kind || (analysed?.extracted_data?.period_start && analysed?.extracted_data?.period_end))
+    && (analysed?.extracted_data?.requirement_kind
+      || (isPeriodDate(analysed?.extracted_data?.period_start) && isPeriodDate(analysed?.extracted_data?.period_end)))
     ? quoteSuggestion : null;
 
   async function handleFiles(files: File[]) {

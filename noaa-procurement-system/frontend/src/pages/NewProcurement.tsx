@@ -87,8 +87,12 @@ export default function NewProcurement() {
     try {
       let id = intakeId;
       if (!id) {
+        // A kind sent here is stored as the person's choice, so only a kind
+        // they picked goes with the create; otherwise the backend suggests one
+        // from the title and the update below carries the form's suggestion.
         const created = await createIntake.mutateAsync({
-          requisition_number, procurement_name, contract_type, requirement_kind,
+          requisition_number, procurement_name, contract_type,
+          ...(requirement_kind_reason === null ? { requirement_kind } : {}),
         });
         id = created.id;
       }

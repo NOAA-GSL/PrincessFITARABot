@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -420,6 +420,32 @@ describe('QuickStartReview', () => {
     });
   });
 
+  it('does not send the override ticked for a service once the kind is a supply', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'supply', no_period_of_performance: false,
+    });
+  });
+
+  it('sends the override ticked for a service', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'service', no_period_of_performance: true,
+    });
+  });
+
   it('the IT question is required and sent with the intake', async () => {
     const user = userEvent.setup();
     const onGenerate = vi.fn();
@@ -604,6 +630,56 @@ describe('QuickStartReview — answers the checklist depends on', () => {
 
     await waitFor(() => expect(backend.puts).toEqual([{ requirement_kind: 'supply', requirement_kind_reason: null }]));
     await waitFor(() => expect(backend.checklistCalls).toBe(2));
+  });
+
+  const answerControls = () => [
+    document.getElementById('rev-it-yes'), document.getElementById('rev-it-no'),
+    document.getElementById('rev-ss-yes'), document.getElementById('rev-ss-no'),
+    screen.getByLabelText(/Requirement kind/i),
+  ] as HTMLElement[];
+
+  it('leaves the answers alone while the package is being generated', async () => {
+    const backend = checklistBackend(intakeFull);
+    server.use(...backend.handlers);
+    renderReview({ isGenerating: true });
+    await screen.findByText(/Sole source justification/);
+    for (const control of answerControls()) expect(control).toBeDisabled();
+
+    // Even a change that got past the disabled control saves nothing.
+    fireEvent.change(screen.getByLabelText(/Requirement kind/i), { target: { value: 'supply' } });
+    fireEvent.click(document.getElementById('rev-it-no') as HTMLInputElement);
+    fireEvent.click(document.getElementById('rev-ss-yes') as HTMLInputElement);
+    await delay(50);
+    expect(backend.puts).toEqual([]);
+    expect(screen.getByText('Suggested from the quote.')).toBeInTheDocument();
+    expect(document.getElementById('rev-it-yes')).toBeChecked();
+    expect(document.getElementById('rev-ss-no')).toBeChecked();
+  });
+
+  it('gives the answers back, with their values, when generating ends without leaving', async () => {
+    const onGenerate = vi.fn();
+    const review = (isGenerating: boolean) => (
+      <QuickStartReview intakeId="PR-1" quoteId="q1" intake={intakeFull} quote={quoteFull} gaps={[]}
+        onGenerate={onGenerate} isGenerating={isGenerating} />
+    );
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(readyEstimate)));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(review(false), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider>,
+    });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    for (const control of answerControls()) expect(control).toBeEnabled();
+
+    rerender(review(true));
+    for (const control of answerControls()) expect(control).toBeDisabled();
+    rerender(review(false));
+    for (const control of answerControls()) expect(control).toBeEnabled();
+
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'service', requirement_kind_reason: 'Suggested from the quote.',
+      is_it_purchase: true, is_sole_source: false,
+    });
   });
 
   it('still hands the whole form to Generate after an answer was saved on its own', async () => {

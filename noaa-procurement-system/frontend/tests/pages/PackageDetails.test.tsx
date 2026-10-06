@@ -210,6 +210,38 @@ describe('PackageDetails page', () => {
     expect(await screen.findByText(/^Provided/)).toBeInTheDocument();
   });
 
+  it('keeps the page when the package cannot be read again after a saved tick', async () => {
+    const user = userEvent.setup();
+    let ticked = false;
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => ticked
+        ? new HttpResponse(null, { status: 500 })
+        : HttpResponse.json({ ...COMPLETED_PKG, checklist: [NEEDED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+      http.patch(`${API}/intake/PR-1/checklist/eo_14222`, () => {
+        ticked = true;
+        return HttpResponse.json(INTAKE);
+      }),
+    );
+    renderAt('pkg-PR-1');
+    await user.click(await screen.findByRole('button', { name: /mark provided/i }));
+    await user.click(screen.getByRole('button', { name: /^save/i }));
+    await waitFor(() => expect(qc.getQueryState(['package', 'pkg-PR-1'])?.status).toBe('error'));
+
+    expect(screen.getByRole('heading', { name: /requirements package checklist/i })).toBeInTheDocument();
+    expect(screen.getByText('EO 14222 approval information')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Documents' })).toBeInTheDocument();
+    expect(screen.getByText('IGCE')).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't load package/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the error card when the package cannot be loaded at all', async () => {
+    server.use(http.get(`${API}/packages/pkg-PR-1`, () => new HttpResponse(null, { status: 500 })));
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/couldn't load package/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /back to packages/i })).toHaveAttribute('href', '/packages');
+  });
+
   it('stops offering ticks when the intake was deleted', async () => {
     server.use(
       http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [NEEDED_ITEM, { ...PROVIDED_ITEM, key: 'other' }] })),
