@@ -8,6 +8,7 @@ import { Card, CardBody } from '@/components/ui/Card';
 import { Spinner } from '@/components/ui/Spinner';
 import { PackageHeaderCard } from '@/components/packages/PackageHeaderCard';
 import { IntakeSummaryCard } from '@/components/packages/IntakeSummaryCard';
+import { ChecklistCard } from '@/components/packages/ChecklistCard';
 import { DocumentsTable } from '@/components/packages/DocumentsTable';
 import { ValidationCard } from '@/components/packages/ValidationCard';
 import { PackageFailedCard } from '@/components/packages/PackageFailedCard';
@@ -94,11 +95,14 @@ export default function PackageDetails() {
       )}
 
       {pkg.status !== 'failed' && (
-        <DocumentsTable
-          documents={pkg.documents}
-          isGenerating={isGenerating}
-          onDownload={handleDownloadDoc}
-        />
+        <>
+          <ChecklistCard intakeId={pkg.intake_id} checklist={pkg.checklist} />
+          <DocumentsTable
+            documents={pkg.documents}
+            isGenerating={isGenerating}
+            onDownload={handleDownloadDoc}
+          />
+        </>
       )}
 
       <ValidationCard pkg={pkg} />

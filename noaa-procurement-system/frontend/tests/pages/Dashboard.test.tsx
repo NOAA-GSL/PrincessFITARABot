@@ -51,7 +51,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-001',
                 procurement_name: 'Cloud storage',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
                 estimated_value: '5000',
               },
               created_at: '2026-04-01T00:00:00',
@@ -73,6 +73,7 @@ describe('Dashboard', () => {
       expect(screen.getByText('Cloud storage')).toBeInTheDocument()
     );
     expect(screen.getByText('PR-001')).toBeInTheDocument();
+    expect(screen.getByText('FFP / Supply')).toBeInTheDocument();
   });
 
   it('delete button confirms and removes the row', async () => {
@@ -95,7 +96,7 @@ describe('Dashboard', () => {
                   requisition_number: 'PR-DEL',
                   procurement_name: 'To be deleted',
                   contract_type: 'FFP',
-                  requirement_type: 'IT',
+                  requirement_kind: 'supply',
                 },
                 created_at: '2026-04-01T00:00:00',
                 updated_at: '2026-04-01T00:00:00',
@@ -155,7 +156,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-002',
                 procurement_name: 'Done already',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
               },
               created_at: '2026-04-01T00:00:00',
               updated_at: '2026-04-01T00:00:00',
@@ -226,7 +227,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-002',
                 procurement_name: 'Done already',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
               },
               created_at: '2026-04-01T00:00:00',
               updated_at: '2026-04-01T00:00:00',
