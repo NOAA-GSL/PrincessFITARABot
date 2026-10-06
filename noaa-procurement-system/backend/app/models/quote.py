@@ -1,5 +1,7 @@
 """Quote data models."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -25,6 +27,10 @@ class ExtractedQuoteData(BaseModel):
     line_items: list[LineItem] = Field(default_factory=list)
     period_start: str | None = None
     period_end: str | None = None
+    # The model's own service-or-supply call and a one-sentence reason. Used
+    # as the first suggestion for the intake's requirement_kind.
+    requirement_kind: Literal["service", "supply"] | None = None
+    requirement_kind_reason: str | None = None
     terms_and_conditions: str | None = None
     confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
     raw_text: str | None = None

@@ -132,6 +132,8 @@ Required fields:
     - total: Line total as a number (no currency symbols)
 - period_start: Service/license start date if applicable
 - period_end: Service/license end date if applicable
+- requirement_kind: "service" when the quote is for a license, subscription, support, maintenance or labor; "supply" when it is goods delivered once; null if unclear
+- requirement_kind_reason: One sentence saying why you chose that kind
 
 Return ONLY valid JSON, no explanation or markdown.
 

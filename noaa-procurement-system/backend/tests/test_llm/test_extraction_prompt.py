@@ -16,3 +16,24 @@ def test_extraction_prompt_requests_part_number():
     lowered = prompt.lower()
     assert "item" in lowered
     assert any(token in lowered for token in ("sku", "model", "part"))
+
+
+def test_extraction_prompt_requests_requirement_kind():
+    prompt = LLMProvider._get_extraction_prompt(None)
+    assert "requirement_kind" in prompt
+    assert "requirement_kind_reason" in prompt
+    lowered = prompt.lower()
+    assert "service" in lowered and "supply" in lowered
+
+
+def test_extracted_quote_data_accepts_requirement_kind():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.models.quote import ExtractedQuoteData
+
+    data = ExtractedQuoteData(requirement_kind="service", requirement_kind_reason="Annual subscription.")
+    assert data.requirement_kind == "service"
+    assert ExtractedQuoteData().requirement_kind is None
+    with pytest.raises(ValidationError):
+        ExtractedQuoteData(requirement_kind="IT")
