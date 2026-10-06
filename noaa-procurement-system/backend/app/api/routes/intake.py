@@ -43,7 +43,10 @@ def load_intake(intake_id: str, sessions_dir: Path) -> dict:
     with open(intake_file, "r") as f:
         data = json.load(f)
     if migrate_intake(data):
-        save_intake(intake_id, data, sessions_dir)
+        try:
+            save_intake(intake_id, data, sessions_dir)
+        except OSError as exc:
+            logger.warning("could not persist migration of intake %s: %s", intake_id, exc)
     return data
 
 
@@ -115,9 +118,9 @@ async def list_intakes(
         try:
             with intake_file.open("r") as f:
                 data = json.load(f)
-                migrate_intake(data)
+            migrate_intake(data)
             records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
-        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+        except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
             continue
 
@@ -224,7 +227,7 @@ async def update_intake(
 
     # The reason belongs to the kind: an update that sets the kind also sets the
     # reason to what it carries, and None (or absent) means the person chose.
-    if "requirement_kind" in update_data:
+    if update_data.get("requirement_kind") is not None:
         data["requirement_kind_reason"] = update_data.get("requirement_kind_reason")
 
     # The opt-out is a decision about one quote. Choosing another one ends it

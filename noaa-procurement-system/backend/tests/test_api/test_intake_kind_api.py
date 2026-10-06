@@ -28,10 +28,24 @@ def test_get_migrates_legacy_file_and_persists(client: TestClient, temp_output_d
 
 
 def test_list_migrates_legacy_files(client: TestClient, temp_output_dir: Path) -> None:
-    _write(temp_output_dir, "PR-1", requirement_type="IT")
+    path = _write(temp_output_dir, "PR-1", requirement_type="IT")
     body = client.get("/api/intake").json()
     assert body["intakes"][0]["data"]["requirement_kind"] == "supply"
     assert body["intakes"][0]["data"]["is_it_purchase"] is True
+    # Listing migrates in memory only; the file keeps its legacy shape.
+    assert "requirement_type" in json.loads(path.read_text())
+
+
+def test_get_survives_a_failed_write_back(client: TestClient, temp_output_dir: Path, monkeypatch) -> None:
+    _write(temp_output_dir, "PR-8", requirement_type="Services")
+
+    def boom(*args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr("app.api.routes.intake.save_intake", boom)
+    response = client.get("/api/intake/PR-8")
+    assert response.status_code == 200
+    assert response.json()["data"]["requirement_kind"] == "service"
 
 
 def test_create_without_kind_suggests_from_title(client: TestClient, temp_output_dir: Path) -> None:
@@ -77,3 +91,9 @@ def test_legacy_requirement_type_in_update_is_ignored(client: TestClient, temp_o
     response = client.put("/api/intake/PR-7", json={"requirement_type": "Services"})
     assert response.status_code == 200
     assert response.json()["data"]["requirement_kind"] == "supply"
+
+
+def test_update_with_explicit_null_kind_leaves_the_reason(client: TestClient, temp_output_dir: Path) -> None:
+    _write(temp_output_dir, "PR-9", requirement_kind="service", requirement_kind_reason="Suggested from the quote.")
+    body = client.put("/api/intake/PR-9", json={"requirement_kind": None}).json()
+    assert body["data"]["requirement_kind_reason"] == "Suggested from the quote."
