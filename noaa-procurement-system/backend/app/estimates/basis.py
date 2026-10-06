@@ -12,6 +12,9 @@ from app.research import mode
 
 INDEPENDENT_ESTIMATE: IntakePriceBasis = "independent_estimate"
 VENDOR_QUOTE: IntakePriceBasis = "vendor_quote"
+# A package record's basis when some, but not all, of its lines were priced
+# from the quote because research found no independent price for them.
+PARTLY_VENDOR_QUOTE = "partly_vendor_quote"
 
 
 def effective_price_basis(intake_data: dict[str, Any]) -> IntakePriceBasis:
@@ -41,10 +44,10 @@ def quote_total(extracted: dict[str, Any] | None) -> float | None:
     return total if total > 0 else None
 
 
-def vendor_quote_statement(data: dict[str, Any]) -> str:
-    """The sentence an IGCE priced from the quote opens with.
+def quote_reference(data: dict[str, Any]) -> str:
+    """How a quote is cited: "vendor quote Q-1 from Acme, dated 2026-09-30".
 
-    Parts that are not known are left out of the sentence.
+    Parts that are not known are left out.
     """
     quote = "vendor quote"
     if data.get("quote_number"):
@@ -53,4 +56,49 @@ def vendor_quote_statement(data: dict[str, Any]) -> str:
         quote += f" from {data['vendor_name']}"
     if data.get("quote_date"):
         quote += f", dated {data['quote_date']}"
-    return f"This estimate is based on {quote}. Independent market research was not performed."
+    return quote
+
+
+def vendor_quote_statement(data: dict[str, Any]) -> str:
+    """The sentence an IGCE priced from the quote opens with."""
+    return (
+        f"This estimate is based on {quote_reference(data)}. "
+        "Independent market research was not performed."
+    )
+
+
+def quote_priced_statement(descriptions: list[str], total_lines: int, reference: str) -> str:
+    """The sentence an IGCE opens with when lines are priced from the quote.
+
+    ``descriptions`` are the quote-priced lines; ``reference`` cites the quote.
+    Research was performed on these lines and found nothing, which is what the
+    sentence says.
+    """
+    count = len(descriptions)
+    reason = "because independent market research found no published price for"
+    if total_lines <= 1:
+        return f"The one line is priced from {reference}, {reason} it."
+    if count >= total_lines:
+        return f"Every line is priced from {reference}, {reason} them."
+    listed = "; ".join(descriptions)
+    if count == 1:
+        return f"1 of {total_lines} lines is priced from {reference}, {reason} it: {listed}."
+    return f"{count} of {total_lines} lines are priced from {reference}, {reason} them: {listed}."
+
+
+def package_price_basis(data: dict[str, Any]) -> str:
+    """What a package's record says it was priced from, given its generation data."""
+    quote_priced = len(data.get("quote_priced_lines") or [])
+    if not quote_priced:
+        return data["price_basis"]
+    all_lines = quote_priced >= len(data.get("line_items") or [])
+    return VENDOR_QUOTE if all_lines else PARTLY_VENDOR_QUOTE
+
+
+def quote_priced_warnings(data: dict[str, Any]) -> list[str]:
+    """The package warning for lines priced from the quote, if there are any."""
+    count = len(data.get("quote_priced_lines") or [])
+    if not count:
+        return []
+    lines = "1 line is" if count == 1 else f"{count} lines are"
+    return [f"{lines} priced from the vendor quote because research found no independent price."]

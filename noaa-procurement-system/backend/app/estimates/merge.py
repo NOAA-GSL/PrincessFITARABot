@@ -29,6 +29,8 @@ QUOTE_MERGE_FIELDS = (
     "period_end",
     "raw_text",
 )
+# How much of a line's description the IGCE statement quotes.
+QUOTE_PRICED_DESCRIPTION_LENGTH = 80
 
 
 # Free-text quote fields, and whether only amounts marked as currency are
@@ -105,6 +107,16 @@ def build_generation_data(
         }
         for line in response.lines
     ]
+    # Lines the person priced from the quote because research found nothing.
+    # The IGCE and the package say which ones; everything else about this
+    # path is unchanged.
+    quote_priced = [ln for ln in response.lines if ln.price_basis == "vendor_quote"]
+    data["quote_priced_lines"] = [
+        ln.description[:QUOTE_PRICED_DESCRIPTION_LENGTH].rstrip(" .;") for ln in quote_priced
+    ]
+    if quote_priced:
+        seeded = load_quote_extracted(output_dir, estimate.seeded_from_quote_id) or {}
+        data["quote_priced_reference"] = basis.quote_reference(seeded)
     data["total_amount"] = response.base_year_total
     data["estimated_value"] = f"{response.base_year_total:.2f}"
     data["price_basis"] = basis.INDEPENDENT_ESTIMATE
