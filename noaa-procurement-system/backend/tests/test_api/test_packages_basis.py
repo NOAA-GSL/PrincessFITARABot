@@ -24,7 +24,7 @@ def _write_intake(output_dir: Path, **fields: Any) -> None:
         "requisition_number": "PR-1",
         "procurement_name": "Rack servers",
         "contract_type": "FFP",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
         "quote_id": "q-1",
         **fields,
     }))

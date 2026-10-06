@@ -14,7 +14,7 @@ def _write_intake_with_quote(output_dir: Path, intake_id: str, quote_id: str) ->
         "requisition_number": intake_id,
         "procurement_name": "Test procurement",
         "contract_type": "FFP",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
         "quote_id": quote_id,
     }
     (output_dir / "sessions" / f"intake-{intake_id}.json").write_text(json.dumps(intake))
@@ -69,7 +69,7 @@ def test_list_packages_handles_missing_quote_gracefully(client: TestClient, temp
         "id": "PR-200", "status": "draft",
         "created_at": "2026-04-01T00:00:00", "updated_at": "2026-04-01T00:00:00",
         "requisition_number": "PR-200", "procurement_name": "No quote",
-        "contract_type": "FFP", "requirement_type": "IT",
+        "contract_type": "FFP", "requirement_kind": "supply", "is_it_purchase": True,
     }
     (temp_output_dir / "sessions" / "intake-PR-200.json").write_text(json.dumps(intake))
     _write_package(temp_output_dir, "pkg-PR-200", "PR-200")

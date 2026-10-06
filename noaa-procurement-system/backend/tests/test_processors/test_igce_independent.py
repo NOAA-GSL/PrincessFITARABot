@@ -59,7 +59,7 @@ def test_quote_prices_never_reach_the_igce(tmp_path: Path, filler_factory) -> No
         "id": "PR-IGCE-1",
         "requisition_number": "PR-IGCE-1",
         "procurement_name": "Rack servers",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
         "quote_id": "q-1",
     }
 
