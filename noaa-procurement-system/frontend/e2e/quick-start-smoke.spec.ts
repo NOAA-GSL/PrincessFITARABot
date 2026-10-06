@@ -13,7 +13,12 @@ const INTAKE_RESP = {
     requisition_number: INTAKE_ID,
     procurement_name: 'E2E Quickstart',
     contract_type: 'FFP',
-    requirement_type: 'IT',
+    // Every read of the intake gets this one answer, so it stands for the intake
+    // as saved once the quote is analysed: a service, with the period a service needs.
+    requirement_kind: 'service',
+    requirement_kind_reason: 'Suggested from the quote.',
+    base_year_start: '2026-06-01',
+    base_year_end: '2027-05-31',
     fisma_id: 'NOAA3500',
     contact_name: 'Jenny Fox',
     is_sole_source: false,
@@ -41,6 +46,8 @@ const ANALYSIS_RESP = {
     line_items: [],
     period_start: '2026-06-01',
     period_end: '2027-05-31',
+    requirement_kind: 'service',
+    requirement_kind_reason: 'Suggested from the quote.',
     confidence_score: 0.9,
   },
 };
@@ -82,17 +89,42 @@ const ESTIMATE_PRICED = {
   ready: true,
 };
 
+const IGCE_URL = `/api/files/packages/${PKG_ID}/IGCE.xlsx`;
+
 const PACKAGE_RESP = {
   id: PKG_ID,
   intake_id: INTAKE_ID,
   requisition_number: INTAKE_ID,
   procurement_name: 'E2E Quickstart',
   status: 'completed',
-  documents: [],
+  documents: [{
+    name: 'IGCE', filename: 'IGCE.xlsx', file_type: 'xlsx',
+    file_size: 2048, download_url: IGCE_URL, generated_at: '2026-05-03T00:01:00',
+  }],
   validation_issues: [],
   validation_warnings: [],
   created_at: '2026-05-03T00:01:00',
   download_url: `/api/packages/${PKG_ID}/download`,
+  // The Requirements Package Checklist as it stood at generation. For a service
+  // the requirements document is the person's to provide, not a generated one.
+  checklist: [
+    {
+      key: 'requirements_document', title: 'Requirements document', source: 'external', applies: true,
+      reason: 'Provide a Performance Work Statement; the Statement of Need is generated as a starting point.',
+      status: 'needed',
+    },
+    {
+      key: 'igce', title: 'Independent Government Cost Estimate', source: 'generated', applies: true,
+      status: 'generated', document_name: 'IGCE', download_url: IGCE_URL,
+    },
+  ],
+};
+
+// The same items before generation, as GET /intake/{id}/checklist previews them.
+const CHECKLIST_PREVIEW = {
+  entries: PACKAGE_RESP.checklist.map((e) => (
+    e.source === 'generated' ? { ...e, status: 'will_generate', download_url: null } : e
+  )),
 };
 
 // The backend cannot research prices itself here, so they are entered by hand.
@@ -101,21 +133,54 @@ const HEALTH_MANUAL = {
   llm_provider: 'gemini', research_mode: 'manual',
 };
 
-async function stubIntakeQuoteAndPackage(page: Page) {
+/** What the app sent to the stubs, for the tests to check. */
+interface Calls {
+  /** Bodies of PUT /intake/{id}, in order. */
+  intakeUpdates: Record<string, unknown>[];
+  /** How many times the checklist preview was read. */
+  checklistReads: number;
+  /** Bodies of POST /packages/generate. */
+  generateBodies: unknown[];
+}
+
+async function stubIntakeQuoteAndPackage(page: Page): Promise<Calls> {
+  const calls: Calls = { intakeUpdates: [], checklistReads: 0, generateBodies: [] };
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') return route.fulfill({ status: 200, json: INTAKE_RESP });
     return route.fulfill({ status: 200, json: { intakes: [], total: 0, page: 1, per_page: 20 } });
   });
-  await page.route(`**/api/intake/${INTAKE_ID}`, async (route) => {
+  // Reads and updates get the same intake. That answers every update quick-start
+  // makes: the suggested kind after analysis, the derived fields, each answer the
+  // review saves at once, and the whole form before Generate. The review keeps
+  // its answers in its own form, so an update that echoes none of them is fine.
+  await page.route(`**/api/intake/${INTAKE_ID}`, async (route, req) => {
+    if (req.method() === 'PUT') calls.intakeUpdates.push(req.postDataJSON());
     await route.fulfill({ status: 200, json: INTAKE_RESP });
+  });
+  // The checklist preview on the review. A glob has to match the whole URL, so
+  // an intake route (this one above, or a test's own) does not answer this one.
+  await page.route(`**/api/intake/${INTAKE_ID}/checklist`, async (route) => {
+    calls.checklistReads += 1;
+    await route.fulfill({ status: 200, json: CHECKLIST_PREVIEW });
   });
   await page.route('**/api/quotes/upload', (route) => route.fulfill({ status: 200, json: UPLOAD_RESP }));
   await page.route(`**/api/quotes/${QUOTE_ID}/analyze`, (route) => route.fulfill({ status: 200, json: ANALYSIS_RESP }));
   await page.route(`**/api/quotes/${QUOTE_ID}`, (route) => route.fulfill({ status: 200, json: ANALYSIS_RESP }));
   await page.route('**/api/quotes?*', (route) => route.fulfill({ status: 200, json: { quotes: [ANALYSIS_RESP], total: 1 } }));
-  await page.route('**/api/packages/generate', (route) => route.fulfill({ status: 200, json: PACKAGE_RESP }));
+  await page.route('**/api/packages/generate', (route, req) => {
+    calls.generateBodies.push(req.postDataJSON());
+    return route.fulfill({ status: 200, json: PACKAGE_RESP });
+  });
   await page.route(`**/api/packages/${PKG_ID}`, (route) => route.fulfill({ status: 200, json: PACKAGE_RESP }));
   await page.route('**/api/packages?*', (route) => route.fulfill({ status: 200, json: { packages: [], total: 0, page: 1, per_page: 20 } }));
+  return calls;
+}
+
+// Which documents to make is the backend's call: the request names the intake
+// and nothing else, so no include_sole_source.
+function expectGenerateRequest(calls: Calls) {
+  expect(calls.generateBodies).toEqual([{ intake_id: INTAKE_ID, convert_to_pdf: true }]);
+  expect(calls.generateBodies[0]).not.toHaveProperty('include_sole_source');
 }
 
 async function startQuickStart(page: Page) {
@@ -147,15 +212,43 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
     await route.fulfill({ status: 200, json: estimate });
   });
 
-  await stubIntakeQuoteAndPackage(page);
+  const calls = await stubIntakeQuoteAndPackage(page);
 
   await startQuickStart(page);
 
   await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible();
 
+  // Before the review opens, the kind suggested with the quote is saved, then
+  // the derived fields. A service keeps its period and gets no delivery date.
+  expect(calls.intakeUpdates[0]).toEqual({
+    requirement_kind: 'service',
+    requirement_kind_reason: 'Suggested from the quote.',
+  });
+  expect(calls.intakeUpdates[1]).toMatchObject({
+    quote_id: QUOTE_ID,
+    base_year_start: '2026-06-01',
+    base_year_end: '2027-05-31',
+  });
+  expect(calls.intakeUpdates[1]).not.toHaveProperty('delivery_schedule');
+  expect(calls.intakeUpdates).toHaveLength(2);
+  await expect(page.getByLabel('Requirement kind')).toHaveValue('service');
+  await expect(page.getByRole('heading', { name: 'Will be generated' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'You will need to provide' })).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Requirements document' }))
+    .toContainText('Provide a Performance Work Statement');
+
   // Section 508 is always reported as a gap on the review step (computeGaps
-  // seeds it unconditionally), and Generate stays disabled until it's answered.
+  // seeds it unconditionally), and so is the IT question, which a new intake
+  // leaves open. Generate stays disabled until both are answered.
   await page.locator('#rev-508-yes').check();
+  await expect(page.getByText(/please confirm whether this is an IT purchase/i)).toBeVisible();
+
+  // The IT answer decides which checklist items apply, so it is saved at once
+  // and the preview is read again.
+  const readsBeforeAnswer = calls.checklistReads;
+  await page.locator('#rev-it-yes').check();
+  await expect.poll(() => calls.intakeUpdates[2]).toEqual({ is_it_purchase: true });
+  await expect.poll(() => calls.checklistReads).toBeGreaterThan(readsBeforeAnswer);
 
   // The estimate seeded from the quote has no prices, so Generate is still
   // disabled until the line gets an independent source.
@@ -168,9 +261,21 @@ test('quick-start happy path lands on PackageDetails', async ({ page }) => {
   await page.getByRole('button', { name: /^add source$/i }).last().click();
   await expect(page.getByText(/estimate is ready/i)).toBeVisible();
 
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeEnabled();
   await page.getByRole('button', { name: /generate package/i }).click();
 
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
+  // Generate saves the whole form first, with the answers given on the review.
+  expect(calls.intakeUpdates[calls.intakeUpdates.length - 1]).toMatchObject({
+    requirement_kind: 'service',
+    is_it_purchase: true,
+    section_508_applicable: true,
+    quote_id: QUOTE_ID,
+  });
+  expectGenerateRequest(calls);
+  await expect(page.getByRole('heading', { name: /requirements package checklist/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Mark provided: Requirements document' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download IGCE' })).toBeVisible();
 });
 
 // The estimate as seeding returns it in agent mode: the line is being researched.
@@ -208,7 +313,7 @@ test('quick-start with agent research needs no hand-entered prices', async ({ pa
     seeded = true;
     await route.fulfill({ status: 200, json: ESTIMATE_RESEARCHING });
   });
-  await stubIntakeQuoteAndPackage(page);
+  const calls = await stubIntakeQuoteAndPackage(page);
 
   await startQuickStart(page);
 
@@ -220,11 +325,16 @@ test('quick-start with agent research needs no hand-entered prices', async ({ pa
   await page.getByRole('button', { name: /show details for rack server/i }).click();
   await expect(page.getByText('Found by agent')).toBeVisible();
 
-  // Section 508 is always a gap on the review step; nothing else needs an answer.
+  // Section 508 and the IT question are always gaps on the review step; nothing
+  // else needs an answer. Generate waits for the IT answer to be saved.
   await page.locator('#rev-508-yes').check();
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeDisabled();
+  await page.locator('#rev-it-yes').check();
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeEnabled();
   await page.getByRole('button', { name: /generate package/i }).click();
 
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
+  expectGenerateRequest(calls);
 });
 
 // The intake once the user has opted out of the independent estimate.
@@ -246,9 +356,10 @@ test('quick-start can be priced from the vendor quote where research is manual',
     await route.fulfill({ status: 200, json: estimate });
   });
 
-  await stubIntakeQuoteAndPackage(page);
+  const calls = await stubIntakeQuoteAndPackage(page);
   // Registered after the shared stub so it takes precedence: the update
-  // records the opt-out and later reads return it.
+  // records the opt-out and later reads return it. Every other update (the
+  // suggested kind, the derived fields, the IT answer) gets the intake as it is.
   await page.route(`**/api/intake/${INTAKE_ID}`, async (route, req) => {
     if (req.method() === 'PUT') {
       const body = req.postDataJSON() as { price_basis?: string };
@@ -262,7 +373,11 @@ test('quick-start can be priced from the vendor quote where research is manual',
   await startQuickStart(page);
 
   await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Will be generated' })).toBeVisible();
   await page.locator('#rev-508-yes').check();
+  await page.locator('#rev-it-yes').check();
+  // Both questions are answered; what is missing now is a price.
+  await expect(page.getByText(/please confirm whether this is an IT purchase/i)).toBeHidden();
   await expect(page.getByRole('button', { name: /generate package/i })).toBeDisabled();
 
   await page.getByRole('button', { name: /skip the independent estimate/i }).click();
@@ -273,4 +388,5 @@ test('quick-start can be priced from the vendor quote where research is manual',
 
   await page.getByRole('button', { name: /generate package/i }).click();
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
+  expectGenerateRequest(calls);
 });
