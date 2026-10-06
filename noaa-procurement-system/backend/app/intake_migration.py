@@ -25,6 +25,15 @@ def _kind_from_legacy(legacy: str | None, data: dict[str, Any]) -> tuple[str, st
     return suggest_requirement_kind(data.get("procurement_name"))
 
 
+def _is_well_formed_mark(mark: Any) -> bool:
+    """True when ``mark`` is what ProvidedMark accepts: a string provided_at, a string or null note."""
+    return (
+        isinstance(mark, dict)
+        and isinstance(mark.get("provided_at"), str)
+        and (mark.get("note") is None or isinstance(mark["note"], str))
+    )
+
+
 def migrate_intake(data: dict[str, Any]) -> bool:
     """Mutate ``data`` into the current shape. Returns True when anything changed."""
     changed = False
@@ -43,5 +52,10 @@ def migrate_intake(data: dict[str, Any]) -> bool:
     # Missing, null or any other non-dict: start from no ticks.
     if not isinstance(data.get("checklist_provided"), dict):
         data["checklist_provided"] = {}
+        changed = True
+    # A mark the model would reject makes the whole intake unreadable: drop it.
+    marks = data["checklist_provided"]
+    for key in [k for k, m in marks.items() if not _is_well_formed_mark(m)]:
+        del marks[key]
         changed = True
     return changed

@@ -39,3 +39,14 @@ def test_extracted_quote_data_accepts_requirement_kind():
     assert ExtractedQuoteData(requirement_kind=" supply ").requirement_kind == "supply"
     assert ExtractedQuoteData(requirement_kind="services").requirement_kind is None
     assert ExtractedQuoteData(requirement_kind="").requirement_kind is None
+
+
+def test_extracted_quote_data_tolerates_a_bad_requirement_kind_reason():
+    from app.models.quote import ExtractedQuoteData
+
+    assert ExtractedQuoteData(requirement_kind_reason="  Annual subscription. ").requirement_kind_reason == "Annual subscription."
+    assert ExtractedQuoteData(requirement_kind_reason="").requirement_kind_reason is None
+    assert ExtractedQuoteData(requirement_kind_reason="   ").requirement_kind_reason is None
+    assert ExtractedQuoteData().requirement_kind_reason is None
+    for junk in (5, ["a"], {"a": 1}, True):
+        assert ExtractedQuoteData(requirement_kind_reason=junk).requirement_kind_reason is None

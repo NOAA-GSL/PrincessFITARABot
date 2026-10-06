@@ -44,6 +44,14 @@ class ExtractedQuoteData(BaseModel):
             return value.strip().lower()
         return None
 
+    @field_validator("requirement_kind_reason", mode="before")
+    @classmethod
+    def _normalize_requirement_kind_reason(cls, value: object) -> str | None:
+        # Same protection as above: a non-string reason is dropped, not raised.
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
 
 class QuoteUploadResponse(BaseModel):
     """Response after uploading a quote file."""

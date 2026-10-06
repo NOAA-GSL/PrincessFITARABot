@@ -120,3 +120,13 @@ def test_tick_when_stored_marks_are_null(client: TestClient, temp_output_dir: Pa
     r = client.patch("/api/intake/PR-1/checklist/eo_14222", json={"provided": True})
     assert r.status_code == 200
     assert "eo_14222" in json.loads(path.read_text())["checklist_provided"]
+
+
+def test_malformed_stored_mark_does_not_make_the_intake_unreadable(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    _write(temp_output_dir, checklist_provided={"eo_14222": "yes"})
+    r = client.get("/api/intake/PR-1")
+    assert r.status_code == 200
+    assert r.json()["data"]["checklist_provided"] == {}
+    assert [i["id"] for i in client.get("/api/intake").json()["intakes"]] == ["PR-1"]

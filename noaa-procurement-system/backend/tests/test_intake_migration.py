@@ -68,3 +68,23 @@ def test_checklist_provided_that_is_not_a_dict_becomes_empty() -> None:
         data = _legacy(requirement_kind="service", requirement_kind_reason=None, checklist_provided=stored)
         assert migrate_intake(data) is True
         assert data["checklist_provided"] == {}
+
+
+def test_malformed_marks_are_dropped_and_good_ones_kept() -> None:
+    good = {"note": "Drive link", "provided_at": "2026-10-01T00:00:00"}
+    data = _legacy(
+        requirement_kind="service", requirement_kind_reason=None,
+        checklist_provided={
+            "igce": good, "eo_14222": "yes", "sole_source": {"note": "x"},
+            "section_508": {"note": 5, "provided_at": "2026-10-01"}, "other": {"provided_at": None},
+        },
+    )
+    assert migrate_intake(data) is True
+    assert data["checklist_provided"] == {"igce": good}
+
+
+def test_well_formed_marks_report_no_change() -> None:
+    marks = {"igce": {"note": None, "provided_at": "2026-10-01"}, "eo_14222": {"provided_at": "2026-10-02"}}
+    data = _legacy(requirement_kind="service", requirement_kind_reason=None, checklist_provided=dict(marks))
+    assert migrate_intake(data) is False
+    assert data["checklist_provided"] == marks

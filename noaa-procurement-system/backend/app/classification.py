@@ -19,6 +19,12 @@ _WORD_PATTERNS = {w: re.compile(rf"\b{re.escape(w)}\b", re.IGNORECASE | re.ASCII
 NO_SIGNAL_REASON = "No service period or service terms found."
 
 
+def _looks_like_date(value: str | None) -> bool:
+    # A period value counts only if it holds a digit ("N/A" and "TBD" do not).
+    # The TypeScript mirror does the same with /\d/.
+    return bool(value) and any(ch in "0123456789" for ch in value)
+
+
 def suggest_requirement_kind(
     title: str | None,
     product_description: str | None = None,
@@ -32,7 +38,7 @@ def suggest_requirement_kind(
     in the title, then the product description, then the line items means
     service; otherwise supply.
     """
-    if period_start and period_end:
+    if _looks_like_date(period_start) and _looks_like_date(period_end):
         return "service", f"The quote gives a service period {period_start} to {period_end}."
 
     texts: list[tuple[str, str | None]] = [("title", title), ("quote", product_description)]
