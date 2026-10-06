@@ -25,6 +25,7 @@ class ProvidedMark(BaseModel):
 
 
 class ChecklistEntry(BaseModel):
+    """One checklist item as it stands for an intake or a generated package."""
     key: str
     title: str
     source: ChecklistSource
@@ -38,9 +39,11 @@ class ChecklistEntry(BaseModel):
 
 
 class ChecklistPreviewResponse(BaseModel):
+    """The checklist for an intake before its package is generated."""
     entries: list[ChecklistEntry]
 
 
 class ChecklistProvidedRequest(BaseModel):
+    """A person marking an outside item provided, or clearing that mark."""
     provided: bool
     note: str | None = None
