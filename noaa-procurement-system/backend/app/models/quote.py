@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LineItem(BaseModel):
@@ -34,6 +34,15 @@ class ExtractedQuoteData(BaseModel):
     terms_and_conditions: str | None = None
     confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
     raw_text: str | None = None
+
+    @field_validator("requirement_kind", mode="before")
+    @classmethod
+    def _normalize_requirement_kind(cls, value: object) -> str | None:
+        # The value comes from a model reply. Anything that is not exactly one
+        # of the two kinds becomes None rather than failing the whole analysis.
+        if isinstance(value, str) and value.strip().lower() in ("service", "supply"):
+            return value.strip().lower()
+        return None
 
 
 class QuoteUploadResponse(BaseModel):

@@ -27,13 +27,15 @@ def test_extraction_prompt_requests_requirement_kind():
 
 
 def test_extracted_quote_data_accepts_requirement_kind():
-    import pytest
-    from pydantic import ValidationError
-
     from app.models.quote import ExtractedQuoteData
 
     data = ExtractedQuoteData(requirement_kind="service", requirement_kind_reason="Annual subscription.")
     assert data.requirement_kind == "service"
     assert ExtractedQuoteData().requirement_kind is None
-    with pytest.raises(ValidationError):
-        ExtractedQuoteData(requirement_kind="IT")
+    # A reply that is not exactly one of the two kinds is dropped, not raised:
+    # it must not fail the whole quote analysis.
+    assert ExtractedQuoteData(requirement_kind="IT").requirement_kind is None
+    assert ExtractedQuoteData(requirement_kind="Service").requirement_kind == "service"
+    assert ExtractedQuoteData(requirement_kind=" supply ").requirement_kind == "supply"
+    assert ExtractedQuoteData(requirement_kind="services").requirement_kind is None
+    assert ExtractedQuoteData(requirement_kind="").requirement_kind is None

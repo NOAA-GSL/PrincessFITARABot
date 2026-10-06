@@ -165,6 +165,8 @@ class GeminiProvider(LLMProvider):
                 line_items=line_items,
                 period_start=data.get("period_start"),
                 period_end=data.get("period_end"),
+                requirement_kind=data.get("requirement_kind"),
+                requirement_kind_reason=data.get("requirement_kind_reason"),
                 confidence_score=0.85,
                 raw_text=pdf_text[:1000],
             )
