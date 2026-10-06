@@ -76,11 +76,14 @@ _BY_KEY = {item.key: item for item in ITEMS}
 
 
 def _external_status(entry: ChecklistEntry, intake: Intake) -> None:
-    mark = (intake.get("checklist_provided") or {}).get(entry.key)
-    if mark:
+    # Stored data may be malformed; only a dict under the key is a tick.
+    marks = intake.get("checklist_provided")
+    mark = marks.get(entry.key) if isinstance(marks, dict) else None
+    if isinstance(mark, dict):
+        note, provided_at = mark.get("note"), mark.get("provided_at")
         entry.status = "provided"
-        entry.note = mark.get("note")
-        entry.provided_at = mark.get("provided_at")
+        entry.note = note if isinstance(note, str) else None
+        entry.provided_at = provided_at if isinstance(provided_at, str) else None
     else:
         entry.status = "needed"
         entry.note = None
@@ -118,6 +121,7 @@ def finalize_checklist(entries: list[ChecklistEntry], documents: list[dict]) -> 
                 entry.download_url = doc["download_url"]
             else:
                 entry.status = "missing"
+                entry.download_url = None
         out.append(entry)
     return out
 

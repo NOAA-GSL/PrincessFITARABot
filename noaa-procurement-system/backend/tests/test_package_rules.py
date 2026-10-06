@@ -29,8 +29,9 @@ def test_service_requirements_document_is_an_external_pws() -> None:
     assert e.reason == rules.PWS_REASON
 
 
-def test_always_items() -> None:
-    by = _by_key(rules.build_checklist(BASE))
+@pytest.mark.parametrize("kind", ["supply", "service"])
+def test_always_items(kind) -> None:
+    by = _by_key(rules.build_checklist({**BASE, "requirement_kind": kind}))
     assert by["igce"].status == "will_generate" and by["igce"].document_name == "IGCE"
     assert by["it_checklist"].document_name == "IT Compliance Checklist"
     assert by["fitara"].document_name == "FITARA Checklist"
@@ -38,14 +39,16 @@ def test_always_items() -> None:
     assert by["eo_14222"].status == "needed"
 
 
+@pytest.mark.parametrize("kind", ["supply", "service"])
 @pytest.mark.parametrize("flag,key,reason", [
     ("is_sole_source", "sole_source", "Not a sole-source procurement"),
     ("is_it_purchase", "section_508", "Marked as not an IT purchase"),
 ])
-def test_conditional_items(flag, key, reason) -> None:
-    off = _by_key(rules.build_checklist(BASE))[key]
+def test_conditional_items(flag, key, reason, kind) -> None:
+    base = {**BASE, "requirement_kind": kind}
+    off = _by_key(rules.build_checklist(base))[key]
     assert (off.applies, off.status, off.reason) == (False, "not_applicable", reason)
-    on = _by_key(rules.build_checklist({**BASE, flag: True}))[key]
+    on = _by_key(rules.build_checklist({**base, flag: True}))[key]
     assert (on.applies, on.status) == (True, "will_generate")
 
 
@@ -53,6 +56,31 @@ def test_ticks_mark_external_items_provided() -> None:
     intake = {**BASE, "checklist_provided": {"eo_14222": {"note": "Drive link", "provided_at": "2026-10-05T00:00:00+00:00"}}}
     e = _by_key(rules.build_checklist(intake))["eo_14222"]
     assert (e.status, e.note, e.provided_at) == ("provided", "Drive link", "2026-10-05T00:00:00+00:00")
+
+
+@pytest.mark.parametrize("marks", [{"eo_14222": True}, {"eo_14222": "yes"}, ["eo_14222"]])
+def test_malformed_ticks_are_not_ticks(marks) -> None:
+    e = _by_key(rules.build_checklist({**BASE, "checklist_provided": marks}))["eo_14222"]
+    assert e.status == "needed"
+
+
+def test_tick_with_a_malformed_note_is_still_a_tick() -> None:
+    intake = {**BASE, "checklist_provided": {"eo_14222": {"note": 5, "provided_at": "t"}}}
+    e = _by_key(rules.build_checklist(intake))["eo_14222"]
+    assert (e.status, e.note, e.provided_at) == ("provided", None, "t")
+
+
+def test_ticks_on_generated_items_are_ignored() -> None:
+    mark = {"note": None, "provided_at": "t"}
+    intake = {**BASE, "checklist_provided": {"igce": mark, "requirements_document": mark}}
+    by = _by_key(rules.build_checklist(intake))
+    assert by["igce"].status == "will_generate"
+    assert by["requirements_document"].status == "will_generate"
+    docs = [{"name": "IGCE", "download_url": "/api/files/IGCE.xlsx"}]
+    finalized = rules.finalize_checklist(rules.build_checklist(intake), docs)
+    by = _by_key(rules.merge_ticks(finalized, intake))
+    assert by["igce"].status == "generated"
+    assert by["requirements_document"].status == "missing"
 
 
 def test_finalize_marks_generated_and_missing() -> None:
@@ -66,12 +94,45 @@ def test_finalize_marks_generated_and_missing() -> None:
     assert by["sole_source"].status == "not_applicable"
 
 
+def test_finalize_links_the_primary_document_not_its_word_sibling() -> None:
+    docs = [{"name": "Statement of Need (Word)", "download_url": "/api/files/son.docx"},
+            {"name": "Statement of Need", "download_url": "/api/files/son.pdf"}]
+    e = _by_key(rules.finalize_checklist(rules.build_checklist(BASE), docs))["requirements_document"]
+    assert (e.status, e.download_url) == ("generated", "/api/files/son.pdf")
+
+
+def test_refinalize_without_the_document_clears_its_link() -> None:
+    docs = [{"name": "IGCE", "download_url": "/api/files/IGCE.xlsx"}]
+    finalized = rules.finalize_checklist(rules.build_checklist(BASE), docs)
+    e = _by_key(rules.finalize_checklist(finalized, []))["igce"]
+    assert (e.status, e.download_url) == ("missing", None)
+
+
 def test_merge_ticks_rereads_the_intake() -> None:
     stored = [e.model_dump() for e in rules.build_checklist(BASE)]
     intake = {**BASE, "checklist_provided": {"other_procurement_information": {"note": None, "provided_at": "t"}}}
     by = _by_key(rules.merge_ticks(stored, intake))
     assert by["other_procurement_information"].status == "provided"
     assert by["eo_14222"].status == "needed"
+
+
+def test_merge_ticks_clears_a_removed_tick() -> None:
+    ticked = {**BASE, "checklist_provided": {"eo_14222": {"note": "Drive link", "provided_at": "t"}}}
+    stored = [e.model_dump() for e in rules.build_checklist(ticked)]
+    e = _by_key(rules.merge_ticks(stored, BASE))["eo_14222"]
+    assert (e.status, e.note, e.provided_at) == ("needed", None, None)
+
+
+def test_finalize_and_merge_leave_their_inputs_alone() -> None:
+    entries = rules.build_checklist(BASE)
+    before = [e.model_dump() for e in entries]
+    rules.finalize_checklist(entries, [{"name": "IGCE", "download_url": "/api/files/IGCE.xlsx"}])
+    assert [e.model_dump() for e in entries] == before
+    intake = {**BASE, "checklist_provided": {"eo_14222": {"note": None, "provided_at": "t"}}}
+    merged = rules.merge_ticks(entries, intake)
+    assert _by_key(merged)["eo_14222"].status == "provided"
+    assert all(m is not e for m, e in zip(merged, entries, strict=True))
+    assert [e.model_dump() for e in entries] == before
 
 
 def test_applies_and_generated_key_helpers() -> None:
