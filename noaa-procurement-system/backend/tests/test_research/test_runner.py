@@ -133,6 +133,7 @@ async def test_nothing_found_is_done_with_a_note(tmp_path: Path, fake_provider) 
     assert line.research_note == "No independent pricing found"
     assert line.sources == []
     assert line.research_search_suggestions is None
+    assert len(fake_provider.prompts) == 2
 
 
 async def test_nothing_found_logs_the_reply(tmp_path: Path, fake_provider, caplog) -> None:
@@ -583,8 +584,9 @@ async def test_queued_lines_do_not_go_stale_while_they_wait(
     stale: list[str] = []
 
     async def search(prompt: str) -> SearchResult:
-        # Every search takes a minute and a half, so ten lines take far longer
-        # than the five minutes after which a silent run is given up for lost.
+        # Every search takes a minute and a half and each line is searched
+        # twice, so ten lines take far longer than the five minutes after which
+        # a silent run is given up for lost.
         clock[0] += timedelta(seconds=90)
         estimate = store.load(tmp_path, "PR-1")
         assert estimate is not None
@@ -597,7 +599,7 @@ async def test_queued_lines_do_not_go_stale_while_they_wait(
 
     await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
-    assert clock[0] - datetime(2026, 10, 2, 12, 0, tzinfo=UTC) == timedelta(minutes=15)
+    assert clock[0] - datetime(2026, 10, 2, 12, 0, tzinfo=UTC) == timedelta(minutes=30)
     assert stale == []
     estimate = store.load(tmp_path, "PR-1")
     assert estimate is not None
@@ -685,3 +687,186 @@ async def test_the_line_tells_findings_who_makes_the_item(tmp_path: Path, fake_p
 
     assert _line(tmp_path, "l1").sources[0].source_type == "manufacturer_list"
     assert _line(tmp_path, "l2").sources[0].source_type == "commercial_catalog"
+
+
+# --- a second attempt ---------------------------------------------------------
+
+def _replies_in_turn(fake_provider, monkeypatch: pytest.MonkeyPatch, replies: list) -> list[str]:
+    """Answer successive searches with ``replies``; an exception is raised."""
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        reply = replies[len(prompts) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    return prompts
+
+
+async def test_a_miss_is_searched_once_more_and_the_second_result_is_stored(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = _replies_in_turn(fake_provider, monkeypatch, [SearchResult(text=NOTHING), _reply()])
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(prompts) == 2
+    assert line.research_status == "done"
+    assert [s.unit_price for s in line.sources] == [100.0]
+    assert line.research_note is None
+
+
+async def test_a_failure_is_searched_once_more(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = _replies_in_turn(fake_provider, monkeypatch, [RuntimeError("boom"), _reply()])
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert len(prompts) == 2
+    assert [s.unit_price for s in _line(tmp_path, "l1").sources] == [100.0]
+
+
+async def test_two_misses_are_reported_as_nothing_found(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = _replies_in_turn(
+        fake_provider, monkeypatch, [SearchResult(text=NOTHING), SearchResult(text=NOTHING)]
+    )
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(prompts) == 2
+    assert (line.research_status, line.research_note) == ("done", "No independent pricing found")
+
+
+async def test_a_first_attempt_that_finds_a_price_is_not_repeated(
+    tmp_path: Path, fake_provider
+) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    fake_provider.replies["Rack server"] = _reply()
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    assert len(fake_provider.prompts) == 1
+
+
+async def test_the_run_shows_it_is_alive_between_attempts(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [datetime(2026, 10, 2, 12, 0, tzinfo=UTC)]
+    monkeypatch.setattr(runner, "_now", lambda: clock[0])
+    seen: list[str | None] = []
+
+    async def search(prompt: str) -> SearchResult:
+        seen.append(_line(tmp_path, "l1").research_started_at)
+        clock[0] += timedelta(seconds=200)
+        return SearchResult(text=NOTHING)
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    # The second attempt starts from a fresh mark: 200 s after the first.
+    first, second = (datetime.fromisoformat(s) for s in seen if s)
+    assert second - first == timedelta(seconds=200)
+
+
+async def test_a_line_taken_by_a_newer_run_between_attempts_is_left_to_it(
+    tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        # A newer run takes the line while the first attempt is out.
+        def take(current: Estimate | None) -> Estimate:
+            assert current is not None
+            current.lines[0].research_run_id = "run-2"
+            return current
+
+        store.mutate(tmp_path, "PR-1", take)
+        return SearchResult(text=NOTHING)
+
+    monkeypatch.setattr(fake_provider, "search", search)
+    _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert len(prompts) == 1
+    assert (line.research_status, line.research_run_id) == ("running", "run-2")
+
+
+# --- searching again ----------------------------------------------------------
+
+async def test_an_empty_rerun_keeps_the_earlier_findings(tmp_path: Path, fake_provider) -> None:
+    _save(tmp_path, [EstimateLine(
+        id="l1", description="Rack server", sources=[_source("agent", "old")],
+        research_status="done", research_search_suggestions="<div>old</div>",
+    )])
+    started = _start(tmp_path, force=True)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert [s.id for s in line.sources] == ["old"]
+    assert line.research_status == "done"
+    assert line.research_note == "Searched again and found nothing new"
+    assert line.research_search_suggestions == "<div>old</div>"
+
+
+async def test_sources_found_replace_a_price_taken_from_the_quote(
+    tmp_path: Path, fake_provider
+) -> None:
+    _save(tmp_path, [EstimateLine(
+        id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
+        research_status="done",
+    )])
+    fake_provider.replies["Rack server"] = _reply()
+    started = _start(tmp_path, force=True)
+    assert started == ["l1"]
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert line.quote_unit_price is None
+    assert line.resolve_basis() == "median"
+
+
+async def test_an_empty_search_leaves_a_quote_price_in_place(tmp_path: Path, fake_provider) -> None:
+    _save(tmp_path, [EstimateLine(
+        id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
+        research_status="done",
+    )])
+    started = _start(tmp_path, force=True)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert line.quote_unit_price == 50
+    assert line.research_note == "No independent pricing found"
+
+
+def test_a_quote_priced_line_is_researched_only_when_forced(tmp_path: Path) -> None:
+    _save(tmp_path, [EstimateLine(
+        id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
+        research_status="done",
+    )])
+    assert _start(tmp_path) == []
+    assert _start(tmp_path, force=True) == ["l1"]
