@@ -269,7 +269,7 @@ async def set_checklist_provided(
     request: ChecklistProvidedRequest,
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
-    """Mark an outside checklist item provided (or not). Generated items are refused."""
+    """Mark an outside checklist item provided (or not). Ticking a generated item is refused."""
     output_dir = Path(settings.OUTPUT_DIR)
     sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
