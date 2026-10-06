@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { server } from '../../mocks/server';
 import { GenerateStep } from '@/components/wizard/GenerateStep';
 
-function renderForm(ui: React.ReactElement) {
-  return render(<MemoryRouter>{ui}</MemoryRouter>);
+const API = '*/api';
+
+function renderStep(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}><MemoryRouter>{ui}</MemoryRouter></QueryClientProvider>);
 }
 
 describe('GenerateStep', () => {
@@ -13,28 +19,33 @@ describe('GenerateStep', () => {
     requisition_number: 'PR-1',
     procurement_name: 'Cloud storage',
     contract_type: 'FFP' as const,
-    requirement_type: 'IT' as const,
-    is_sole_source: false,
+    requirement_kind: 'service' as const,
+    estimated_value: '5000',
   };
 
-  it('renders intake summary', () => {
-    renderForm(<GenerateStep intake={intake} onBack={vi.fn()} onGenerate={vi.fn()} />);
+  it('renders the intake summary with the kind label', () => {
+    renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={vi.fn()} />);
     expect(screen.getByText('PR-1')).toBeInTheDocument();
-    expect(screen.getByText('Cloud storage')).toBeInTheDocument();
+    expect(screen.getByText('FFP / Service')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Include sole source/i)).not.toBeInTheDocument();
   });
 
-  it('defaults include_sole_source to intake.is_sole_source', async () => {
-    renderForm(<GenerateStep intake={{ ...intake, is_sole_source: true }} onBack={vi.fn()} onGenerate={vi.fn()} />);
-    const cb = screen.getByLabelText(/Include sole source/i) as HTMLInputElement;
-    expect(cb.checked).toBe(true);
+  it('previews what the package will include', async () => {
+    server.use(http.get(`${API}/intake/PR-1/checklist`, () => HttpResponse.json({ entries: [
+      { key: 'igce', title: 'IGCE', source: 'generated', applies: true, status: 'will_generate' },
+      { key: 'eo_14222', title: 'EO 14222 approval information', source: 'external', applies: true, status: 'needed' },
+    ] })));
+    renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={vi.fn()} />);
+    expect(await screen.findByText('IGCE')).toBeInTheDocument();
+    expect(screen.getByText('EO 14222 approval information')).toBeInTheDocument();
   });
 
-  it('calls onGenerate with the chosen flags', async () => {
+  it('calls onGenerate with the PDF flag only', async () => {
     const onGenerate = vi.fn();
     const user = userEvent.setup();
-    renderForm(<GenerateStep intake={intake} onBack={vi.fn()} onGenerate={onGenerate} />);
-    await user.click(screen.getByLabelText(/Convert to PDF/i)); // toggle off
+    renderStep(<GenerateStep intakeId="PR-1" intake={intake} onBack={vi.fn()} onGenerate={onGenerate} />);
+    await user.click(screen.getByLabelText(/Convert to PDF/i));
     await user.click(screen.getByRole('button', { name: /Generate/i }));
-    expect(onGenerate).toHaveBeenCalledWith({ include_sole_source: false, convert_to_pdf: false });
+    expect(onGenerate).toHaveBeenCalledWith({ convert_to_pdf: false });
   });
 });

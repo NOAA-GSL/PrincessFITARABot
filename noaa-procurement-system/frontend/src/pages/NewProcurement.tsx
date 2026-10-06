@@ -159,7 +159,7 @@ export default function NewProcurement() {
     }
   }
 
-  async function handleGenerate(flags: { include_sole_source: boolean; convert_to_pdf: boolean }) {
+  async function handleGenerate(flags: { convert_to_pdf: boolean }) {
     if (!intakeId) return;
     try {
       const pkg = await packagesApi.generate({ intake_id: intakeId, ...flags });
@@ -228,6 +228,7 @@ export default function NewProcurement() {
       )}
       {step === 5 && intake && (
         <GenerateStep
+          intakeId={intakeId!}
           intake={intake.data}
           onBack={() => navigate(currentStepToUrl(intakeId!, 4))}
           onGenerate={handleGenerate}
