@@ -30,7 +30,7 @@ export function suggestRequirementKind(
 ): KindSuggestion {
   const kind = extracted?.requirement_kind;
   if (kind === 'service' || kind === 'supply') {
-    return { kind, reason: extracted?.requirement_kind_reason || 'Suggested from the quote.' };
+    return { kind, reason: extracted?.requirement_kind_reason?.trim() || 'Suggested from the quote.' };
   }
   const start = extracted?.period_start;
   const end = extracted?.period_end;

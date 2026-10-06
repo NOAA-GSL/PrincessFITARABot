@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestRequirementKind, REQUIREMENT_KIND_LABELS } from '@/lib/classify';
+import { suggestRequirementKind, REQUIREMENT_KIND_LABELS, SERVICE_WORDS } from '@/lib/classify';
 import type { ExtractedQuoteData } from '@/types';
 
 const quote = (over: Partial<ExtractedQuoteData> = {}): ExtractedQuoteData => ({
@@ -32,6 +32,42 @@ describe('suggestRequirementKind (mirrors backend/app/classification.py)', () =>
       .toEqual({ kind: 'service', reason: 'Annual subscription.' });
     expect(suggestRequirementKind('License', quote({ requirement_kind: 'supply' })))
       .toEqual({ kind: 'supply', reason: 'Suggested from the quote.' });
+  });
+
+  it('falls back when the extraction\'s reason is blank, and trims a real one', () => {
+    expect(suggestRequirementKind('Rack servers', quote({ requirement_kind: 'service', requirement_kind_reason: '   ' })))
+      .toEqual({ kind: 'service', reason: 'Suggested from the quote.' });
+    expect(suggestRequirementKind('Rack servers', quote({ requirement_kind: 'service', requirement_kind_reason: '  Annual subscription. ' })))
+      .toEqual({ kind: 'service', reason: 'Annual subscription.' });
+  });
+
+  it('ignores a reason that arrives without a kind and runs the rules', () => {
+    expect(suggestRequirementKind('Rack servers', quote({ requirement_kind: null, requirement_kind_reason: 'Annual subscription.' })))
+      .toEqual({ kind: 'supply', reason: 'No service period or service terms found.' });
+    expect(suggestRequirementKind('Hosting contract', quote({ requirement_kind: null, requirement_kind_reason: 'One-time purchase.' })))
+      .toEqual({ kind: 'service', reason: "Found 'hosting' in the title." });
+  });
+
+  it('lets the extraction\'s supply win over two period dates', () => {
+    expect(suggestRequirementKind('Monitors', quote({
+      requirement_kind: 'supply', period_start: '06/01/2026', period_end: '05/31/2027',
+    }))).toEqual({ kind: 'supply', reason: 'Suggested from the quote.' });
+  });
+
+  // The same words, in the same order, as SERVICE_WORDS in backend/app/classification.py.
+  it('keeps the service word list in step with the backend', () => {
+    expect(SERVICE_WORDS).toEqual([
+      'license', 'licence', 'licenses', 'subscription', 'subscriptions', 'support',
+      'maintenance', 'renewal', 'labor', 'labour', 'hosting', 'warranty', 'training',
+      'consulting', 'services', 'saas',
+    ]);
+  });
+
+  it.each(SERVICE_WORDS.map((word) => [word]))('finds the service word %s', (word) => {
+    expect(suggestRequirementKind(`Annual ${word} for the lab`))
+      .toEqual({ kind: 'service', reason: `Found '${word}' in the title.` });
+    expect(suggestRequirementKind('Monitors', quote({ product_description: `Two years of ${word.toUpperCase()}` })))
+      .toEqual({ kind: 'service', reason: `Found '${word}' in the quote.` });
   });
 
   it('checks the title before the quote', () => {

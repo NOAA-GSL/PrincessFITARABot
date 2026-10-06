@@ -8,6 +8,7 @@ import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { WizardNav } from './WizardNav';
 import { NOAALINK_CATEGORIES } from '@/lib/deriveIntake';
 import { suggestRequirementKind } from '@/lib/classify';
+import { strictIsoDate } from '@/lib/dates';
 import type { IntakeData, ContractType, RequirementKind } from '@/types';
 
 export interface IntakeFormValues {
@@ -39,29 +40,34 @@ interface IntakeFormProps {
   isSubmitting?: boolean;
 }
 
+/** Help text for a stored value the date input cannot show (legacy free text). */
+function previouslyEntered(stored: string | null | undefined): string | undefined {
+  const text = stored?.trim();
+  return text && !strictIsoDate(text) ? `Previously entered: ${text}` : undefined;
+}
+
 export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps) {
   // A stored kind is settled: no live re-suggestion for an existing intake.
   const isNew = !initial?.requirement_kind;
   const [userPicked, setUserPicked] = useState(false);
 
-  const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm<IntakeFormValues>({
+  const { register, handleSubmit, watch, setValue, trigger, formState: { errors, isSubmitted } } = useForm<IntakeFormValues>({
     defaultValues: {
       requisition_number: initial?.requisition_number ?? '',
       procurement_name: initial?.procurement_name ?? '',
       contract_type: (initial?.contract_type as ContractType | undefined) ?? 'FFP',
       requirement_kind: initial?.requirement_kind ?? suggestRequirementKind(initial?.procurement_name ?? '').kind,
-      requirement_kind_reason: initial?.requirement_kind_reason ?? null,
       contact_name: initial?.contact_name ?? '',
       contact_phone: initial?.contact_phone ?? '',
       contact_email: initial?.contact_email ?? '',
       office: initial?.office ?? '',
       field_delegate: initial?.field_delegate ?? '',
-      base_year_start: initial?.base_year_start ?? '',
-      base_year_end: initial?.base_year_end ?? '',
+      base_year_start: strictIsoDate(initial?.base_year_start) ?? '',
+      base_year_end: strictIsoDate(initial?.base_year_end) ?? '',
       no_period_of_performance: initial?.no_period_of_performance ?? false,
       noaalink_categories: initial?.noaalink_categories ?? [],
       option_years: initial?.option_years ?? 0,
-      delivery_schedule: initial?.delivery_schedule ?? '',
+      delivery_schedule: strictIsoDate(initial?.delivery_schedule) ?? '',
       time_constraint: initial?.time_constraint ?? '',
       purpose: initial?.purpose ?? '',
       background: initial?.background ?? '',
@@ -79,12 +85,33 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
     if (isNew && !userPicked) setValue('requirement_kind', liveSuggestion.kind);
   }, [isNew, userPicked, liveSuggestion.kind, setValue]);
 
+  // Which dates are required follows the kind and the override; once a submit
+  // has shown their messages, keep them current.
+  useEffect(() => {
+    if (isSubmitted) void trigger(['base_year_start', 'base_year_end', 'delivery_schedule']);
+  }, [kind, noPop, isSubmitted, trigger]);
+
   const suggestionReason = userPicked
     ? null
     : isNew ? liveSuggestion.reason : (initial?.requirement_kind_reason ?? null);
+  // Nothing to explain on a new form until there is a title to judge.
+  const shownReason = isNew && !title?.trim() ? null : suggestionReason;
+
+  const deliveryHelp = [
+    !isService && 'Printed on FITARA as the estimated delivery date.',
+    previouslyEntered(initial?.delivery_schedule),
+  ].filter(Boolean).join(' ');
 
   function submit(values: IntakeFormValues) {
-    return onSubmit({ ...values, requirement_kind_reason: suggestionReason });
+    const service = values.requirement_kind === 'service';
+    return onSubmit({
+      ...values,
+      requirement_kind_reason: suggestionReason,
+      // The override and option years belong to a service; a supply hides
+      // their inputs, so whatever was left in them is not sent.
+      no_period_of_performance: service && !!values.no_period_of_performance,
+      option_years: service ? values.option_years : (initial?.option_years ?? 0),
+    });
   }
 
   return (
@@ -108,11 +135,14 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
                 <option value="TM">Time and Materials (T&amp;M)</option>
               </Select>
             </FormField>
-            <FormField label="Requirement kind" htmlFor="requirement_kind" required helpText={suggestionReason ?? undefined}>
-              <Select id="requirement_kind" {...register('requirement_kind', { onChange: () => setUserPicked(true) })}>
+            <FormField label="Requirement kind" htmlFor="requirement_kind" required>
+              <Select id="requirement_kind" aria-describedby="requirement_kind_reason"
+                {...register('requirement_kind', { onChange: () => setUserPicked(true) })}>
                 <option value="supply">Supply (goods delivered once)</option>
                 <option value="service">Service (has a period of performance)</option>
               </Select>
+              {/* Always rendered, so a change of the suggestion is announced. */}
+              <p id="requirement_kind_reason" aria-live="polite" className="text-xs text-gray-500">{shownReason}</p>
             </FormField>
           </div>
         </CardBody>
@@ -144,17 +174,33 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
                 No Period of Performance (this service has none)
               </label>
               <div className="grid grid-cols-3 gap-4">
-                <FormField label="Base year start" htmlFor="base_year_start" required={!noPop} error={errors.base_year_start?.message}>
+                <FormField label="Base year start" htmlFor="base_year_start" required={!noPop}
+                  error={errors.base_year_start?.message} helpText={previouslyEntered(initial?.base_year_start)}>
                   <Input id="base_year_start" type="date" disabled={noPop} hasError={!!errors.base_year_start}
-                    {...register('base_year_start', { validate: (v) => noPop || !!v || 'Required for a service' })} />
+                    {...register('base_year_start', {
+                      validate: (v) => noPop || !!v || 'Required for a service',
+                      deps: 'base_year_end',
+                    })} />
                 </FormField>
-                <FormField label="Base year end" htmlFor="base_year_end" required={!noPop} error={errors.base_year_end?.message}>
+                <FormField label="Base year end" htmlFor="base_year_end" required={!noPop}
+                  error={errors.base_year_end?.message} helpText={previouslyEntered(initial?.base_year_end)}>
                   <Input id="base_year_end" type="date" disabled={noPop} hasError={!!errors.base_year_end}
-                    {...register('base_year_end', { validate: (v) => noPop || !!v || 'Required for a service' })} />
+                    {...register('base_year_end', {
+                      validate: (v, values) => {
+                        if (noPop) return true;
+                        if (!v) return 'Required for a service';
+                        return !values.base_year_start || v >= values.base_year_start
+                          || 'End date must be on or after the start date';
+                      },
+                    })} />
                 </FormField>
-                <FormField label="Option years (0–4)" htmlFor="option_years">
-                  <Input id="option_years" type="number" min={0} max={4} disabled={noPop}
-                    {...register('option_years', { valueAsNumber: true, min: 0, max: 4 })} />
+                <FormField label="Option years (0–4)" htmlFor="option_years" error={errors.option_years?.message}>
+                  <Input id="option_years" type="number" min={0} max={4} disabled={noPop} hasError={!!errors.option_years}
+                    {...register('option_years', {
+                      valueAsNumber: true,
+                      min: { value: 0, message: 'Enter 0 to 4' },
+                      max: { value: 4, message: 'Enter 0 to 4' },
+                    })} />
                 </FormField>
               </div>
             </>
@@ -164,7 +210,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
             htmlFor="delivery_schedule"
             required={!isService}
             error={errors.delivery_schedule?.message}
-            helpText={isService ? undefined : 'Printed on FITARA as the estimated delivery date.'}
+            helpText={deliveryHelp}
           >
             <Input id="delivery_schedule" type="date" hasError={!!errors.delivery_schedule}
               {...register('delivery_schedule', { validate: (v) => isService || !!v || 'Delivery date is required for a supply' })} />
