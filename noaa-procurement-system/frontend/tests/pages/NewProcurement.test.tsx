@@ -16,7 +16,7 @@ function intakeResponse(data: Record<string, unknown> = {}) {
     status: 'draft', created_at: '2026-01-01', updated_at: '2026-01-01',
     data: {
       requisition_number: 'PR-1', procurement_name: 'X',
-      contract_type: 'FFP', requirement_type: 'IT', ...data,
+      contract_type: 'FFP', requirement_kind: 'supply', ...data,
     },
   };
 }

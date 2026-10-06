@@ -75,20 +75,24 @@ export default function NewProcurement() {
   }
 
   async function handleIntakeSubmit(values: IntakeFormValues) {
-    const { requisition_number, procurement_name, contract_type, requirement_type, ...rest } = values;
+    const {
+      requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason, ...rest
+    } = values;
     try {
       let id = intakeId;
       if (!id) {
         const created = await createIntake.mutateAsync({
-          requisition_number, procurement_name, contract_type, requirement_type,
+          requisition_number, procurement_name, contract_type, requirement_kind,
         });
         id = created.id;
       }
       // Update with optional fields + advance step. Call intakeApi directly because the
       // useUpdateIntake hook is bound to the URL intakeId, which may not exist yet on a fresh create.
+      // The kind and its reason travel together: the backend sets the reason to
+      // whatever this update carries (null = the person chose).
       await intakeApi.update(id, {
         ...rest,
-        requisition_number, procurement_name, contract_type, requirement_type,
+        requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason,
         current_step: 2,
       });
       navigate(currentStepToUrl(id, 2));
