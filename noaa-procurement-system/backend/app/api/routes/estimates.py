@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
-from app.estimates import store
+from app.estimates import quote_price, store
 from app.estimates.merge import strip_prices
 from app.estimates.quote_data import load_quote_extracted
 from app.llm.factory import get_cached_llm_provider
@@ -22,6 +22,7 @@ from app.models.estimate import (
     PriceSource,
     PriceSourceInput,
     PriceSourceUpdate,
+    QuotePriceRequest,
     ResearchRequest,
 )
 from app.research import mode, runner
@@ -44,6 +45,11 @@ def _require_estimate(estimate: Estimate | None, intake_id: str) -> Estimate:
     return estimate
 
 
+def _respond(estimate: Estimate, output_dir: Path) -> EstimateResponse:
+    """The estimate as clients see it, with the quote prices on offer."""
+    return EstimateResponse.from_estimate(estimate, quote_price.offers(estimate, output_dir))
+
+
 def _mutate_existing(
     settings: Settings, intake_id: str, apply: Callable[[Estimate | None], Estimate]
 ) -> EstimateResponse:
@@ -55,7 +61,7 @@ def _mutate_existing(
     output_dir = Path(settings.OUTPUT_DIR)
     if not store.exists(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
-    return EstimateResponse.from_estimate(store.mutate(output_dir, intake_id, apply))
+    return _respond(store.mutate(output_dir, intake_id, apply), output_dir)
 
 
 def _find_line(estimate: Estimate, line_id: str) -> EstimateLine:
@@ -138,6 +144,7 @@ def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
             description=description,
             part_number=str(part_number) if part_number not in (None, "") else None,
             quantity=quantity,
+            quote_item_index=index - 1,
         ))
 
     # A quote with no itemized list still names what is being bought.
@@ -157,8 +164,9 @@ def get_estimate(
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Get an intake's estimate with computed totals."""
-    estimate = _require_estimate(store.load(Path(settings.OUTPUT_DIR), intake_id), intake_id)
-    return EstimateResponse.from_estimate(estimate)
+    output_dir = Path(settings.OUTPUT_DIR)
+    estimate = _require_estimate(store.load(output_dir, intake_id), intake_id)
+    return _respond(estimate, output_dir)
 
 
 @router.post("/estimates/{intake_id}/seed", response_model=EstimateResponse)
@@ -198,7 +206,7 @@ def seed_estimate(
 
     estimate = store.mutate(output_dir, intake_id, apply)
     _schedule_research(background_tasks, output_dir, estimate, started, run_id)
-    return EstimateResponse.from_estimate(estimate)
+    return _respond(estimate, output_dir)
 
 
 @router.post("/estimates/{intake_id}/research", response_model=EstimateResponse)
@@ -229,7 +237,58 @@ def start_research(
 
     estimate = store.mutate(output_dir, intake_id, apply)
     _schedule_research(background_tasks, output_dir, estimate, started, run_id)
-    return EstimateResponse.from_estimate(estimate)
+    return _respond(estimate, output_dir)
+
+
+@router.post("/estimates/{intake_id}/quote-prices", response_model=EstimateResponse)
+def apply_quote_prices(
+    intake_id: str,
+    request: QuotePriceRequest,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Price lines research could not price from the vendor quote.
+
+    Without ``line_ids``, every line with a quote price on offer.
+    """
+    output_dir = Path(settings.OUTPUT_DIR)
+
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        for line_id in request.line_ids or []:
+            _find_line(estimate, line_id)
+        try:
+            priced = quote_price.apply(estimate, output_dir, request.line_ids)
+        except quote_price.NoQuotePrice as e:
+            description = _find_line(estimate, e.line_id).description
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f'No quote price is on offer for "{description}". Research must have '
+                    "finished without finding a price, and the quote must price the item."
+                ),
+            ) from e
+        if not priced:
+            raise HTTPException(status_code=409, detail="No line is waiting for a quote price.")
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
+
+
+@router.delete(
+    "/estimates/{intake_id}/lines/{line_id}/quote-price", response_model=EstimateResponse
+)
+def remove_quote_price(
+    intake_id: str,
+    line_id: str,
+    settings: Settings = Depends(get_settings),
+) -> EstimateResponse:
+    """Stop pricing a line from the vendor quote."""
+    def apply(current: Estimate | None) -> Estimate:
+        estimate = _require_estimate(current, intake_id)
+        _find_line(estimate, line_id).quote_unit_price = None
+        return estimate
+
+    return _mutate_existing(settings, intake_id, apply)
 
 
 @router.post("/estimates/{intake_id}/lines", response_model=EstimateResponse)
@@ -266,6 +325,9 @@ def update_line(
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
         if (updated.part_number or "").strip() != (line.part_number or "").strip():
             _forget_agent_findings(updated, keep_manual_price="manual_unit_price" in changes)
+        if updated.manual_unit_price is not None:
+            # A price the person entered replaces one taken from the quote.
+            updated.quote_unit_price = None
         estimate.lines[estimate.lines.index(line)] = updated
         return estimate
 
@@ -304,6 +366,8 @@ def add_source(
             # A price entered because no source could be found is superseded by
             # the first real source; its reason is no longer true.
             line.clear_manual_price()
+        # Independent evidence replaces a price taken from the quote.
+        line.quote_unit_price = None
         line.sources.append(PriceSource(id=_new_id(), found_by="user", **request.model_dump()))
         return estimate
 
