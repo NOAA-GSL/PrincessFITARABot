@@ -37,7 +37,7 @@ export function IntakeSummaryCard({ intakeId, intake, isLoading, pkg }: Props) {
             <dd className="text-gray-900 font-medium">{intake.requisition_number}</dd>
 
             <dt className="text-gray-500">Contract / Requirement</dt>
-            <dd className="text-gray-900">{intake.contract_type} / {REQUIREMENT_KIND_LABELS[intake.requirement_kind]}</dd>
+            <dd className="text-gray-900">{intake.contract_type} / {REQUIREMENT_KIND_LABELS[intake.requirement_kind] ?? '—'}</dd>
 
             <dt className="text-gray-500">Estimated value</dt>
             <dd className="text-gray-900">{formatEstimatedValue(intake.estimated_value)}</dd>

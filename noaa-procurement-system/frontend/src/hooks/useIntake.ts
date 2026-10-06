@@ -73,9 +73,12 @@ export function useSetChecklistProvided(id: string) {
     onSuccess: (updated) => {
       qc.setQueryData(intakeKey(id), updated);
       qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
-      // Packages merge the ticks on read.
-      qc.invalidateQueries({ queryKey: packagesKey });
-      qc.invalidateQueries({ queryKey: ['package'] });
+      // Packages merge the ticks on read. Returning the refetch keeps the
+      // mutation pending until the package on screen shows the new status.
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: packagesKey }),
+        qc.invalidateQueries({ queryKey: ['package'] }),
+      ]);
     },
   });
 }

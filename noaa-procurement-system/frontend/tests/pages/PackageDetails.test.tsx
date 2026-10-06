@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import userEvent from '@testing-library/user-event';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Routes, Route } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
+import { packagesApi } from '@/api/packages';
+import { toast } from '@/lib/toast';
 import PackageDetails from '@/pages/PackageDetails';
 
 const API = '*/api';
@@ -35,6 +38,16 @@ const COMPLETED_PKG = {
 
 const FAILED_PKG = { ...COMPLETED_PKG, status: 'failed', documents: [] };
 
+const GENERATED_ITEM = {
+  key: 'igce', title: 'IGCE', source: 'generated', applies: true, status: 'generated',
+  document_name: 'IGCE', download_url: '/api/files/packages/pkg-PR-1/IGCE.xlsx',
+};
+const NEEDED_ITEM = {
+  key: 'eo_14222', title: 'EO 14222 approval information', source: 'external', applies: true, status: 'needed',
+};
+// Midday UTC, so the local date is the same in every US time zone.
+const PROVIDED_ITEM = { ...NEEDED_ITEM, status: 'provided', note: 'Drive link', provided_at: '2026-10-05T12:00:00+00:00' };
+
 function renderAt(id: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -47,6 +60,8 @@ function renderAt(id: string) {
     </QueryClientProvider>,
   );
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('PackageDetails page', () => {
   it('renders header, intake summary, and documents for a completed package', async () => {
@@ -71,6 +86,17 @@ describe('PackageDetails page', () => {
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
 
+  it('leaves the checklist card out for a failed package', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...FAILED_PKG, checklist: [NEEDED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/generation failed/i)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /requirements package checklist/i })).not.toBeInTheDocument();
+    expect(screen.queryByText('EO 14222 approval information')).not.toBeInTheDocument();
+  });
+
   it('shows skeleton documents while generating', async () => {
     const generating = { ...COMPLETED_PKG, status: 'generating', documents: [] };
     server.use(
@@ -93,16 +119,114 @@ describe('PackageDetails page', () => {
 
   it('renders the checklist card above the documents', async () => {
     server.use(
-      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [
-        { key: 'igce', title: 'IGCE', source: 'generated', applies: true, status: 'generated',
-          document_name: 'IGCE', download_url: '/api/files/packages/pkg-PR-1/IGCE.xlsx' },
-      ] })),
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [GENERATED_ITEM] })),
       http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
     );
     renderAt('pkg-PR-1');
     const checklist = await screen.findByRole('heading', { name: /requirements package checklist/i });
     const documents = screen.getByRole('heading', { name: 'Documents' });
     expect(checklist.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('downloads a checklist document the way the documents table does', async () => {
+    const user = userEvent.setup();
+    const download = vi.spyOn(packagesApi, 'downloadDocument').mockResolvedValue();
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [GENERATED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    await user.click(await screen.findByRole('button', { name: 'Download IGCE' }));
+    expect(download).toHaveBeenCalledWith('/api/files/packages/pkg-PR-1/IGCE.xlsx', 'IGCE.xlsx');
+  });
+
+  it('reports a failed checklist download', async () => {
+    const user = userEvent.setup();
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    vi.spyOn(packagesApi, 'downloadDocument').mockRejectedValue(new Error('gone'));
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [GENERATED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    await user.click(await screen.findByRole('button', { name: 'Download IGCE' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('Download failed'));
+  });
+
+  it('shows a marked item as provided once the package is read again', async () => {
+    const user = userEvent.setup();
+    let provided = false;
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () =>
+        HttpResponse.json({ ...COMPLETED_PKG, checklist: [provided ? PROVIDED_ITEM : NEEDED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+      http.patch(`${API}/intake/PR-1/checklist/eo_14222`, () => {
+        provided = true;
+        return HttpResponse.json(INTAKE);
+      }),
+    );
+    renderAt('pkg-PR-1');
+    await user.click(await screen.findByRole('button', { name: /mark provided/i }));
+    await user.type(screen.getByLabelText(/note for/i), 'Drive link');
+    await user.click(screen.getByRole('button', { name: /^save/i }));
+    expect(await screen.findByText('Provided Oct 5, 2026: Drive link')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/note for/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Needed/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /undo/i })).toHaveFocus());
+  });
+
+  it('keeps a save pending until the package has been read again', async () => {
+    const user = userEvent.setup();
+    let provided = false;
+    let rereading = false;
+    let finishReread = () => {};
+    const reread = new Promise<void>((resolve) => { finishReread = resolve; });
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, async () => {
+        if (provided) {
+          rereading = true;
+          await reread;
+        }
+        return HttpResponse.json({ ...COMPLETED_PKG, checklist: [provided ? PROVIDED_ITEM : NEEDED_ITEM] });
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+      http.patch(`${API}/intake/PR-1/checklist/eo_14222`, () => {
+        provided = true;
+        return HttpResponse.json(INTAKE);
+      }),
+    );
+    renderAt('pkg-PR-1');
+    await user.click(await screen.findByRole('button', { name: /mark provided/i }));
+    await user.click(screen.getByRole('button', { name: /^save/i }));
+    await waitFor(() => expect(rereading).toBe(true));
+    // Long enough for a save that did not wait to have settled.
+    await delay(50);
+    expect(screen.getByRole('button', { name: /^save/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /mark provided/i })).not.toBeInTheDocument();
+    finishReread();
+    expect(await screen.findByText(/^Provided/)).toBeInTheDocument();
+  });
+
+  it('stops offering ticks when the intake was deleted', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [NEEDED_ITEM, { ...PROVIDED_ITEM, key: 'other' }] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({ detail: 'Intake not found' }, { status: 404 })),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('The intake for this package was deleted, so items can no longer be marked.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark provided/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
+  });
+
+  it('offers ticks while the intake exists', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, checklist: [NEEDED_ITEM] })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('FFP / Supply')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /mark provided/i })).toBeInTheDocument();
+    expect(screen.queryByText(/intake for this package was deleted/i)).not.toBeInTheDocument();
   });
 
   it('says so when an older package has no checklist', async () => {
@@ -121,5 +245,15 @@ describe('PackageDetails page', () => {
     );
     renderAt('pkg-PR-1');
     expect(await screen.findByText('FFP / Supply')).toBeInTheDocument();
+  });
+
+  it('shows a dash for an intake saved without a kind', async () => {
+    const { requirement_kind: _kind, ...data } = INTAKE.data;
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json(COMPLETED_PKG)),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json({ ...INTAKE, data })),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('FFP / —')).toBeInTheDocument();
   });
 });

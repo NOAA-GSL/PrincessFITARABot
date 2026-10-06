@@ -126,7 +126,7 @@ export default function Dashboard() {
                   >
                     <td className="px-3 py-2 text-sm font-medium text-noaa-blue">{i.requisition_number}</td>
                     <td className="px-3 py-2 text-sm text-gray-900">{i.procurement_name}</td>
-                    <td className="px-3 py-2 text-sm text-gray-600">{i.data.contract_type} / {REQUIREMENT_KIND_LABELS[i.data.requirement_kind]}</td>
+                    <td className="px-3 py-2 text-sm text-gray-600">{i.data.contract_type} / {REQUIREMENT_KIND_LABELS[i.data.requirement_kind] ?? '—'}</td>
                     <td className="px-3 py-2 text-sm text-gray-600">{formatEstimatedValue(i.data.estimated_value)}</td>
                     <td className="px-3 py-2 text-sm"><IntakeStatusBadge status={i.status} /></td>
                     <td className="px-3 py-2 text-sm text-gray-500">{formatDate(i.updated_at)}</td>

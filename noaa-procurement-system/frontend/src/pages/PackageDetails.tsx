@@ -64,6 +64,13 @@ export default function PackageDetails() {
     }
   }
 
+  // The checklist knows a document only by its URL.
+  function handleDownloadChecklistDoc(url: string) {
+    const doc = pkg.documents.find((d) => d.download_url === url);
+    if (doc) handleDownloadDoc(doc);
+    else toast.error('Download failed');
+  }
+
   async function handleRetry() {
     if (!pkg) return;
     await generate.mutateAsync({ intake_id: pkg.intake_id });
@@ -96,7 +103,12 @@ export default function PackageDetails() {
 
       {pkg.status !== 'failed' && (
         <>
-          <ChecklistCard intakeId={pkg.intake_id} checklist={pkg.checklist} />
+          <ChecklistCard
+            intakeId={pkg.intake_id}
+            checklist={pkg.checklist}
+            canTick={!intakeQuery.isError}
+            onDownload={handleDownloadChecklistDoc}
+          />
           <DocumentsTable
             documents={pkg.documents}
             isGenerating={isGenerating}
