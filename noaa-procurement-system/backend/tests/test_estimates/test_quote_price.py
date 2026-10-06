@@ -25,7 +25,8 @@ def _write_quote(output_dir: Path, items: object = ITEMS) -> None:
 
 def _line(**fields: object) -> EstimateLine:
     base: dict[str, object] = {
-        "id": "l1", "description": "Rail kit", "quote_item_index": 1, "research_status": "done",
+        "id": "l1", "description": "Rail kit", "quote_item_index": 1,
+        "research_status": "done", "research_note": "No independent pricing found",
     }
     return EstimateLine.model_validate({**base, **fields})
 
@@ -58,9 +59,19 @@ def test_a_researched_unpriced_quote_line_is_eligible() -> None:
     {"quote_unit_price": 50},
     {"research_status": "idle"},
     {"research_status": "running", "research_started_at": datetime.now(UTC).isoformat()},
+    # Done without a note: the run never searched (the user priced the line
+    # while it waited) or found sources the user has since deleted.
+    {"research_note": None},
+    {"research_note": "  "},
 ])
 def test_not_eligible(fields: dict) -> None:
     assert quote_price.eligible(_line(**fields)) is False
+
+
+def test_a_lost_run_is_eligible_without_a_note() -> None:
+    long_ago = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
+    line = _line(research_status="running", research_started_at=long_ago, research_note=None)
+    assert quote_price.eligible(line) is True
 
 
 def test_a_lost_run_counts_as_research_that_came_up_short() -> None:
@@ -84,6 +95,13 @@ def test_a_lost_run_counts_as_research_that_came_up_short() -> None:
     ({"unit_price": -5}, None),
     ({"unit_price": 0.001}, None),
     ({"unit_price": 2_000_000_000}, None),
+    # Too big for the decimal context, or for str() of an int.
+    ({"unit_price": 1e27}, None),
+    ({"unit_price": 1e30}, None),
+    ({"unit_price": 10**28}, None),
+    pytest.param({"unit_price": 10**5000}, None, id="5000-digit int"),
+    ({"total": 1e20, "quantity": 1e-10}, None),
+    ({"total": 5, "quantity": 1e-300}, None),
     ({}, None),
     ("not an item", None),
 ])
@@ -125,6 +143,16 @@ def test_the_quote_is_not_read_when_no_line_is_eligible(tmp_path: Path, monkeypa
     assert quote_price.offers(_estimate([_line(research_status="idle")]), tmp_path) == {}
 
 
+def test_offers_never_raise(tmp_path: Path, monkeypatch, caplog) -> None:
+    def boom(*args: object) -> None:
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(quote_price, "load_quote_extracted", boom)
+    with caplog.at_level("WARNING", logger="app.estimates.quote_price"):
+        assert quote_price.offers(_estimate([_line()]), tmp_path) == {}
+    assert any("disk on fire" in r.getMessage() or "quote" in r.getMessage() for r in caplog.records)
+
+
 # --- apply -------------------------------------------------------------------
 
 def test_apply_prices_every_line_on_offer(tmp_path: Path) -> None:
@@ -146,7 +174,7 @@ def test_apply_refuses_a_named_line_with_no_offer_and_changes_nothing(tmp_path: 
     estimate = _estimate([
         _line(id="a", quote_item_index=1), _line(id="b", quote_item_index=2),
     ])
-    with pytest.raises(quote_price.NoQuotePrice) as error:
+    with pytest.raises(quote_price.NoQuotePriceError) as error:
         quote_price.apply(estimate, tmp_path, ["a", "b"])
     assert error.value.line_id == "b"
     assert [ln.quote_unit_price for ln in estimate.lines] == [None, None]

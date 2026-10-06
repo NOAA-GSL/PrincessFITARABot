@@ -205,10 +205,77 @@ def test_other_line_edits_keep_the_quote_price(
     client.post(f"{EST}/quote-prices", json={})
 
     line = client.patch(
-        f"{EST}/lines/{rails['id']}", json={"description": "Rail kit, sliding", "quantity": 3},
+        f"{EST}/lines/{rails['id']}",
+        json={"description": "Rail kit, sliding", "manufacturer": "Acme", "quantity": 3},
     ).json()["lines"][1]
 
     assert (line["quote_unit_price"], line["extended_price"]) == (50.0, 150.0)
+
+
+def test_changing_the_part_number_drops_the_quote_price(
+    client: TestClient, temp_output_dir: Path, agent_mode
+) -> None:
+    """The quote price says research found nothing for this item; a new part
+    number makes it a different item."""
+    _, rails = _researched(client, temp_output_dir, agent_mode)
+    client.post(f"{EST}/quote-prices", json={})
+
+    line = client.patch(
+        f"{EST}/lines/{rails['id']}", json={"part_number": "RK-2"}
+    ).json()["lines"][1]
+
+    assert (line["quote_unit_price"], line["priced"]) == (None, False)
+    assert line["research_status"] == "idle"
+    # Not on offer again until research has been tried on the new item.
+    assert line["quote_price_offer"] is None
+    assert client.post(f"{EST}/quote-prices", json={"line_ids": [rails["id"]]}).status_code == 409
+    client.post(f"{EST}/research", json={"line_ids": [rails["id"]]})
+    assert client.get(EST).json()["lines"][1]["quote_price_offer"] == 50.0
+
+
+def test_a_line_the_run_never_searched_is_not_offered_the_quote_price(
+    client: TestClient, temp_output_dir: Path, agent_mode, monkeypatch
+) -> None:
+    """The user prices a queued line; the run marks it done without searching;
+    the user then removes the price. Research has not been tried on it."""
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir)
+    monkeypatch.setattr("app.research.runner.MAX_CONCURRENT_LINES", 1)
+    prompts: list[str] = []
+
+    async def search(prompt: str) -> SearchResult:
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            rails_id = client.get(EST).json()["lines"][1]["id"]
+            client.patch(
+                f"{EST}/lines/{rails_id}", json={"manual_unit_price": 48, "manual_note": "Phone"}
+            )
+        return SearchResult(text="No reliable price found.")
+
+    monkeypatch.setattr(agent_mode, "search", search)
+    client.post(f"{EST}/seed", json={"quote_id": "q-1"})
+    rails = client.get(EST).json()["lines"][1]
+    assert (rails["research_status"], rails["research_note"]) == ("done", None)
+    assert all("Rail kit" not in p for p in prompts)
+
+    line = client.patch(
+        f"{EST}/lines/{rails['id']}", json={"manual_unit_price": None, "manual_note": None}
+    ).json()["lines"][1]
+
+    assert (line["priced"], line["quote_price_offer"]) == (False, None)
+    assert client.post(f"{EST}/quote-prices", json={"line_ids": [rails["id"]]}).status_code == 409
+
+
+def test_deleting_every_found_source_does_not_offer_the_quote_price(
+    client: TestClient, temp_output_dir: Path, agent_mode
+) -> None:
+    server, _ = _researched(client, temp_output_dir, agent_mode)
+    source_id = server["sources"][0]["id"]
+
+    line = client.delete(f"{EST}/lines/{server['id']}/sources/{source_id}").json()["lines"][0]
+
+    assert (line["priced"], line["research_status"], line["research_note"]) == (False, "done", None)
+    assert line["quote_price_offer"] is None
 
 
 def test_a_line_update_cannot_set_the_quote_fields(
@@ -228,10 +295,16 @@ def test_an_estimate_seeded_before_this_change_has_no_offers(
     _write_quote(temp_output_dir)
     store.mutate(temp_output_dir, "PR-1", lambda current: Estimate(
         intake_id="PR-1", seeded_from_quote_id="q-1",
-        lines=[EstimateLine(id="l1", description="Rail kit", research_status="done")],
+        lines=[EstimateLine(
+            id="l1", description="Rail kit", research_status="done",
+            research_note="No independent pricing found",
+        )],
         created_at="2026-10-01T00:00:00+00:00", updated_at="2026-10-01T00:00:00+00:00",
     ))
-    assert client.get(EST).json()["lines"][0]["quote_price_offer"] is None
+    before = client.get(EST).json()
+    assert before["lines"][0]["quote_price_offer"] is None
+    assert client.post(f"{EST}/quote-prices", json={}).status_code == 409
+    assert client.get(EST).json()["revision"] == before["revision"]
 
 
 def test_reset_from_quote_discards_quote_prices(

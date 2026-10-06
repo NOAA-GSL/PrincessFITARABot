@@ -5,16 +5,19 @@ quote's unit price to a line, but only after research has been tried on it and
 found nothing, and the package then says which lines are priced that way. This
 module owns that rule and the lookup into the quote.
 """
+import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
 from app.estimates.quote_data import load_quote_extracted
 from app.models.estimate import MAX_UNIT_PRICE, Estimate, EstimateLine
 
+logger = logging.getLogger(__name__)
+
 _CENT = Decimal("0.01")
 
 
-class NoQuotePrice(Exception):
+class NoQuotePriceError(Exception):
     """A line named for a quote price has none on offer."""
 
     def __init__(self, line_id: str) -> None:
@@ -23,8 +26,17 @@ class NoQuotePrice(Exception):
 
 
 def eligible(line: EstimateLine) -> bool:
-    """True when research was tried on a quote item and left it unpriced."""
-    researched = line.research_status in ("done", "failed") or line.research_is_stale()
+    """True when research was tried on a quote item and left it unpriced.
+
+    The evidence of a miss is a failed or lost run, or a finished one that left
+    a note. A line finished without a note was never searched (the user priced
+    it while it waited) or found sources the user has since deleted.
+    """
+    researched = (
+        line.research_status == "failed"
+        or line.research_is_stale()
+        or (line.research_status == "done" and bool((line.research_note or "").strip()))
+    )
     return (
         line.quote_item_index is not None
         and not line.sources
@@ -40,7 +52,8 @@ def _positive(value: object) -> Decimal | None:
         return None
     try:
         number = Decimal(str(value))
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
+        # str() refuses an int of thousands of digits.
         return None
     return number if number.is_finite() and number > 0 else None
 
@@ -49,16 +62,23 @@ def item_unit_price(item: object) -> float | None:
     """A quote line item's unit price in whole cents, or None when it has none.
 
     The stated unit price wins. Without one, the line total over the quantity.
+    Never raises: a value the decimal arithmetic cannot handle has no price.
     """
     if not isinstance(item, dict):
         return None
-    unit = _positive(item.get("unit_price"))
-    if unit is None:
-        total, quantity = _positive(item.get("total")), _positive(item.get("quantity"))
-        if total is None or quantity is None:
+    try:
+        unit = _positive(item.get("unit_price"))
+        if unit is None:
+            total, quantity = _positive(item.get("total")), _positive(item.get("quantity"))
+            if total is None or quantity is None:
+                return None
+            unit = total / quantity
+        if unit > MAX_UNIT_PRICE:
+            # Also keeps a number too wide for the context away from quantize.
             return None
-        unit = total / quantity
-    price = float(unit.quantize(_CENT, rounding=ROUND_HALF_UP))
+        price = float(unit.quantize(_CENT, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
     return price if 0.01 <= price <= MAX_UNIT_PRICE else None
 
 
@@ -66,8 +86,20 @@ def offers(estimate: Estimate, output_dir: Path) -> dict[str, float]:
     """The quote's unit price for every eligible line whose quote item has one.
 
     Keyed by line ID. The quote is read only when some line is eligible; a
-    quote that is missing or unreadable gives no offers.
+    quote that is missing or unreadable gives no offers. Never raises: an
+    offer decorates a response and must not fail a read, or mask a write that
+    has already been committed.
     """
+    try:
+        return _offers(estimate, output_dir)
+    except Exception:
+        logger.warning(
+            "Could not work out the quote prices on offer for %s", estimate.intake_id, exc_info=True
+        )
+        return {}
+
+
+def _offers(estimate: Estimate, output_dir: Path) -> dict[str, float]:
     waiting = [line for line in estimate.lines if eligible(line)]
     if not waiting:
         return {}
@@ -90,14 +122,14 @@ def apply(estimate: Estimate, output_dir: Path, line_ids: list[str] | None) -> l
     """Price lines from the quote, in place. Returns the IDs of the lines priced.
 
     With ``line_ids`` every named line must have an offer; otherwise
-    ``NoQuotePrice`` names the first that does not and nothing is changed.
+    ``NoQuotePriceError`` names the first that does not and nothing is changed.
     Without, every line with an offer is priced.
     """
     on_offer = offers(estimate, output_dir)
     if line_ids is not None:
         for line_id in line_ids:
             if line_id not in on_offer:
-                raise NoQuotePrice(line_id)
+                raise NoQuotePriceError(line_id)
         on_offer = {line_id: on_offer[line_id] for line_id in line_ids}
     for line in estimate.lines:
         if line.id in on_offer:

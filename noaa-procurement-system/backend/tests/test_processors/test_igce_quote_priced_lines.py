@@ -62,6 +62,35 @@ def test_a_missing_reference_still_reads_as_a_sentence(filler_factory) -> None:
     assert "1 of 2 lines is priced from the vendor quote, because" in _basis_cell(out)
 
 
+def test_quote_priced_lines_take_precedence_over_the_whole_quote_statement(
+    filler_factory,
+) -> None:
+    out = filler_factory(_data(price_basis="vendor_quote")).fill_igce()
+    cell = _basis_cell(out)
+    assert cell.startswith(f"BASIS FOR ESTIMATE\n1 of 2 lines is priced from {REFERENCE}")
+    assert "was not performed" not in cell
+
+
+def test_a_vendor_name_in_a_quote_priced_line_is_redacted_when_competitive(
+    filler_factory,
+) -> None:
+    # No is_sole_source: a competitive procurement, where the vendor's name
+    # is kept off the requirement documents. The quote itself is still cited.
+    data = _data(vendor_name="Acme Reseller", quote_priced_lines=["Acme Reseller rail kit"])
+    cell = _basis_cell(filler_factory(data).fill_igce())
+    assert "for it: the vendor rail kit." in cell
+    assert "Acme Reseller rail kit" not in cell
+    assert REFERENCE in cell
+
+
+def test_a_vendor_name_in_a_quote_priced_line_stays_when_sole_source(filler_factory) -> None:
+    data = _data(
+        vendor_name="Acme Reseller", quote_priced_lines=["Acme Reseller rail kit"],
+        is_sole_source=True, sole_source_rationale_type="3",
+    )
+    assert "for it: Acme Reseller rail kit." in _basis_cell(filler_factory(data).fill_igce())
+
+
 def test_no_quote_priced_lines_means_no_sentence(filler_factory) -> None:
     out = filler_factory(_data(quote_priced_lines=[])).fill_igce()
     assert _basis_cell(out) == "BASIS FOR ESTIMATE\nTwo servers for the lab."

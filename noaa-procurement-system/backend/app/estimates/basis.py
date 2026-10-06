@@ -2,19 +2,25 @@
 
 The independent estimate is the default. A procurement can opt out and be
 priced from its vendor quote, clearly labelled, but only where price research
-is manual: where the agent runs, every line can be priced independently, so
-the opt-out is not honoured and generation asks for an estimate again.
+is manual: where the agent runs, research is tried on every line first, so the
+opt-out is not honoured and generation asks for an estimate again. On the
+estimate path a line research could not price may still take the quote's
+price, one line at a time (see app.estimates.quote_price); the package then
+records that some, or every, line was priced that way.
 """
 from typing import Any
 
 from app.models.intake import IntakePriceBasis
+from app.models.package import PackagePriceBasis
 from app.research import mode
 
 INDEPENDENT_ESTIMATE: IntakePriceBasis = "independent_estimate"
 VENDOR_QUOTE: IntakePriceBasis = "vendor_quote"
 # A package record's basis when some, but not all, of its lines were priced
 # from the quote because research found no independent price for them.
-PARTLY_VENDOR_QUOTE = "partly_vendor_quote"
+PARTLY_VENDOR_QUOTE: PackagePriceBasis = "partly_vendor_quote"
+# How many quote-priced lines the IGCE sentence names before summing up.
+LISTED_LINES = 10
 
 
 def effective_price_basis(intake_data: dict[str, Any]) -> IntakePriceBasis:
@@ -80,13 +86,15 @@ def quote_priced_statement(descriptions: list[str], total_lines: int, reference:
         return f"The one line is priced from {reference}, {reason} it."
     if count >= total_lines:
         return f"Every line is priced from {reference}, {reason} them."
-    listed = "; ".join(descriptions)
+    listed = "; ".join(descriptions[:LISTED_LINES])
+    if count > LISTED_LINES:
+        listed += f"; and {count - LISTED_LINES} more"
     if count == 1:
         return f"1 of {total_lines} lines is priced from {reference}, {reason} it: {listed}."
     return f"{count} of {total_lines} lines are priced from {reference}, {reason} them: {listed}."
 
 
-def package_price_basis(data: dict[str, Any]) -> str:
+def package_price_basis(data: dict[str, Any]) -> PackagePriceBasis:
     """What a package's record says it was priced from, given its generation data."""
     quote_priced = len(data.get("quote_priced_lines") or [])
     if not quote_priced:

@@ -252,13 +252,13 @@ def apply_quote_prices(
     """
     output_dir = Path(settings.OUTPUT_DIR)
 
-    def apply(current: Estimate | None) -> Estimate:
+    def price_from_quote(current: Estimate | None) -> Estimate:
         estimate = _require_estimate(current, intake_id)
         for line_id in request.line_ids or []:
             _find_line(estimate, line_id)
         try:
             priced = quote_price.apply(estimate, output_dir, request.line_ids)
-        except quote_price.NoQuotePrice as e:
+        except quote_price.NoQuotePriceError as e:
             description = _find_line(estimate, e.line_id).description
             raise HTTPException(
                 status_code=409,
@@ -271,7 +271,7 @@ def apply_quote_prices(
             raise HTTPException(status_code=409, detail="No line is waiting for a quote price.")
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, intake_id, price_from_quote)
 
 
 @router.delete(
@@ -325,6 +325,9 @@ def update_line(
             raise HTTPException(status_code=422, detail=_validation_detail(e)) from e
         if (updated.part_number or "").strip() != (line.part_number or "").strip():
             _forget_agent_findings(updated, keep_manual_price="manual_unit_price" in changes)
+            # The quote price stood because research found nothing for the
+            # item; with a new part number this is no longer that item.
+            updated.quote_unit_price = None
         if updated.manual_unit_price is not None:
             # A price the person entered replaces one taken from the quote.
             updated.quote_unit_price = None

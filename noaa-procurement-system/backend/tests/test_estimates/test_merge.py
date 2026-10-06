@@ -259,7 +259,8 @@ def test_independent_estimate_is_named_in_the_generation_data(tmp_path: Path) ->
 def _quote_priced_line(line_id: str = "l2", description: str = "Rail kit") -> EstimateLine:
     return EstimateLine(
         id=line_id, description=description, quantity=2,
-        quote_item_index=0, quote_unit_price=50, research_status="done",
+        quote_item_index=0, quote_unit_price=50,
+        research_status="done", research_note="No independent pricing found",
     )
 
 
@@ -295,6 +296,13 @@ def test_a_long_description_is_cut_for_the_statement(tmp_path: Path) -> None:
     _save_estimate(tmp_path, [_quote_priced_line(description="Rail kit. " + "x" * 200)])
     listed = build_generation_data("PR-1", INTAKE, tmp_path)["quote_priced_lines"][0]
     assert len(listed) == 80
+    assert listed.startswith("Rail kit. xxx") and listed.endswith("x...")
+
+
+def test_a_description_that_is_only_punctuation_is_listed_as_an_item(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [_quote_priced_line(description="...")])
+    assert build_generation_data("PR-1", INTAKE, tmp_path)["quote_priced_lines"] == ["Item"]
 
 
 def test_a_description_does_not_end_the_statement_with_two_full_stops(tmp_path: Path) -> None:
@@ -305,7 +313,25 @@ def test_a_description_does_not_end_the_statement_with_two_full_stops(tmp_path: 
     ]
 
 
+def test_the_reference_cites_the_quote_the_estimate_was_seeded_from(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    (tmp_path / "quote-analysis" / "q-2.json").write_text(json.dumps({
+        "quote_id": "q-2",
+        "extracted_data": {"vendor_name": "Other Vendor", "quote_number": "Q-88"},
+    }))
+    store.mutate(tmp_path, "PR-1", lambda current: Estimate(
+        intake_id="PR-1", lines=[_quote_priced_line()], seeded_from_quote_id="q-1",
+        created_at="2026-10-01T00:00:00+00:00", updated_at="2026-10-01T00:00:00+00:00",
+    ))
+
+    # The intake has since been linked to a different quote.
+    data = build_generation_data("PR-1", {**INTAKE, "quote_id": "q-2"}, tmp_path)
+
+    assert data["quote_priced_reference"] == "vendor quote Q-77 from Acme Reseller"
+    assert "Q-88" not in data["quote_priced_reference"]
+
+
 def test_the_reference_survives_a_missing_quote(tmp_path: Path) -> None:
     _save_estimate(tmp_path, [_quote_priced_line()])
     data = build_generation_data("PR-1", {**INTAKE, "quote_id": None}, tmp_path)
-    assert data["quote_priced_reference"] == "vendor quote"
+    assert data["quote_priced_reference"] == "the vendor quote"

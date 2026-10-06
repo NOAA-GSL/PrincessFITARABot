@@ -49,8 +49,9 @@ def generate_package(
         intake_data = json.load(f)
     migrate_intake(intake_data)
 
-    # Prices come from the independent estimate; the linked quote contributes
-    # descriptive fields only (see app.estimates.merge).
+    # Prices come from the independent estimate, some of whose lines a person
+    # may have priced from the quote where research found nothing; the linked
+    # quote itself contributes descriptive fields only (see app.estimates.merge).
     try:
         intake_data = build_generation_data(
             request.intake_id, intake_data, Path(settings.OUTPUT_DIR)

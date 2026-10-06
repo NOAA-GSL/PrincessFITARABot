@@ -2,7 +2,9 @@
 
 The estimate is the price basis for the IGCE. It is stored separately from the
 vendor quote: a quote may supply the items (description, part number,
-quantity) but never the prices.
+quantity), and its prices are never copied on their own. A person may apply
+the quote's unit price to a line research could not price; that is recorded
+as its own basis, ``vendor_quote``, and stated on the documents.
 """
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -120,7 +122,10 @@ class EstimateLine(BaseModel):
     research_started_at: str | None = None
     # The run that marked the line. Only that run may write its result.
     research_run_id: str | None = None
-    # Why a run ended with no sources, or why it failed.
+    # Why a run ended with no new sources, or why it failed. On a finished
+    # line the note is the evidence that a search was made and came up short;
+    # a line finished without one was never searched or had its findings
+    # removed (see app.estimates.quote_price.eligible).
     research_note: str | None = None
     # Google's "search suggestions" HTML, which must be shown with its results.
     research_search_suggestions: str | None = None
@@ -218,7 +223,8 @@ class ResearchRequest(BaseModel):
     """Request model for starting agent research."""
     # None means every line that qualifies.
     line_ids: list[str] | None = None
-    # Research again a line that already has agent-found sources.
+    # Research again a line that already has agent-found sources, or one
+    # priced from the vendor quote.
     force: bool = False
 
 

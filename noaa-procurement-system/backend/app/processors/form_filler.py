@@ -647,6 +647,12 @@ class NOAAFormFiller:
         for item in (self.data.get("line_items") or []):
             if isinstance(item, dict) and item.get("description"):
                 item["description"] = self._redact_vendor_text(item["description"])
+        if self.data.get("quote_priced_lines"):
+            # The IGCE's basis sentence names the lines priced from the quote.
+            self.data["quote_priced_lines"] = [
+                self._redact_vendor_text(text) if isinstance(text, str) else text
+                for text in self.data["quote_priced_lines"]
+            ]
 
     def fill_iaa_attachment_b(self) -> Path | None:
         """Fill IAA Attachment B Word template."""

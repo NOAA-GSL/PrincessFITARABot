@@ -836,7 +836,7 @@ async def test_sources_found_replace_a_price_taken_from_the_quote(
 ) -> None:
     _save(tmp_path, [EstimateLine(
         id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
-        research_status="done",
+        research_status="done", research_note="No independent pricing found",
     )])
     fake_provider.replies["Rack server"] = _reply()
     started = _start(tmp_path, force=True)
@@ -852,7 +852,7 @@ async def test_sources_found_replace_a_price_taken_from_the_quote(
 async def test_an_empty_search_leaves_a_quote_price_in_place(tmp_path: Path, fake_provider) -> None:
     _save(tmp_path, [EstimateLine(
         id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
-        research_status="done",
+        research_status="done", research_note="No independent pricing found",
     )])
     started = _start(tmp_path, force=True)
 
@@ -866,7 +866,7 @@ async def test_an_empty_search_leaves_a_quote_price_in_place(tmp_path: Path, fak
 def test_a_quote_priced_line_is_researched_only_when_forced(tmp_path: Path) -> None:
     _save(tmp_path, [EstimateLine(
         id="l1", description="Rack server", quote_item_index=0, quote_unit_price=50,
-        research_status="done",
+        research_status="done", research_note="No independent pricing found",
     )])
     assert _start(tmp_path) == []
     assert _start(tmp_path, force=True) == ["l1"]

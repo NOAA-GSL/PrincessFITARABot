@@ -127,6 +127,15 @@ def test_statement_for_the_only_line() -> None:
     )
 
 
+def test_statement_lists_at_most_ten_lines() -> None:
+    names = [f"Item {n}" for n in range(1, 13)]
+    ten = basis.quote_priced_statement(names[:10], 20, REFERENCE)
+    assert ten.endswith(": Item 1; Item 2; Item 3; Item 4; Item 5; Item 6; Item 7; Item 8; Item 9; Item 10.")
+    twelve = basis.quote_priced_statement(names, 20, REFERENCE)
+    assert twelve.startswith(f"12 of 20 lines are priced from {REFERENCE}")
+    assert twelve.endswith("; Item 9; Item 10; and 2 more.")
+
+
 @pytest.mark.parametrize("quote_priced, lines, expected", [
     ([], 2, "independent_estimate"),
     (["A"], 2, "partly_vendor_quote"),
