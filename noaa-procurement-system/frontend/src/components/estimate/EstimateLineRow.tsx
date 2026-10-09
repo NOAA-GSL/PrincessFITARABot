@@ -93,13 +93,16 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     // A line still priced from the quote is left alone, as the backend would.
     const researchAgain = researchAvailable && isResearchTarget(after);
     if (researchAgain) mutations.research.mutate({ line_ids: [line.id] });
+    // A run that was already out when the edit landed researches the new
+    // item itself, so the line is being researched again either way.
+    const researchingAgain = researchAgain || after.research_status === 'running';
     if (agentSourcesRemoved) {
-      toast.info(researchAgain
+      toast.info(researchingAgain
         ? 'Prices found for the old part number were removed. Researching again.'
         : 'Prices found for the old part number were removed.');
     }
     if (quotePriceRemoved) {
-      toast.info(researchAgain
+      toast.info(researchingAgain
         ? 'The quote price was removed with the old part number. Researching again.'
         : 'The quote price was removed with the old part number.');
     }
@@ -221,6 +224,9 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
                 <p role="status">
                   Priced from the vendor quote because research found no independent price.
                   The IGCE will say so.
+                  {/* A later search that failed is otherwise reported nowhere on this line. */}
+                  {line.research_status === 'failed' &&
+                    ` ${line.research_note || 'The last search failed'}. The quote price stands.`}
                 </p>
                 <Button
                   variant="secondary" size="sm" disabled={busy}

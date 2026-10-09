@@ -150,7 +150,7 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
               {estimate.lines.length === 0
                 ? 'Add at least one line.'
                 : `Every line needs a cited source, or a price with a reason.${
-                  offerCount > 0 ? ' Lines research could not price can take the quote price.' : ''}`}
+                  offerCount > 0 ? ' Where research found nothing, you can use the quote price.' : ''}`}
             </p>
           )}
           {/* A warning only: whether the estimate is ready is still the backend's call. */}

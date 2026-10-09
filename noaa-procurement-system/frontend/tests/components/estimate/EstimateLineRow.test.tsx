@@ -570,9 +570,9 @@ describe('EstimateLineRow — research after an item edit', () => {
     price_basis: 'vendor_quote', priced: true, ...overrides,
   });
   // The same line once the backend has dropped the quote price with the old part number.
-  const quotePriceDropped = () => makeLine({
+  const quotePriceDropped = (overrides: Partial<EstimateLine> = {}) => makeLine({
     part_number: 'RS-950', research_status: 'done', research_note: 'No independent pricing found',
-    quote_item_index: 0,
+    quote_item_index: 0, ...overrides,
   });
 
   it('starts no research when a renamed line is still priced from the quote', async () => {
@@ -601,6 +601,23 @@ describe('EstimateLineRow — research after an item edit', () => {
       'The quote price was removed with the old part number. Researching again.',
     );
     expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the line is being researched again when a run was already out', async () => {
+    vi.spyOn(toast, 'success').mockImplementation(() => '');
+    vi.spyOn(toast, 'info').mockImplementation(() => '');
+    // The run that was searching the old item picks the new one up itself.
+    const mutations = savingReturns(quotePriceDropped({
+      research_status: 'running', research_started_at: '2026-10-06T12:00:00Z',
+    }));
+    renderRow(quotePricedLine(), mutations, true);
+
+    await saveItem(userEvent.setup(), partNumberInput, 'RS-950');
+
+    expect(mutations.research.mutate).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith(
+      'The quote price was removed with the old part number. Researching again.',
+    );
   });
 
   it('says the quote price went with the old part number where research is unavailable', async () => {
@@ -738,6 +755,26 @@ describe('EstimateLineRow — the vendor quote price', () => {
     renderRow(cameUpShort(), makeMutations(), true);
     await expand(user);
     expect(screen.getByText(/enter a price with a reason, or use the quote price/i)).toBeInTheDocument();
+  });
+
+  it('reports a later search that failed on the quote-priced notice', async () => {
+    const user = userEvent.setup();
+    // "Search again" on a quote-priced line timed out; the quote price stays.
+    renderRow(quotePriced({ research_status: 'failed', research_note: 'Research timed out' }), makeMutations(), true);
+    await expand(user);
+    expect(screen.getByText(
+      'Priced from the vendor quote because research found no independent price. '
+      + 'The IGCE will say so. Research timed out. The quote price stands.',
+    )).toBeInTheDocument();
+  });
+
+  it('says nothing more on the quote-priced notice when research simply found nothing', async () => {
+    const user = userEvent.setup();
+    renderRow(quotePriced(), makeMutations(), true);
+    await expand(user);
+    expect(screen.getByText(
+      'Priced from the vendor quote because research found no independent price. The IGCE will say so.',
+    )).toBeInTheDocument();
   });
 
   it('labels a line priced from the quote and can still search again', () => {

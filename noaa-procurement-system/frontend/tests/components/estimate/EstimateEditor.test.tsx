@@ -605,7 +605,7 @@ describe('EstimateEditor', () => {
     );
     renderEditor();
     expect(await screen.findByText(
-      'Every line needs a cited source, or a price with a reason. Lines research could not price can take the quote price.',
+      'Every line needs a cited source, or a price with a reason. Where research found nothing, you can use the quote price.',
     )).toBeInTheDocument();
   });
 
