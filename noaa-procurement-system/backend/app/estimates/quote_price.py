@@ -30,7 +30,9 @@ def eligible(line: EstimateLine) -> bool:
 
     The evidence of a miss is a failed or lost run, or a finished one that left
     a note. A line finished without a note was never searched (the user priced
-    it while it waited) or found sources the user has since deleted.
+    it while it waited) or was priced by its last search; deleting what that
+    search found does not make it a miss. A later search that finds nothing
+    new leaves a note, so a line the user then strips of its sources is one.
     """
     researched = (
         line.research_status == "failed"

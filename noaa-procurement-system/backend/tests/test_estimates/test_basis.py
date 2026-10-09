@@ -127,6 +127,14 @@ def test_statement_for_the_only_line() -> None:
     )
 
 
+def test_statement_does_not_add_a_stop_after_a_cut_description() -> None:
+    one = basis.quote_priced_statement(["Rail kit, sliding, for..."], 5, REFERENCE)
+    assert one.endswith("found no published price for it: Rail kit, sliding, for...")
+    # A cut description that is not last leaves the sentence its stop.
+    more = basis.quote_priced_statement(["Rail kit, sliding, for...", "Patch cable"], 5, REFERENCE)
+    assert more.endswith(": Rail kit, sliding, for...; Patch cable.")
+
+
 def test_statement_lists_at_most_ten_lines() -> None:
     names = [f"Item {n}" for n in range(1, 13)]
     ten = basis.quote_priced_statement(names[:10], 20, REFERENCE)

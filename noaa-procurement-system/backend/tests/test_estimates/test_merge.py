@@ -299,6 +299,23 @@ def test_a_long_description_is_cut_for_the_statement(tmp_path: Path) -> None:
     assert listed.startswith("Rail kit. xxx") and listed.endswith("x...")
 
 
+def test_a_long_description_is_cut_between_words(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    words = " ".join(f"word{n}" for n in range(1, 30))  # "word1 word2 ... word29", 174 chars
+    _save_estimate(tmp_path, [_quote_priced_line(description=words)])
+    listed = build_generation_data("PR-1", INTAKE, tmp_path)["quote_priced_lines"][0]
+    assert listed == "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12..."
+    assert len(listed) <= 80
+
+
+def test_a_long_description_without_a_late_space_is_cut_mid_word(tmp_path: Path) -> None:
+    _write_quote(tmp_path)
+    _save_estimate(tmp_path, [_quote_priced_line(description="Rail kit " + "x" * 200)])
+    listed = build_generation_data("PR-1", INTAKE, tmp_path)["quote_priced_lines"][0]
+    assert len(listed) == 80
+    assert listed.startswith("Rail kit xxx") and listed.endswith("x...")
+
+
 def test_a_description_that_is_only_punctuation_is_listed_as_an_item(tmp_path: Path) -> None:
     _write_quote(tmp_path)
     _save_estimate(tmp_path, [_quote_priced_line(description="...")])

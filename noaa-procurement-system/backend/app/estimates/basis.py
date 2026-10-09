@@ -21,6 +21,8 @@ VENDOR_QUOTE: IntakePriceBasis = "vendor_quote"
 PARTLY_VENDOR_QUOTE: PackagePriceBasis = "partly_vendor_quote"
 # How many quote-priced lines the IGCE sentence names before summing up.
 LISTED_LINES = 10
+# What a description cut short for the sentence ends with.
+ELLIPSIS = "..."
 
 
 def effective_price_basis(intake_data: dict[str, Any]) -> IntakePriceBasis:
@@ -89,9 +91,14 @@ def quote_priced_statement(descriptions: list[str], total_lines: int, reference:
     listed = "; ".join(descriptions[:LISTED_LINES])
     if count > LISTED_LINES:
         listed += f"; and {count - LISTED_LINES} more"
+    # A description cut short already ends with an ellipsis; a stop after it
+    # would read as four dots.
+    stop = "" if listed.endswith(ELLIPSIS) else "."
     if count == 1:
-        return f"1 of {total_lines} lines is priced from {reference}, {reason} it: {listed}."
-    return f"{count} of {total_lines} lines are priced from {reference}, {reason} them: {listed}."
+        return f"1 of {total_lines} lines is priced from {reference}, {reason} it: {listed}{stop}"
+    return (
+        f"{count} of {total_lines} lines are priced from {reference}, {reason} them: {listed}{stop}"
+    )
 
 
 def package_price_basis(data: dict[str, Any]) -> PackagePriceBasis:

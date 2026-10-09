@@ -60,7 +60,7 @@ def test_a_researched_unpriced_quote_line_is_eligible() -> None:
     {"research_status": "idle"},
     {"research_status": "running", "research_started_at": datetime.now(UTC).isoformat()},
     # Done without a note: the run never searched (the user priced the line
-    # while it waited) or found sources the user has since deleted.
+    # while it waited) or its last search found sources, since deleted or not.
     {"research_note": None},
     {"research_note": "  "},
 ])

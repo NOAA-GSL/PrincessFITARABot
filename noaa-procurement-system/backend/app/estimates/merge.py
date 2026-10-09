@@ -32,9 +32,10 @@ QUOTE_MERGE_FIELDS = (
     "period_end",
     "raw_text",
 )
-# How much of a line's description the IGCE statement quotes.
+# How much of a line's description the IGCE statement quotes, and how much of
+# that must survive for the cut to fall at a word boundary rather than mid-word.
 QUOTE_PRICED_DESCRIPTION_LENGTH = 80
-_ELLIPSIS = "..."
+QUOTE_PRICED_WORD_CUT = 40
 
 
 # Free-text quote fields, and whether only amounts marked as currency are
@@ -66,11 +67,19 @@ def strip_prices(text: str, *, currency_only: bool = False) -> str:
 
 
 def _listed_description(description: str) -> str:
-    """A line's description as the IGCE statement lists it: cut, no trailing stop."""
+    """A line's description as the IGCE statement lists it: cut, no trailing stop.
+
+    A long description is cut at the last word boundary, unless that would
+    leave too little of it, and ends with an ellipsis.
+    """
     text = description.strip()
     if len(text) > QUOTE_PRICED_DESCRIPTION_LENGTH:
-        cut = text[: QUOTE_PRICED_DESCRIPTION_LENGTH - len(_ELLIPSIS)].rstrip(" .;")
-        return f"{cut}{_ELLIPSIS}" if cut else "Item"
+        head = text[: QUOTE_PRICED_DESCRIPTION_LENGTH - len(basis.ELLIPSIS)]
+        space = head.rfind(" ")
+        if space >= QUOTE_PRICED_WORD_CUT:
+            head = head[:space]
+        cut = head.rstrip(" .;,")
+        return f"{cut}{basis.ELLIPSIS}" if cut else "Item"
     return text.rstrip(" .;") or "Item"
 
 
