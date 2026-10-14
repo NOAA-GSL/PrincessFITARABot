@@ -118,9 +118,10 @@ def test_research_endpoint_can_retry_one_line(
     client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"})
     server_id = client.get("/api/estimates/PR-1").json()["lines"][0]["id"]
 
-    # Without force, a line that already has agent sources is left alone.
+    # Without force, a line that already has agent sources is left alone. The
+    # rail kit found nothing when seeded, so it was searched twice.
     client.post("/api/estimates/PR-1/research", json={"line_ids": [server_id]})
-    assert len(agent_mode.prompts) == 2
+    assert len(agent_mode.prompts) == 3
 
     agent_mode.replies["Rack server"] = _reply(5900.0)
     client.post("/api/estimates/PR-1/research", json={"line_ids": [server_id], "force": True})
@@ -362,7 +363,8 @@ def test_a_line_edited_through_the_api_mid_run_gets_nothing_from_the_old_item(
 
     line = client.get("/api/estimates/PR-1").json()["lines"][0]
     assert line["sources"] == []
-    assert len(prompts) == 2
+    # The corrected item finds nothing, so it is searched twice.
+    assert len(prompts) == 3
     assert "Tower server" in prompts[1]
     assert (line["research_status"], line["research_note"]) == (
         "done", "No independent pricing found",

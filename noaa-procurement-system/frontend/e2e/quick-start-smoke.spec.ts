@@ -337,6 +337,69 @@ test('quick-start with agent research needs no hand-entered prices', async ({ pa
   expectGenerateRequest(calls);
 });
 
+// Research finished and found nothing for the line; the quote prices the item.
+const ESTIMATE_CAME_UP_SHORT = {
+  ...ESTIMATE_SEEDED,
+  lines: [{
+    ...ESTIMATE_SEEDED.lines[0],
+    research_status: 'done', research_note: 'No independent pricing found',
+    quote_item_index: 0, quote_unit_price: null, quote_price_offer: 22500,
+  }],
+  revision: 2,
+};
+
+// The same estimate once the person has taken the quote's price.
+const ESTIMATE_QUOTE_PRICED = {
+  ...ESTIMATE_CAME_UP_SHORT,
+  lines: [{
+    ...ESTIMATE_CAME_UP_SHORT.lines[0],
+    quote_unit_price: 22500, quote_price_offer: null,
+    selected_unit_price: 22500, extended_price: 45000, price_basis: 'vendor_quote', priced: true,
+  }],
+  revision: 3,
+  base_year_total: 45000,
+  ready: true,
+};
+
+test('quick-start can take the quote price for a line research could not price', async ({ page }) => {
+  let estimate: Record<string, unknown> | null = null;
+  let applied: unknown = null;
+  await page.route('**/api/health', (route) => route.fulfill({
+    status: 200,
+    json: { ...HEALTH_MANUAL, research_mode: 'agent' },
+  }));
+  await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
+    if (estimate) await route.fulfill({ status: 200, json: estimate });
+    else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/seed`, async (route) => {
+    // Every read after seeding finds the research finished, with nothing found.
+    estimate = ESTIMATE_CAME_UP_SHORT;
+    await route.fulfill({ status: 200, json: ESTIMATE_RESEARCHING });
+  });
+  await page.route(`**/api/estimates/${INTAKE_ID}/quote-prices`, async (route, req) => {
+    applied = req.postDataJSON();
+    estimate = ESTIMATE_QUOTE_PRICED;
+    await route.fulfill({ status: 200, json: ESTIMATE_QUOTE_PRICED });
+  });
+  await stubIntakeQuoteAndPackage(page);
+
+  await startQuickStart(page);
+
+  await expect(page.getByRole('heading', { name: /review and generate/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Not priced')).toBeVisible();
+  await page.getByRole('button', { name: /use the quote price \(\$22,500\.00\) for rack server/i }).click();
+
+  await expect.poll(() => applied).toEqual({ line_ids: ['l1'] });
+  await expect(page.getByText('From vendor quote', { exact: true })).toBeVisible();
+  await expect(page.getByText(/1 line is priced from the vendor quote\. the igce will say so\./i)).toBeVisible();
+  await expect(page.getByText(/estimate is ready/i)).toBeVisible();
+
+  await page.locator('#rev-508-yes').check();
+  await page.locator('#rev-it-yes').check();
+  await expect(page.getByRole('button', { name: /generate package/i })).toBeEnabled();
+});
+
 // The intake once the user has opted out of the independent estimate.
 const INTAKE_OPTED_OUT = {
   ...INTAKE_RESP,

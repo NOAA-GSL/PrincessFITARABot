@@ -135,3 +135,52 @@ def test_older_packages_have_no_recorded_basis(client: TestClient, temp_output_d
         "created_at": "2026-04-01T00:00:00",
     }))
     assert client.get("/api/packages/pkg-PR-1").json()["price_basis"] is None
+
+
+# --- lines priced from the quote ---------------------------------------------
+
+def _quote_priced_estimate(client: TestClient, agent_mode, *, add_sourced_line: bool) -> None:
+    """Seed from the quote; research finds nothing; the person takes the quote price."""
+    client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"})
+    if add_sourced_line:
+        body = client.post(
+            "/api/estimates/PR-1/lines", json={"description": "Rail kit", "quantity": 2}
+        ).json()
+        line_id = body["lines"][-1]["id"]
+        client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE)
+    assert client.post("/api/estimates/PR-1/quote-prices", json={}).status_code == 200
+
+
+def test_a_package_with_some_quote_priced_lines_says_so(
+    client: TestClient, temp_output_dir: Path, recording_filler: dict[str, Any], agent_mode
+) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir)
+    _quote_priced_estimate(client, agent_mode, add_sourced_line=True)
+
+    assert client.post("/api/packages/generate", json={"intake_id": "PR-1"}).status_code == 200
+
+    package = client.get("/api/packages/pkg-PR-1").json()
+    assert package["price_basis"] == "partly_vendor_quote"
+    assert client.get("/api/packages").json()["packages"][0]["price_basis"] == "partly_vendor_quote"
+    assert (
+        "1 line is priced from the vendor quote because research found no independent price."
+        in package["validation_warnings"]
+    )
+    # The documents are still built on the estimate path.
+    assert recording_filler["price_basis"] == "independent_estimate"
+    assert recording_filler["quote_priced_lines"] == ["Rack server"]
+    assert recording_filler["quote_priced_reference"] == "vendor quote Q-77 from Acme Reseller"
+
+
+def test_a_package_with_every_line_from_the_quote_is_a_vendor_quote_package(
+    client: TestClient, temp_output_dir: Path, recording_filler: dict[str, Any], agent_mode
+) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir)
+    _quote_priced_estimate(client, agent_mode, add_sourced_line=False)
+
+    assert client.post("/api/packages/generate", json={"intake_id": "PR-1"}).status_code == 200
+
+    assert client.get("/api/packages/pkg-PR-1").json()["price_basis"] == "vendor_quote"
+    assert recording_filler["price_basis"] == "independent_estimate"

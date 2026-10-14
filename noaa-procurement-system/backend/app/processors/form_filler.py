@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from app import defaults
-from app.estimates.basis import VENDOR_QUOTE, vendor_quote_statement
+from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quote_statement
 
 logger = logging.getLogger(__name__)
 
@@ -107,10 +107,21 @@ class NOAAFormFiller:
             # date for a supply.
             self._set_cell(summary, "C12", self._period_text())
 
-            # Basis for estimate. A package priced from the vendor quote says
-            # so first, ahead of anything the person wrote.
+            # Basis for estimate. A package priced from the vendor quote, in
+            # whole or for some lines, says so first, ahead of anything the
+            # person wrote.
             basis_text = self.data.get("basis_of_estimate") or ""
-            if self.data.get("price_basis") == VENDOR_QUOTE:
+            quote_priced = self.data.get("quote_priced_lines") or []
+            if quote_priced:
+                # Research ran and found nothing for these lines, so this is
+                # not the "research was not performed" statement below.
+                statement = quote_priced_statement(
+                    quote_priced,
+                    len(self.data.get("line_items") or []),
+                    self.data.get("quote_priced_reference") or "the vendor quote",
+                )
+                basis_text = f"{statement}\n{basis_text}".rstrip()
+            elif self.data.get("price_basis") == VENDOR_QUOTE:
                 basis_text = f"{vendor_quote_statement(self.data)}\n{basis_text}".rstrip()
             self._set_cell(summary, "A29", f"BASIS FOR ESTIMATE\n{basis_text}")
             # The cell holds several lines; without wrapping, the sheet shows
@@ -636,6 +647,12 @@ class NOAAFormFiller:
         for item in (self.data.get("line_items") or []):
             if isinstance(item, dict) and item.get("description"):
                 item["description"] = self._redact_vendor_text(item["description"])
+        if self.data.get("quote_priced_lines"):
+            # The IGCE's basis sentence names the lines priced from the quote.
+            self.data["quote_priced_lines"] = [
+                self._redact_vendor_text(text) if isinstance(text, str) else text
+                for text in self.data["quote_priced_lines"]
+            ]
 
     def fill_iaa_attachment_b(self) -> Path | None:
         """Fill IAA Attachment B Word template."""

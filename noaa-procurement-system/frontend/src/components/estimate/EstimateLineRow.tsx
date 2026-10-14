@@ -1,17 +1,19 @@
 import { useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { Spinner } from '@/components/ui/Spinner';
-import { SourceForm } from './SourceForm';
 import { ManualPriceForm } from './ManualPriceForm';
-import { BASIS_LABELS, sourceTypeLabel, validateQuantity } from '@/lib/estimate';
+import { LineSources } from './LineSources';
+import {
+  BASIS_LABELS, canSearchAgain, isQuotePriced, isResearchTarget, validateQuantity,
+} from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import type { EstimateMutations } from '@/hooks/useEstimate';
-import type { EstimateLine, EstimateLineInput, EstimateResponse } from '@/types';
+import type { EstimateLine, EstimateLineInput, EstimateResponse, PriceBasis } from '@/types';
 
 interface EstimateLineRowProps {
   line: EstimateLine;
@@ -20,16 +22,15 @@ interface EstimateLineRowProps {
   researchAvailable?: boolean;
 }
 
-const BASIS_CLASSES: Record<string, string> = {
+const BASIS_CLASSES: Record<PriceBasis, string> = {
   median: 'bg-green-100 text-green-800',
   override: 'bg-amber-100 text-amber-800',
   unsourced: 'bg-amber-100 text-amber-800',
+  vendor_quote: 'bg-amber-100 text-amber-800',
 };
 
 export function EstimateLineRow({ line, mutations, researchAvailable = false }: EstimateLineRowProps) {
   const [expanded, setExpanded] = useState(false);
-  const [addingSource, setAddingSource] = useState(false);
-  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
 
   // `values` keeps the form in step with the line when it changes from outside
@@ -44,20 +45,17 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     values: itemValues,
     resetOptions: { keepDirtyValues: true },
   });
-  const hasManualPrice = line.manual_unit_price != null;
   const researching = line.research_status === 'running';
+  const quotePriced = isQuotePriced(line);
   const sourcePrices = line.sources.map((s) => s.unit_price);
-  // Research ended without pricing the line: say so and offer another go.
-  const researchCameUpShort =
-    (line.research_status === 'failed' || line.research_status === 'done') &&
-    line.sources.length === 0 && !hasManualPrice && !!line.research_note;
   // Edits made while a save is in flight would be dropped when it lands.
   const itemLocked = mutations.updateLine.isPending;
 
   const busy =
     mutations.updateLine.isPending || mutations.addSource.isPending ||
     mutations.updateSource.isPending || mutations.deleteSource.isPending ||
-    mutations.deleteLine.isPending;
+    mutations.deleteLine.isPending || mutations.applyQuotePrices.isPending ||
+    mutations.removeQuotePrice.isPending;
 
   async function saveItem(values: EstimateLineInput) {
     const data = {
@@ -72,6 +70,7 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
       data.part_number !== (line.part_number ?? null) ||
       data.manufacturer !== (line.manufacturer ?? null);
     const hadAgentSources = line.sources.some((s) => s.found_by === 'agent');
+    const hadQuotePrice = quotePriced;
 
     let saved: EstimateResponse;
     try {
@@ -88,21 +87,43 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
     if (!identityChanged || !after) return;
     // The backend drops agent-found sources when the part number changes.
     const agentSourcesRemoved = hadAgentSources && !after.sources.some((s) => s.found_by === 'agent');
-    const researchAgain =
-      researchAvailable && after.sources.length === 0 &&
-      after.manual_unit_price == null && after.research_status !== 'running';
+    // The quote's price goes with it too: it stood for an item that is no
+    // longer the one on the line.
+    const quotePriceRemoved = hadQuotePrice && !isQuotePriced(after);
+    // A line still priced from the quote is left alone, as the backend would.
+    const researchAgain = researchAvailable && isResearchTarget(after);
     if (researchAgain) mutations.research.mutate({ line_ids: [line.id] });
+    // A run that was already out when the edit landed researches the new
+    // item itself, so the line is being researched again either way.
+    const researchingAgain = researchAgain || after.research_status === 'running';
     if (agentSourcesRemoved) {
-      toast.info(researchAgain
+      toast.info(researchingAgain
         ? 'Prices found for the old part number were removed. Researching again.'
         : 'Prices found for the old part number were removed.');
     }
+    if (quotePriceRemoved) {
+      toast.info(researchingAgain
+        ? 'The quote price was removed with the old part number. Researching again.'
+        : 'The quote price was removed with the old part number.');
+    }
   }
+
+  function searchAgain() {
+    // What the person clicked goes once research starts; keep focus on the row.
+    toggleRef.current?.focus();
+    mutations.research.mutate({ line_ids: [line.id], force: true });
+  }
+
+  // The quote price buttons remove themselves when they succeed. Focus moves
+  // to the row's toggle then, and not before: a refused request leaves the
+  // button, and focus, where they were.
+  const focusToggle = () => toggleRef.current?.focus();
 
   return (
     <li className="border border-gray-200 rounded-md">
-      <div className="flex items-center gap-4 px-4 py-3">
-        <div className="flex-1 min-w-0">
+      {/* Wraps where the actions do not fit beside the description. */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+        <div className="flex-1 min-w-40">
           <p className="text-sm font-medium text-gray-900 truncate">{line.description}</p>
           <p className="text-xs text-gray-500">
             {line.part_number ? `Part # ${line.part_number} · ` : ''}Qty {line.quantity}
@@ -129,6 +150,27 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             </span>
           )}
         </div>
+        {researchAvailable && canSearchAgain(line) && (
+          <Button
+            variant="ghost" size="sm" disabled={mutations.research.isPending}
+            className="shrink-0 whitespace-nowrap"
+            aria-label={`Search again for ${line.description}`}
+            onClick={searchAgain}
+          >
+            <RefreshCw className="h-4 w-4 mr-1" aria-hidden /> Search again
+          </Button>
+        )}
+        {line.quote_price_offer != null && (
+          <Button
+            // A search just asked for is about to withdraw the offer.
+            variant="secondary" size="sm" disabled={busy || mutations.research.isPending}
+            className="shrink-0 whitespace-nowrap"
+            aria-label={`Use the quote price (${formatCurrency(line.quote_price_offer)}) for ${line.description}`}
+            onClick={() => mutations.applyQuotePrices.mutate([line.id], { onSuccess: focusToggle })}
+          >
+            Use the quote price ({formatCurrency(line.quote_price_offer)})
+          </Button>
+        )}
         <Button
           ref={toggleRef}
           variant="ghost" size="sm"
@@ -173,138 +215,28 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
             </div>
           </form>
 
-          {/* Sources */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h5 className="text-sm font-semibold text-gray-700">Price sources</h5>
-              {!addingSource && (
-                <Button variant="secondary" size="sm" onClick={() => setAddingSource(true)}>Add source</Button>
-              )}
-            </div>
-            {researchCameUpShort && (
-              <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
-                <p>
-                  {line.research_status === 'failed'
-                    ? `${line.research_note}. Add a source, or enter a price with a reason.`
-                    : 'The agent found no independent pricing for this item. Add a source, or enter a price with a reason.'}
-                </p>
-                {researchAvailable && (
-                  <Button
-                    variant="secondary" size="sm" disabled={mutations.research.isPending}
-                    aria-label={`Try again for ${line.description}`}
-                    onClick={() => {
-                      // This notice goes once research starts; keep focus on the row.
-                      toggleRef.current?.focus();
-                      mutations.research.mutate({ line_ids: [line.id], force: true });
-                    }}
-                  >
-                    Try again
-                  </Button>
-                )}
-              </div>
-            )}
-            {line.sources.length === 0 && !addingSource && !researchCameUpShort && !researching && (
-              <p className="text-sm text-gray-500">No sources yet. Add at least one independent source for this item.</p>
-            )}
-            <ul className="space-y-2">
-              {line.sources.map((source) => (
-                <li key={source.id} className="text-sm">
-                  {editingSourceId === source.id ? (
-                    <SourceForm
-                      idPrefix={`src-${source.id}`}
-                      initial={source}
-                      isSubmitting={mutations.updateSource.isPending}
-                      onCancel={() => setEditingSourceId(null)}
-                      onSubmit={async (data) => {
-                        try {
-                          await mutations.updateSource.mutateAsync({ lineId: line.id, sourceId: source.id, data });
-                          setEditingSourceId(null);
-                        } catch { /* toast handled globally */ }
-                      }}
-                    />
-                  ) : (
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-gray-900">
-                          {source.name} · {formatCurrency(source.unit_price)}
-                          {source.found_by === 'agent' && (
-                            <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
-                              Found by agent
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-xs text-gray-500 break-all">
-                          {sourceTypeLabel(source.source_type)} · as of {source.as_of_date} ·{' '}
-                          {/^https?:\/\//.test(source.reference)
-                            ? <a href={source.reference} target="_blank" rel="noreferrer" className="text-noaa-blue underline">{source.reference}</a>
-                            : source.reference}
-                        </p>
-                        {source.note && <p className="text-xs text-gray-500">{source.note}</p>}
-                      </div>
-                      <div className="flex gap-1 shrink-0">
-                        <Button
-                          variant="ghost" size="sm"
-                          aria-label={`Edit source ${source.name}`}
-                          onClick={() => setEditingSourceId(source.id)}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          variant="ghost" size="sm" disabled={busy}
-                          aria-label={`Remove source ${source.name}`}
-                          onClick={() => mutations.deleteSource.mutate(
-                            { lineId: line.id, sourceId: source.id },
-                            {
-                              onSuccess: () => {
-                                // The backend drops an override when its last source goes.
-                                if (hasManualPrice && line.sources.length === 1) {
-                                  toast.info('The override was removed along with its last source. Price this line again.');
-                                }
-                              },
-                            },
-                          )}
-                        >
-                          Remove
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {line.research_search_suggestions && line.sources.some((s) => s.found_by === 'agent') && (
-              // Google requires its search suggestions to be shown with results
-              // grounded in Google Search. The HTML is Google's, so it is kept in
-              // a frame that cannot run scripts or touch this page. Its links
-              // open in a new tab; the frame is too small to show a page.
-              <iframe
-                title="Google Search suggestions"
-                srcDoc={`<base target="_blank">${line.research_search_suggestions}`}
-                sandbox="allow-popups allow-popups-to-escape-sandbox"
-                className="w-full h-14 border-0"
-              />
-            )}
-            {addingSource && (
-              <SourceForm
-                idPrefix={`new-src-${line.id}`}
-                isSubmitting={mutations.addSource.isPending}
-                onCancel={() => setAddingSource(false)}
-                onSubmit={async (source) => {
-                  try {
-                    await mutations.addSource.mutateAsync({ lineId: line.id, source });
-                    setAddingSource(false);
-                    // The backend replaces a price entered for lack of sources.
-                    if (hasManualPrice && line.sources.length === 0) {
-                      toast.info('The hand-entered price was replaced by the new source.');
-                    }
-                  } catch { /* toast handled globally */ }
-                }}
-              />
-            )}
-          </div>
+          <LineSources line={line} mutations={mutations} busy={busy} />
 
           {/* Price */}
           <div className="space-y-3">
+            {quotePriced && (
+              <div className="flex items-start justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                <p role="status">
+                  Priced from the vendor quote because research found no independent price.
+                  The IGCE will say so.
+                  {/* A later search that failed is otherwise reported nowhere on this line. */}
+                  {line.research_status === 'failed' &&
+                    ` ${line.research_note || 'The last search failed'}. The quote price stands.`}
+                </p>
+                <Button
+                  variant="secondary" size="sm" disabled={busy}
+                  aria-label={`Remove quote price for ${line.description}`}
+                  onClick={() => mutations.removeQuotePrice.mutate(line.id, { onSuccess: focusToggle })}
+                >
+                  Remove quote price
+                </Button>
+              </div>
+            )}
             {line.sources_disagree && sourcePrices.length > 0 && (
               // The median of prices this far apart is likely wrong: one of the
               // sources is probably for a different item.
@@ -332,7 +264,13 @@ export function EstimateLineRow({ line, mutations, researchAvailable = false }: 
                 isSubmitting={mutations.updateLine.isPending}
                 onSave={(values) =>
                   mutations.updateLine.mutateAsync({ lineId: line.id, data: values })
-                    .then(() => undefined, () => { /* toast handled globally */ })}
+                    .then(
+                      () => {
+                        // The backend drops a quote price when a price is entered by hand.
+                        if (quotePriced) toast.info('The quote price was replaced by the price you entered.');
+                      },
+                      () => { /* toast handled globally */ },
+                    )}
                 onClear={() =>
                   mutations.updateLine.mutateAsync({
                     lineId: line.id, data: { manual_unit_price: null, manual_note: null },

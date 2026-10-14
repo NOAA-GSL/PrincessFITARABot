@@ -31,6 +31,12 @@ LINE_TIMEOUT_SECONDS: float = 90
 # Google's search-suggestions element is small. Anything much larger is not it.
 MAX_SUGGESTIONS_LENGTH = 20_000
 NOTHING_FOUND = "No independent pricing found"
+NOTHING_NEW = "Searched again and found nothing new"
+TIMED_OUT = "Research timed out"
+# A miss is often the model's variance, not the market's, so a line is
+# searched this many times before the miss is reported. A timeout is not: it
+# is the provider's problem, and another wait would only double it.
+SEARCH_ATTEMPTS = 2
 
 
 class _Skip(Exception):
@@ -44,6 +50,12 @@ class _Outcome:
     note: str | None = None
     sources: list[PriceSource] = field(default_factory=list)
     suggestions: str | None = None
+
+    def worth_another_search(self) -> bool:
+        """Nothing found, or a failure that is not a timeout."""
+        if self.status == "done":
+            return not self.sources
+        return self.note != TIMED_OUT
 
 
 def _now() -> datetime:
@@ -63,13 +75,18 @@ def is_target(line: EstimateLine, *, force: bool = False) -> bool:
     """Whether research may run on ``line``.
 
     Never on a line the user priced, or one already being researched. A line
-    with agent-found sources is only researched again when ``force`` is set.
+    with agent-found sources, or one priced from the vendor quote, is only
+    researched again when ``force`` is set.
     """
     if line.research_status == "running" and not line.research_is_stale():
         return False
     if _priced_by_user(line):
         return False
-    return force or not line.sources
+    if force:
+        return True
+    # A line the person settled with the quote's price is left alone unless
+    # they ask for another search.
+    return not line.sources and line.quote_unit_price is None
 
 
 def mark_running(
@@ -161,15 +178,20 @@ def _write(
         pass
 
 
-def _begin(output_dir: Path, intake_id: str, line_id: str, run_id: str) -> EstimateLine | None:
-    """Take a line off the queue. Returns it, or None when it is no longer the run's."""
+def _take(output_dir: Path, intake_id: str, line_id: str, run_id: str) -> EstimateLine | None:
+    """Claim a line for a search: off the queue, and again before a second attempt.
+
+    Shows the run is alive, settles a line the user priced meanwhile as done,
+    and returns the line as it is now, or None when there is nothing to search.
+    """
     taken: list[EstimateLine] = []
 
     def apply(current: Estimate | None) -> Estimate:
         estimate, line = _owned(current, line_id, run_id)
         _heartbeat(estimate, run_id)
         if _priced_by_user(line):
-            # Priced by the user while it waited its turn: nothing to search for.
+            # Priced by the user while it waited its turn, or while the first
+            # search was out: nothing to search for.
             line.research_status = "done"
             line.research_note = None
         else:
@@ -215,10 +237,19 @@ def _finish(
                 _heartbeat(estimate, run_id)
                 again.append(line.model_copy(deep=True))
         elif outcome.status == "done":
-            line.sources = [s for s in line.sources if s.found_by != "agent"] + outcome.sources
+            if outcome.sources:
+                line.sources = [s for s in line.sources if s.found_by != "agent"] + outcome.sources
+                line.research_search_suggestions = outcome.suggestions
+                line.research_note = None
+                # Independent evidence replaces a price taken from the quote.
+                line.quote_unit_price = None
+            elif line.sources:
+                # Nothing found this time. What an earlier search found stands.
+                line.research_note = NOTHING_NEW
+            else:
+                line.research_note = NOTHING_FOUND
+                line.research_search_suggestions = None
             line.research_status = "done"
-            line.research_note = None if outcome.sources else NOTHING_FOUND
-            line.research_search_suggestions = outcome.suggestions if outcome.sources else None
         else:
             line.research_status = outcome.status
             line.research_note = outcome.note
@@ -240,7 +271,7 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
             # The reply is the only clue to why a line went unpriced.
             logger.info("No sources for line %s from reply: %r", line.id, result.text[:300])
     except TimeoutError:
-        return _Outcome("failed", "Research timed out")
+        return _Outcome("failed", TIMED_OUT)
     except UnreadableReply:
         return _Outcome("failed", "The research reply could not be read")
     except Exception:
@@ -266,11 +297,26 @@ async def _research_line(
 ) -> None:
     # The store reads files and takes a file lock, which blocks; every use of
     # it here runs in a worker thread, off the event loop.
-    line = await asyncio.to_thread(_begin, output_dir, intake_id, line_id, run_id)
+    line = await asyncio.to_thread(_take, output_dir, intake_id, line_id, run_id)
     for last_try in (False, True):
         if line is None:
             return
         outcome = await _search(line, provider, context)
+        for _ in range(SEARCH_ATTEMPTS - 1):
+            if not outcome.worth_another_search():
+                break
+            current = await asyncio.to_thread(_take, output_dir, intake_id, line_id, run_id)
+            if current is None:
+                return
+            if _item(current) != _item(line):
+                # Edited meanwhile. _finish sees that and researches the new
+                # item; searching the old one again would be wasted.
+                break
+            logger.info(
+                "Searching line %s again: %s", line_id, outcome.note or "nothing found"
+            )
+            line = current
+            outcome = await _search(line, provider, context)
         line = await asyncio.to_thread(
             _finish, output_dir, intake_id, line_id, run_id, _item(line), outcome,
             last_try=last_try,

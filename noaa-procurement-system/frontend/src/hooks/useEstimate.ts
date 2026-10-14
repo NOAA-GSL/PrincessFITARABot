@@ -130,8 +130,23 @@ export function useEstimateMutations(intakeId: string) {
     onMutate,
     onSuccess,
   });
+  const applyQuotePrices = useMutation({
+    mutationKey,
+    mutationFn: (lineIds: string[] | null) => estimatesApi.applyQuotePrices(intakeId, lineIds),
+    onMutate,
+    onSuccess,
+  });
+  const removeQuotePrice = useMutation({
+    mutationKey,
+    mutationFn: (lineId: string) => estimatesApi.removeQuotePrice(intakeId, lineId),
+    onMutate,
+    onSuccess,
+  });
 
-  return { seed, research, addLine, updateLine, deleteLine, addSource, updateSource, deleteSource };
+  return {
+    seed, research, addLine, updateLine, deleteLine, addSource, updateSource, deleteSource,
+    applyQuotePrices, removeQuotePrice,
+  };
 }
 
 export type EstimateMutations = ReturnType<typeof useEstimateMutations>;

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from app import package_rules
 from app.config import Settings, get_settings
+from app.estimates import basis
 from app.estimates import store as estimate_store
 from app.estimates.merge import EstimateNotReadyError, build_generation_data
 from app.estimates.quote_data import load_quote_extracted
@@ -48,8 +49,9 @@ def generate_package(
         intake_data = json.load(f)
     migrate_intake(intake_data)
 
-    # Prices come from the independent estimate; the linked quote contributes
-    # descriptive fields only (see app.estimates.merge).
+    # Prices come from the independent estimate, some of whose lines a person
+    # may have priced from the quote where research found nothing; the linked
+    # quote itself contributes descriptive fields only (see app.estimates.merge).
     try:
         intake_data = build_generation_data(
             request.intake_id, intake_data, Path(settings.OUTPUT_DIR)
@@ -77,7 +79,7 @@ def generate_package(
         # Snapshot of the estimate total these documents are generated from.
         # Later edits to the estimate must not relabel an existing package.
         "total_amount": intake_data["total_amount"],
-        "price_basis": intake_data["price_basis"],
+        "price_basis": basis.package_price_basis(intake_data),
         # Which checklist items apply, decided now so later intake edits do not
         # change what this package says about itself. Statuses are filled in
         # by the background task.
@@ -193,7 +195,9 @@ def generate_package_documents(
         package_data["checklist"] = [e.model_dump() for e in checklist]
         issues = [f"{e.title} was not generated." for e in checklist if e.status == "missing"]
         package_data["validation_issues"] = issues
-        package_data["validation_warnings"] = package_rules.validation_warnings(intake_data)
+        package_data["validation_warnings"] = (
+            package_rules.validation_warnings(intake_data) + basis.quote_priced_warnings(intake_data)
+        )
         package_data["validation_passed"] = not issues
         package_data["completed_at"] = datetime.now(UTC).isoformat()
         package_data["download_url"] = f"/api/packages/{package_id}/download"

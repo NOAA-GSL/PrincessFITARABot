@@ -2,7 +2,9 @@
 
 The estimate is the price basis for the IGCE. It is stored separately from the
 vendor quote: a quote may supply the items (description, part number,
-quantity) but never the prices.
+quantity), and its prices are never copied on their own. A person may apply
+the quote's unit price to a line research could not price; that is recorded
+as its own basis, ``vendor_quote``, and stated on the documents.
 """
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -13,7 +15,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-PriceBasis = Literal["median", "override", "unsourced"]
+PriceBasis = Literal["median", "override", "unsourced", "vendor_quote"]
 ResearchStatus = Literal["idle", "running", "done", "failed"]
 # Sources whose highest price is more than this many times the lowest are
 # probably not pricing the same thing (an accessory, a refurbished unit).
@@ -120,10 +122,22 @@ class EstimateLine(BaseModel):
     research_started_at: str | None = None
     # The run that marked the line. Only that run may write its result.
     research_run_id: str | None = None
-    # Why a run ended with no sources, or why it failed.
+    # Why a run ended with no new sources, or why it failed. On a finished
+    # line the note is the evidence that a search was made and came up short;
+    # a line finished without one was never searched or had its findings
+    # removed (see app.estimates.quote_price.eligible).
     research_note: str | None = None
     # Google's "search suggestions" HTML, which must be shown with its results.
     research_search_suggestions: str | None = None
+    # Position of the quote line item this line was seeded from, in
+    # ``line_items`` of the quote the estimate was seeded from. Set when
+    # seeding, never by a request body.
+    quote_item_index: int | None = None
+    # The quote's unit price, once the person applied it because research
+    # found no independent price. Written by app.estimates.quote_price only.
+    # It stands only on a line with no sources and no manual price; either of
+    # those takes precedence.
+    quote_unit_price: Price | None = None
 
     @model_validator(mode="after")
     def _manual_price_needs_note(self) -> "EstimateLine":
@@ -134,7 +148,9 @@ class EstimateLine(BaseModel):
     def resolve_basis(self) -> PriceBasis | None:
         if self.sources:
             return "override" if self.manual_unit_price is not None else "median"
-        return "unsourced" if self.manual_unit_price is not None else None
+        if self.manual_unit_price is not None:
+            return "unsourced"
+        return "vendor_quote" if self.quote_unit_price is not None else None
 
     def resolve_suggested_price(self) -> float | None:
         """Median of the source prices, whether or not it has been overridden."""
@@ -152,7 +168,11 @@ class EstimateLine(BaseModel):
     def resolve_unit_price(self) -> float | None:
         if self.manual_unit_price is not None:
             return _cents(_dec(self.manual_unit_price))
-        return self.resolve_suggested_price()
+        if self.sources:
+            return self.resolve_suggested_price()
+        if self.quote_unit_price is not None:
+            return _cents(_dec(self.quote_unit_price))
+        return None
 
     def clear_manual_price(self) -> None:
         self.manual_unit_price = None
@@ -203,8 +223,15 @@ class ResearchRequest(BaseModel):
     """Request model for starting agent research."""
     # None means every line that qualifies.
     line_ids: list[str] | None = None
-    # Research again a line that already has agent-found sources.
+    # Research again a line that already has agent-found sources, or one
+    # priced from the vendor quote.
     force: bool = False
+
+
+class QuotePriceRequest(BaseModel):
+    """Request model for pricing lines from the vendor quote."""
+    # None means every line with a quote price on offer.
+    line_ids: list[str] | None = None
 
 
 class EstimateLineResponse(EstimateLine):
@@ -216,6 +243,9 @@ class EstimateLineResponse(EstimateLine):
     priced: bool = False
     # A prompt to look at the sources; it does not stop the line being priced.
     sources_disagree: bool = False
+    # The quote's unit price, offered when research has finished without
+    # finding a price for this line; None otherwise.
+    quote_price_offer: float | None = None
 
 
 def _line_fields(line: EstimateLine) -> dict:
@@ -239,7 +269,10 @@ class EstimateResponse(BaseModel):
     ready: bool
 
     @classmethod
-    def from_estimate(cls, estimate: Estimate) -> "EstimateResponse":
+    def from_estimate(
+        cls, estimate: Estimate, quote_offers: dict[str, float] | None = None
+    ) -> "EstimateResponse":
+        offers = quote_offers or {}
         lines = [
             EstimateLineResponse(
                 **_line_fields(line),
@@ -249,6 +282,7 @@ class EstimateResponse(BaseModel):
                 extended_price=line.resolve_extended_price(),
                 priced=line.resolve_unit_price() is not None,
                 sources_disagree=line.resolve_sources_disagree(),
+                quote_price_offer=offers.get(line.id),
             )
             for line in estimate.lines
         ]

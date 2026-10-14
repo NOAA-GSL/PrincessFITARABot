@@ -2,7 +2,10 @@
 
 By default the estimate supplies every price. The linked quote contributes
 descriptive fields only; its line items and total never reach the form
-filler, and money amounts are removed from its free text.
+filler, and money amounts are removed from its free text. An estimate line
+may itself carry the quote's unit price, applied by a person because research
+found nothing for it; those lines are listed so the IGCE and the package can
+say so.
 
 A procurement opted out of the independent estimate (see app.estimates.basis)
 is priced from the quote instead: its line items and total are used as they
@@ -29,6 +32,10 @@ QUOTE_MERGE_FIELDS = (
     "period_end",
     "raw_text",
 )
+# How much of a line's description the IGCE statement quotes, and how much of
+# that must survive for the cut to fall at a word boundary rather than mid-word.
+QUOTE_PRICED_DESCRIPTION_LENGTH = 80
+QUOTE_PRICED_WORD_CUT = 40
 
 
 # Free-text quote fields, and whether only amounts marked as currency are
@@ -57,6 +64,23 @@ def strip_prices(text: str, *, currency_only: bool = False) -> str:
     model number and is always left alone.
     """
     return (_CURRENCY_PRICE if currency_only else _ANY_PRICE).sub("", text)
+
+
+def _listed_description(description: str) -> str:
+    """A line's description as the IGCE statement lists it: cut, no trailing stop.
+
+    A long description is cut at the last word boundary, unless that would
+    leave too little of it, and ends with an ellipsis.
+    """
+    text = description.strip()
+    if len(text) > QUOTE_PRICED_DESCRIPTION_LENGTH:
+        head = text[: QUOTE_PRICED_DESCRIPTION_LENGTH - len(basis.ELLIPSIS)]
+        space = head.rfind(" ")
+        if space >= QUOTE_PRICED_WORD_CUT:
+            head = head[:space]
+        cut = head.rstrip(" .;,")
+        return f"{cut}{basis.ELLIPSIS}" if cut else "Item"
+    return text.rstrip(" .;") or "Item"
 
 
 class EstimateNotReadyError(Exception):
@@ -105,6 +129,20 @@ def build_generation_data(
         }
         for line in response.lines
     ]
+    # Lines the person priced from the quote because research found nothing.
+    # The IGCE and the package say which ones; everything else about this
+    # path is unchanged.
+    quote_priced = [ln for ln in response.lines if ln.price_basis == "vendor_quote"]
+    data["quote_priced_lines"] = [_listed_description(ln.description) for ln in quote_priced]
+    if quote_priced:
+        # Cited as the quote the lines were seeded from, not the intake's
+        # current quote, which may be a different one.
+        seeded = load_quote_extracted(output_dir, estimate.seeded_from_quote_id) or {}
+        reference = basis.quote_reference(seeded)
+        # With no number, vendor or date, the bare phrase needs its article.
+        data["quote_priced_reference"] = (
+            reference if reference != "vendor quote" else "the vendor quote"
+        )
     data["total_amount"] = response.base_year_total
     data["estimated_value"] = f"{response.base_year_total:.2f}"
     data["price_basis"] = basis.INDEPENDENT_ESTIMATE

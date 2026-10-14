@@ -24,7 +24,8 @@ def load_quote_extracted(output_dir: Path, quote_id: str | None) -> dict[str, An
     quote_file = Path(output_dir) / "quote-analysis" / f"{quote_id}.json"
     try:
         data = json.loads(quote_file.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):
+        # Missing, a directory, unreadable bytes or not JSON alike.
         return None
     extracted = data.get("extracted_data") if isinstance(data, dict) else None
     return extracted if isinstance(extracted, dict) else None

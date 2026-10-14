@@ -35,6 +35,13 @@ def test_returns_none_for_unreadable_or_unexpected_files(tmp_path: Path) -> None
     assert load_quote_extracted(tmp_path, "list") is None
 
 
+def test_returns_none_for_a_directory_or_undecodable_bytes(tmp_path: Path) -> None:
+    (tmp_path / "quote-analysis" / "dir.json").mkdir(parents=True)
+    (tmp_path / "quote-analysis" / "bytes.json").write_bytes(b"\xff\xfe{}")
+    assert load_quote_extracted(tmp_path, "dir") is None
+    assert load_quote_extracted(tmp_path, "bytes") is None
+
+
 def test_ids_cannot_escape_the_quote_directory(tmp_path: Path) -> None:
     secret = {"extracted_data": {"vendor_name": "SECRET"}}
     _write(tmp_path / "secret.json", secret)

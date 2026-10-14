@@ -395,3 +395,54 @@ def test_a_manual_price_does_not_hide_that_the_sources_disagree() -> None:
         manual_unit_price=120, manual_note="Closest match",
     )
     assert _response_line(line).sources_disagree is True
+
+
+# --- priced from the vendor quote --------------------------------------------
+
+def test_a_line_priced_from_the_quote_has_its_own_basis() -> None:
+    line = EstimateLine(id="l1", description="Rail kit", quantity=2, quote_unit_price=50)
+    assert line.resolve_basis() == "vendor_quote"
+    assert line.resolve_unit_price() == 50.0
+    assert line.resolve_extended_price() == 100.0
+    assert line.resolve_suggested_price() is None
+
+
+def test_sources_and_a_manual_price_take_precedence_over_a_quote_price() -> None:
+    sourced = EstimateLine(
+        id="l1", description="A", sources=[_source(80)], quote_unit_price=50,
+    )
+    assert (sourced.resolve_basis(), sourced.resolve_unit_price()) == ("median", 80.0)
+    manual = EstimateLine(
+        id="l2", description="B", manual_unit_price=70, manual_note="why", quote_unit_price=50,
+    )
+    assert (manual.resolve_basis(), manual.resolve_unit_price()) == ("unsourced", 70.0)
+
+
+def test_a_quote_priced_line_counts_as_priced() -> None:
+    response = EstimateResponse.from_estimate(_estimate([
+        EstimateLine(id="l1", description="Rail kit", quantity=2, quote_unit_price=50),
+    ]))
+    assert response.ready is True
+    assert response.base_year_total == 100.0
+    assert response.lines[0].price_basis == "vendor_quote"
+    assert response.lines[0].priced is True
+
+
+def test_a_line_stored_before_quote_prices_existed_still_loads() -> None:
+    line = EstimateLine.model_validate({"id": "l1", "description": "A"})
+    assert line.quote_item_index is None
+    assert line.quote_unit_price is None
+
+
+def test_the_response_carries_the_quote_price_on_offer() -> None:
+    estimate = _estimate([
+        EstimateLine(id="l1", description="A"), EstimateLine(id="l2", description="B"),
+    ])
+    response = EstimateResponse.from_estimate(estimate, {"l2": 50.0})
+    assert [ln.quote_price_offer for ln in response.lines] == [None, 50.0]
+    assert EstimateResponse.from_estimate(estimate).lines[1].quote_price_offer is None
+
+
+def test_a_quote_price_below_one_cent_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        EstimateLine(id="l1", description="A", quote_unit_price=0)
