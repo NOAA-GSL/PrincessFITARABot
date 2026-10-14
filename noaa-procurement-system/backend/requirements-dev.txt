@@ -10,7 +10,7 @@ anyio==4.15.1
     #   httpx
     #   starlette
     #   watchfiles
-ast-serialize==0.12.0
+ast-serialize==0.12.1
     # via mypy
 boto3==1.43.108
     # via noaa-procurement-backend (pyproject.toml)
@@ -71,7 +71,7 @@ idna==3.20
     #   email-validator
     #   httpx
     #   requests
-iniconfig==2.3.0
+iniconfig==2.3.1
     # via pytest
 jmespath==1.1.0
     # via
@@ -155,7 +155,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.16.10
+ruff==0.17.0
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.2
     # via boto3

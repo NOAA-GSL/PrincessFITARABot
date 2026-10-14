@@ -707,7 +707,7 @@ class NOAAFormFiller:
                 for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
                     try:
                         # Calendar-date arithmetic only; no time-of-day or zone involved.
-                        start_dt = datetime.strptime(base_year_start, fmt)  # noqa: DTZ007
+                        start_dt = datetime.strptime(base_year_start, fmt)
                         approval_date = (start_dt - timedelta(days=14)).strftime("%m/%d/%Y")
                         break
                     except ValueError:
