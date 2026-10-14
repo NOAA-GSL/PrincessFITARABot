@@ -47,6 +47,9 @@ updates:
       # vitest 4 cannot read jsdom 30.1 Blobs (fixed in vitest 5); see https://github.com/NOAA-GSL/PrincessFITARABot/issues/99
       - dependency-name: "jsdom"
         versions: [">=30.1.0"]
+      # @types/node tracks the Node 22 runtime; the Node 24 move is coordinated in #98
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   # ---- Backend: FastAPI service (pip / PEP 621 pyproject.toml) ----
   - package-ecosystem: "pip"
@@ -68,6 +71,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # pydantic pins pydantic-core exactly; it only moves when pydantic does
+      - dependency-name: "pydantic-core"
 
   # ---- Container base images ----
   # Covers node:22-alpine and nginx:1.27-alpine (frontend) and python:3.11-slim
@@ -89,3 +95,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Node image majors are taken as a coordinated LTS move (see #98), not on schedule
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
