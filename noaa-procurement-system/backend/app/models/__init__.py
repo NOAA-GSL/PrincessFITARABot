@@ -1,4 +1,10 @@
 """Pydantic models for API requests and responses."""
+from app.models.checklist import (
+    ChecklistEntry,
+    ChecklistPreviewResponse,
+    ChecklistProvidedRequest,
+    ProvidedMark,
+)
 from app.models.defaults import (
     ContactDefaults,
     Defaults,
@@ -34,6 +40,10 @@ from app.models.responses import (
 )
 
 __all__ = [
+    # Checklist
+    "ChecklistEntry",
+    "ChecklistPreviewResponse",
+    "ChecklistProvidedRequest",
     "ContactDefaults",
     # Defaults
     "Defaults",
@@ -55,6 +65,7 @@ __all__ = [
     "PackageListResponse",
     "PackageResponse",
     "PackageStatus",
+    "ProvidedMark",
     "QuoteAnalysisRequest",
     "QuoteAnalysisResponse",
     "QuoteListResponse",

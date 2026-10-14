@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { useQuotesByIntake, useUploadQuote, useAnalyzeQuote, useUpdateQuote } from '@/hooks/useQuotes';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Button } from '@/components/ui/Button';
@@ -6,9 +7,12 @@ import { QuoteUploadZone } from './QuoteUploadZone';
 import { QuoteCard } from './QuoteCard';
 import { WizardNav } from './WizardNav';
 import { toast } from '@/lib/toast';
+import { isPeriodDate, suggestRequirementKind, REQUIREMENT_KIND_LABELS } from '@/lib/classify';
+import type { IntakeData } from '@/types';
 
 interface ItemsStepProps {
   intakeId: string;
+  intake: Pick<IntakeData, 'requirement_kind' | 'requirement_kind_reason'>;
   selectedQuoteId: string | null;
   /** True once the intake has an estimate (seeded from a quote or by hand). */
   hasEstimate: boolean;
@@ -25,7 +29,7 @@ interface ItemsStepProps {
  * the estimate. Items can also be entered by hand with no quote at all.
  */
 export function ItemsStep({
-  intakeId, selectedQuoteId, hasEstimate, onQuoteSelected, onEnterByHand, onNext, onBack, isSubmitting,
+  intakeId, intake, selectedQuoteId, hasEstimate, onQuoteSelected, onEnterByHand, onNext, onBack, isSubmitting,
 }: ItemsStepProps) {
   const quotesQuery = useQuotesByIntake(intakeId);
   const upload = useUploadQuote(intakeId);
@@ -36,6 +40,19 @@ export function ItemsStep({
   const [savingId, setSavingId] = useState<string | null>(null);
 
   const quotes = quotesQuery.data ?? [];
+
+  // The intake's kind, chosen or only suggested from the title, is never
+  // overwritten here, but the quote may disagree; say so for as long as it
+  // does, with the quote's reason. Only quote signals count (empty title), and
+  // only an explicit kind or a real period, so the title is not re-litigated.
+  const analysed = quotes.find((q) => q.quote_id === selectedQuoteId && q.extracted_data)
+    ?? quotes.find((q) => q.extracted_data);
+  const quoteSuggestion = analysed?.extracted_data ? suggestRequirementKind('', analysed.extracted_data) : null;
+  const disagreement = quoteSuggestion
+    && quoteSuggestion.kind !== intake.requirement_kind
+    && (analysed?.extracted_data?.requirement_kind
+      || (isPeriodDate(analysed?.extracted_data?.period_start) && isPeriodDate(analysed?.extracted_data?.period_end)))
+    ? quoteSuggestion : null;
 
   async function handleFiles(files: File[]) {
     for (const f of files) {
@@ -64,6 +81,17 @@ export function ItemsStep({
         Upload a quote to pull in the items being procured, or enter them by hand. Quote prices are
         kept for reference only: the cost estimate is built from independent sources in the next step.
       </p>
+
+      {disagreement && (
+        <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          The quote looks like a {REQUIREMENT_KIND_LABELS[disagreement.kind].toLowerCase()}:{' '}
+          {disagreement.reason.replace(/\.?\s*$/, '.')}
+          {/* No leaving the step while a save is in flight, the same way Back is disabled then. */}
+          {!isSubmitting && (
+            <>{' '}<Link to={`/new/${intakeId}`} className="underline">Change this on the Intake step.</Link></>
+          )}
+        </p>
+      )}
 
       <QuoteUploadZone onFiles={handleFiles} disabled={upload.isPending} />
 

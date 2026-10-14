@@ -19,6 +19,7 @@ function callDerive(overrides: Partial<Parameters<typeof deriveIntake>[0]> = {})
     ird: '',
     title: 'X',
     extracted: fullExtraction,
+    kind: 'service',
     ...overrides,
   });
 }
@@ -50,7 +51,62 @@ describe('deriveIntake — quote-derived fields', () => {
     const out = callDerive();
     expect(out.base_year_start).toBe('2026-06-01');
     expect(out.base_year_end).toBe('2027-05-31');
+    expect(out.delivery_schedule).toBeUndefined();
+  });
+
+  it('derives the delivery date from the period start only for a supply', () => {
+    expect(callDerive({ kind: 'supply' }).delivery_schedule).toBe('2026-06-01');
+    expect(callDerive({ kind: 'service' }).delivery_schedule).toBeUndefined();
+  });
+
+  it('goes by the kind stored on the intake, not the one the extraction named', () => {
+    const saysService = { ...fullExtraction, requirement_kind: 'service' as const };
+    expect(callDerive({ kind: 'supply', extracted: saysService }).delivery_schedule).toBe('2026-06-01');
+    const saysSupply = { ...fullExtraction, requirement_kind: 'supply' as const };
+    expect(callDerive({ kind: 'service', extracted: saysSupply }).delivery_schedule).toBeUndefined();
+  });
+
+  it('still derives the base-year dates for a supply', () => {
+    const out = callDerive({ kind: 'supply' });
+    expect(out.base_year_start).toBe('2026-06-01');
+    expect(out.base_year_end).toBe('2027-05-31');
+  });
+
+  it('turns a numeric date into the form a date input shows', () => {
+    const out = callDerive({
+      kind: 'supply',
+      extracted: { ...fullExtraction, period_start: '07/01/2026', period_end: '6/30/2027' },
+    });
+    expect(out.base_year_start).toBe('2026-07-01');
+    expect(out.base_year_end).toBe('2027-06-30');
+    expect(out.delivery_schedule).toBe('2026-07-01');
+  });
+
+  it('reads a month-name date from the quote', () => {
+    const out = callDerive({
+      kind: 'supply',
+      extracted: { ...fullExtraction, period_start: 'June 1, 2026', period_end: 'May 31, 2027' },
+    });
+    expect(out.base_year_start).toBe('2026-06-01');
+    expect(out.base_year_end).toBe('2027-05-31');
     expect(out.delivery_schedule).toBe('2026-06-01');
+  });
+
+  // A date input would show these as blank, so they are not stored as dates.
+  it.each(['Upon receipt of order', 'TBD', '02/30/2026'])(
+    'derives nothing from a period start of "%s"',
+    (period_start) => {
+      const out = callDerive({ kind: 'supply', extracted: { ...fullExtraction, period_start } });
+      expect(out).not.toHaveProperty('base_year_start');
+      expect(out).not.toHaveProperty('delivery_schedule');
+      expect(out.base_year_end).toBe('2027-05-31');
+    },
+  );
+
+  it('derives nothing from a period end it cannot read', () => {
+    const out = callDerive({ extracted: { ...fullExtraction, period_end: 'TBD' } });
+    expect(out.base_year_start).toBe('2026-06-01');
+    expect(out).not.toHaveProperty('base_year_end');
   });
 
   it('omits period fields when extraction lacks dates', () => {
@@ -85,10 +141,10 @@ describe('deriveIntake — defaults', () => {
     expect(out.section_508_applicable).toBeUndefined();
   });
 
-  it('does not include contract_type/requirement_type (those are POSTed at create time)', () => {
+  it('does not include contract_type/requirement_kind (the contract type is POSTed at create time; the kind is suggested)', () => {
     const out = callDerive();
     expect(out.contract_type).toBeUndefined();
-    expect(out.requirement_type).toBeUndefined();
+    expect(out.requirement_kind).toBeUndefined();
   });
 
   it('does NOT include backend-managed fields (no clobber via PUT)', () => {

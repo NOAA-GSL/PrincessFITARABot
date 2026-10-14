@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -15,7 +15,9 @@ const intakeFull: IntakeData = {
   requisition_number: 'PR-1',
   procurement_name: 'Widgets',
   contract_type: 'FFP',
-  requirement_type: 'IT',
+  requirement_kind: 'service',
+  requirement_kind_reason: 'Suggested from the quote.',
+  is_it_purchase: true,
   current_step: 3,
   ird_number: '',
   ict_item_name: 'Widgets',
@@ -79,6 +81,52 @@ let setEstimate: (next: EstimateResponse) => void = () => {};
 
 const generateButton = () => screen.getByRole('button', { name: /generate package/i });
 
+const intakeResponse = (data: IntakeData) => ({
+  id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'Widgets', status: 'draft',
+  data, created_at: '2026-01-01', updated_at: '2026-01-01',
+});
+
+// An answer saved from the review comes back merged into the intake. Set up
+// before each test, so a handler the test adds takes precedence.
+beforeEach(() => server.use(http.put(`${API}/intake/PR-1`, async ({ request }) =>
+  HttpResponse.json(intakeResponse({ ...intakeFull, ...(await request.json() as Partial<IntakeData>) })))));
+
+// A realistic backend for the checklist: the intake keeps what is saved to it,
+// and Section 508 and the sole-source justification follow the stored answers.
+function checklistBackend(initial: IntakeData) {
+  const entry = (key: string, title: string, applies: boolean, reason: string) => ({
+    key, title, source: 'generated', applies, status: applies ? 'will_generate' : 'not_applicable',
+    ...(applies ? {} : { reason }),
+  });
+  const backend = {
+    data: initial,
+    puts: [] as Partial<IntakeData>[],
+    checklistCalls: 0,
+    /** A save waits for this; replace it with a pending promise to hold saves back. */
+    hold: Promise.resolve(),
+  };
+  const handlers = [
+    http.put(`${API}/intake/PR-1`, async ({ request }) => {
+      const body = await request.json() as Partial<IntakeData>;
+      backend.puts.push(body);
+      await backend.hold;
+      backend.data = { ...backend.data, ...body };
+      return HttpResponse.json(intakeResponse(backend.data));
+    }),
+    http.get(`${API}/intake/PR-1/checklist`, () => {
+      backend.checklistCalls += 1;
+      return HttpResponse.json({ entries: [
+        entry('section_508', 'Section 508 determination', backend.data.is_it_purchase === true, 'Not an IT purchase'),
+        entry('sole_source', 'Sole source justification', backend.data.is_sole_source === true, 'Not a sole-source procurement'),
+      ] });
+    }),
+  ];
+  return Object.assign(backend, { handlers });
+}
+
+// A group of the checklist preview is its title and the list under it.
+const previewGroup = (title: string) => within(screen.getByRole('heading', { level: 3, name: title }).parentElement!);
+
 describe('QuickStartReview', () => {
   it('renders the intake, estimate and quote cards', async () => {
     renderReview();
@@ -128,15 +176,15 @@ describe('QuickStartReview', () => {
     await waitFor(() => expect(generateButton()).toBeEnabled());
   });
 
-  it('disables Generate when gaps are present', async () => {
-    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
+  it('disables Generate when a service has no base-year dates', async () => {
+    renderReview({ intake: { ...intakeFull, base_year_start: null, base_year_end: null } });
     await screen.findByText('Rack server');
     expect(generateButton()).toBeDisabled();
   });
 
-  it('shows gap marker text on flagged intake field', () => {
-    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
-    expect(screen.getByText(/extraction didn't find this/i)).toBeInTheDocument();
+  it('marks both base-year dates as required for a service', () => {
+    renderReview({ intake: { ...intakeFull, base_year_start: null, base_year_end: null } });
+    expect(screen.getAllByText(/Required for a service/i)).toHaveLength(2);
   });
 
   it('shows gap marker on vendor_name when flagged', () => {
@@ -164,12 +212,14 @@ describe('QuickStartReview', () => {
     expect(arg.quoteDirty).toBe(false);
   });
 
-  it('enables Generate after the user fills a gap-marker intake field', async () => {
-    renderReview({ intake: { ...intakeFull, base_year_start: '' }, gaps: ['base_year_start'] });
+  it('enables Generate after the user fills the base-year dates of a service', async () => {
+    renderReview({ intake: { ...intakeFull, base_year_start: null, base_year_end: null } });
     await screen.findByText('Rack server');
     expect(generateButton()).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/base year start/i), '2026-06-01');
+    await userEvent.type(screen.getByLabelText(/base year end/i), '2027-05-31');
     await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.queryByText(/Required for a service/i)).not.toBeInTheDocument();
   });
 
   it('marks intakeDirty when an intake field is edited', async () => {
@@ -269,6 +319,384 @@ describe('QuickStartReview', () => {
     await screen.findByText('Rack server');
     expect(generateButton()).toBeDisabled();
     expect(screen.getByRole('button', { name: /skip the independent estimate/i })).toBeInTheDocument();
+  });
+
+  it('shows the kind with its suggestion reason and switches the date fields', async () => {
+    const user = userEvent.setup();
+    renderReview();
+    expect(screen.getByLabelText(/Requirement kind/i)).toHaveValue('service');
+    expect(screen.getByText('Suggested from the quote.')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Base year start/i)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+    expect(screen.queryByLabelText(/Base year start/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Delivery date/i)).toBeInTheDocument();
+    expect(screen.queryByText('Suggested from the quote.')).not.toBeInTheDocument();
+  });
+
+  it('drops the service-only fields and asks for a delivery date after a switch to supply', async () => {
+    const user = userEvent.setup();
+    renderReview({ intake: { ...intakeFull, delivery_schedule: null } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByLabelText(/no period of performance/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/option years/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Required for a supply/i)).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+
+    expect(screen.queryByLabelText(/no period of performance/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/option years/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Required for a supply/i)).toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+  });
+
+  it('a supply without a delivery date blocks Generate', async () => {
+    renderReview({ intake: { ...intakeFull, requirement_kind: 'supply', delivery_schedule: null } });
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByText(/Required for a supply/i)).toBeInTheDocument();
+  });
+
+  it('a supply needs only its delivery date, not base-year dates', async () => {
+    renderReview({ intake: { ...intakeFull, requirement_kind: 'supply', base_year_start: null, base_year_end: null } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.queryByText(/Required for a/i)).not.toBeInTheDocument();
+  });
+
+  it('a service with no period of performance needs no dates', async () => {
+    renderReview({ intake: {
+      ...intakeFull, no_period_of_performance: true, base_year_start: null, base_year_end: null, delivery_schedule: null,
+    } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.queryByText(/Required for a/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks Generate after a switch from supply to a service without dates', async () => {
+    const user = userEvent.setup();
+    renderReview({ intake: { ...intakeFull, requirement_kind: 'supply', base_year_start: null, base_year_end: null } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'service');
+
+    expect(screen.getAllByText(/Required for a service/i)).toHaveLength(2);
+    expect(generateButton()).toBeDisabled();
+  });
+
+  it('marks the dates the kind requires', async () => {
+    const user = userEvent.setup();
+    renderReview();
+    const label = (name: string) => screen.getByText(name, { selector: 'label' });
+    expect(label('Base year start')).toHaveTextContent('*');
+    expect(label('Base year end')).toHaveTextContent('*');
+    expect(label('Delivery date')).not.toHaveTextContent('*');
+
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    expect(label('Base year start')).not.toHaveTextContent('*');
+    expect(label('Base year end')).not.toHaveTextContent('*');
+
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+    expect(label('Delivery date')).toHaveTextContent('*');
+  });
+
+  it('sends the suggestion reason untouched when the kind was not changed', async () => {
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'service', requirement_kind_reason: 'Suggested from the quote.',
+    });
+  });
+
+  it('sends a null reason once the person has changed the kind', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'supply', requirement_kind_reason: null,
+    });
+  });
+
+  it('does not send the override ticked for a service once the kind is a supply', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'supply', no_period_of_performance: false,
+    });
+  });
+
+  it('sends the override ticked for a service', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'service', no_period_of_performance: true,
+    });
+  });
+
+  it('the IT question is required and sent with the intake', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ intake: { ...intakeFull, is_it_purchase: null }, onGenerate });
+    await screen.findByText('Rack server');
+    expect(generateButton()).toBeDisabled();
+    expect(screen.getByText(/confirm whether this is an IT purchase/i)).toBeInTheDocument();
+    await user.click(screen.getByLabelText(/^Yes$/i, { selector: '#rev-it-yes' }));
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake.is_it_purchase).toBe(true);
+  });
+
+  it('"No" answers the IT question too', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    renderReview({ intake: { ...intakeFull, is_it_purchase: null }, onGenerate });
+    await screen.findByText('Rack server');
+    await user.click(screen.getByLabelText(/^No$/i, { selector: '#rev-it-no' }));
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.queryByText(/confirm whether this is an IT purchase/i)).not.toBeInTheDocument();
+    await user.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake.is_it_purchase).toBe(false);
+  });
+
+  it('groups the IT answers under their question and ties the error to the group', async () => {
+    const user = userEvent.setup();
+    renderReview({ intake: { ...intakeFull, is_it_purchase: null } });
+    const question = screen.getByRole('radiogroup', { name: 'IT purchase?' });
+    expect(question).toBeRequired();
+    expect(within(question).getAllByRole('radio')).toHaveLength(2);
+    expect(question).toHaveAccessibleDescription(/confirm whether this is an IT purchase/i);
+
+    // The question itself is not a label for "Yes".
+    await user.click(screen.getByText('IT purchase?'));
+    expect(document.getElementById('rev-it-yes')).not.toBeChecked();
+
+    await user.click(document.getElementById('rev-it-no') as HTMLInputElement);
+    expect(question).toHaveAccessibleDescription('');
+  });
+
+  it('previews the checklist above Generate', async () => {
+    server.use(http.get(`${API}/intake/PR-1/checklist`, () => HttpResponse.json({ entries: [
+      { key: 'igce', title: 'IGCE', source: 'generated', applies: true, status: 'will_generate' },
+      { key: 'sole_source', title: 'Sole source justification', source: 'generated', applies: false,
+        status: 'not_applicable', reason: 'Not a sole-source procurement' },
+    ] })));
+    renderReview();
+    expect(await screen.findByText('IGCE')).toBeInTheDocument();
+    expect(previewGroup('Will be generated').getByText('IGCE')).toBeInTheDocument();
+    expect(previewGroup('Not applicable').getByText(/Sole source justification/)).toBeInTheDocument();
+  });
+});
+
+describe('QuickStartReview — stored dates a date input cannot show', () => {
+  it('asks a supply for a delivery date when the stored one is free text', async () => {
+    const onGenerate = vi.fn();
+    renderReview({
+      intake: { ...intakeFull, requirement_kind: 'supply', delivery_schedule: '30 days ARO' },
+      onGenerate,
+    });
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/delivery date/i)).toHaveValue('');
+    expect(screen.getByText('Required for a supply')).toBeInTheDocument();
+    // What was there before stays in view while the field is asked for.
+    expect(screen.getByText('Previously entered: 30 days ARO')).toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+
+    await userEvent.type(screen.getByLabelText(/delivery date/i), '2026-07-15');
+
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.queryByText('Required for a supply')).not.toBeInTheDocument();
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake.delivery_schedule).toBe('2026-07-15');
+  });
+
+  it('asks a service for a start date when the stored one cannot be read', async () => {
+    const onGenerate = vi.fn();
+    renderReview({ intake: { ...intakeFull, base_year_start: 'Upon award' }, onGenerate });
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/base year start/i)).toHaveValue('');
+    expect(screen.getAllByText('Required for a service')).toHaveLength(1);
+    expect(screen.getByText('Previously entered: Upon award')).toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+
+    await userEvent.type(screen.getByLabelText(/base year start/i), '2026-06-01');
+
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake.base_year_start).toBe('2026-06-01');
+  });
+
+  it('asks a service for an end date when the stored one cannot be read', async () => {
+    renderReview({ intake: { ...intakeFull, base_year_end: '12 months after award' } });
+    await screen.findByText('Rack server');
+    expect(screen.getByLabelText(/base year end/i)).toHaveValue('');
+    expect(screen.getByText('Previously entered: 12 months after award')).toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+  });
+
+  it('never sends the text it could not show', async () => {
+    const onGenerate = vi.fn();
+    // A service does not need a delivery date, so Generate is not held for it.
+    renderReview({ intake: { ...intakeFull, delivery_schedule: '30 days ARO' }, onGenerate });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByText('Previously entered: 30 days ARO')).toBeInTheDocument();
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake.delivery_schedule).toBe('');
+  });
+
+  it('shows a stored numeric date as a date', async () => {
+    renderReview({ intake: { ...intakeFull, requirement_kind: 'supply', delivery_schedule: '07/01/2026' } });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    expect(screen.getByLabelText(/delivery date/i)).toHaveValue('2026-07-01');
+    expect(screen.queryByText(/Previously entered/)).not.toBeInTheDocument();
+  });
+
+  it('says nothing about earlier entries when the stored dates are dates', () => {
+    renderReview();
+    expect(screen.queryByText(/Previously entered/)).not.toBeInTheDocument();
+  });
+});
+
+describe('QuickStartReview — answers the checklist depends on', () => {
+  it('saves the IT answer at once and previews the checklist again', async () => {
+    const user = userEvent.setup();
+    const backend = checklistBackend({ ...intakeFull, is_it_purchase: null });
+    server.use(...backend.handlers);
+    renderReview({ intake: backend.data });
+    expect(await screen.findByText(/Section 508 determination/)).toBeInTheDocument();
+    expect(previewGroup('Not applicable').getByText(/Section 508 determination/)).toBeInTheDocument();
+
+    await user.click(document.getElementById('rev-it-yes') as HTMLInputElement);
+
+    await waitFor(() => expect(previewGroup('Will be generated').getByText('Section 508 determination')).toBeInTheDocument());
+    expect(backend.puts).toEqual([{ is_it_purchase: true }]);
+    expect(backend.checklistCalls).toBe(2);
+  });
+
+  it('holds Generate while the IT answer is being saved', async () => {
+    const user = userEvent.setup();
+    const backend = checklistBackend({ ...intakeFull, is_it_purchase: null });
+    let release: () => void = () => {};
+    backend.hold = new Promise<void>((resolve) => { release = resolve; });
+    server.use(...backend.handlers);
+    renderReview({ intake: backend.data });
+    await screen.findByText('Rack server');
+
+    await user.click(document.getElementById('rev-it-yes') as HTMLInputElement);
+
+    await waitFor(() => expect(backend.puts).toHaveLength(1));
+    // Nothing is left to answer; only the save in flight holds Generate.
+    expect(screen.queryByText(/confirm whether this is an IT purchase/i)).not.toBeInTheDocument();
+    expect(generateButton()).toBeDisabled();
+
+    release();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+  });
+
+  it('saves the sole-source answer at once', async () => {
+    const user = userEvent.setup();
+    const backend = checklistBackend(intakeFull);
+    server.use(...backend.handlers);
+    renderReview();
+    await screen.findByText(/Sole source justification/);
+
+    await user.click(document.getElementById('rev-ss-yes') as HTMLInputElement);
+
+    await waitFor(() => expect(previewGroup('Will be generated').getByText('Sole source justification')).toBeInTheDocument());
+    await user.click(document.getElementById('rev-ss-no') as HTMLInputElement);
+    await waitFor(() => expect(backend.puts).toEqual([{ is_sole_source: true }, { is_sole_source: false }]));
+  });
+
+  it('saves a change of kind at once, as the person\'s own choice', async () => {
+    const user = userEvent.setup();
+    const backend = checklistBackend(intakeFull);
+    server.use(...backend.handlers);
+    renderReview();
+    await screen.findByText(/Sole source justification/);
+
+    await user.selectOptions(screen.getByLabelText(/Requirement kind/i), 'supply');
+
+    await waitFor(() => expect(backend.puts).toEqual([{ requirement_kind: 'supply', requirement_kind_reason: null }]));
+    await waitFor(() => expect(backend.checklistCalls).toBe(2));
+  });
+
+  const answerControls = () => [
+    document.getElementById('rev-it-yes'), document.getElementById('rev-it-no'),
+    document.getElementById('rev-ss-yes'), document.getElementById('rev-ss-no'),
+    screen.getByLabelText(/Requirement kind/i),
+  ] as HTMLElement[];
+
+  it('leaves the answers alone while the package is being generated', async () => {
+    const backend = checklistBackend(intakeFull);
+    server.use(...backend.handlers);
+    renderReview({ isGenerating: true });
+    await screen.findByText(/Sole source justification/);
+    for (const control of answerControls()) expect(control).toBeDisabled();
+
+    // Even a change that got past the disabled control saves nothing.
+    fireEvent.change(screen.getByLabelText(/Requirement kind/i), { target: { value: 'supply' } });
+    fireEvent.click(document.getElementById('rev-it-no') as HTMLInputElement);
+    fireEvent.click(document.getElementById('rev-ss-yes') as HTMLInputElement);
+    await delay(50);
+    expect(backend.puts).toEqual([]);
+    expect(screen.getByText('Suggested from the quote.')).toBeInTheDocument();
+    expect(document.getElementById('rev-it-yes')).toBeChecked();
+    expect(document.getElementById('rev-ss-no')).toBeChecked();
+  });
+
+  it('gives the answers back, with their values, when generating ends without leaving', async () => {
+    const onGenerate = vi.fn();
+    const review = (isGenerating: boolean) => (
+      <QuickStartReview intakeId="PR-1" quoteId="q1" intake={intakeFull} quote={quoteFull} gaps={[]}
+        onGenerate={onGenerate} isGenerating={isGenerating} />
+    );
+    server.use(http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(readyEstimate)));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(review(false), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider>,
+    });
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    for (const control of answerControls()) expect(control).toBeEnabled();
+
+    rerender(review(true));
+    for (const control of answerControls()) expect(control).toBeDisabled();
+    rerender(review(false));
+    for (const control of answerControls()) expect(control).toBeEnabled();
+
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      requirement_kind: 'service', requirement_kind_reason: 'Suggested from the quote.',
+      is_it_purchase: true, is_sole_source: false,
+    });
+  });
+
+  it('still hands the whole form to Generate after an answer was saved on its own', async () => {
+    const user = userEvent.setup();
+    const onGenerate = vi.fn();
+    const backend = checklistBackend({ ...intakeFull, is_it_purchase: null });
+    server.use(...backend.handlers);
+    renderReview({ intake: backend.data, onGenerate });
+    await screen.findByText('Rack server');
+
+    await user.click(document.getElementById('rev-it-yes') as HTMLInputElement);
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await user.click(generateButton());
+
+    expect(onGenerate.mock.calls[0][0].intake).toMatchObject({
+      procurement_name: 'Widgets', requirement_kind: 'service', is_it_purchase: true, is_sole_source: false,
+    });
   });
 });
 

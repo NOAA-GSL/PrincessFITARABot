@@ -22,7 +22,7 @@ def _write_intake(output_dir: Path, intake_id: str = "PR-1", **extra) -> None:
         "requisition_number": intake_id,
         "procurement_name": "Test procurement",
         "contract_type": "FFP",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
         **extra,
     }
     (output_dir / "sessions" / f"intake-{intake_id}.json").write_text(json.dumps(intake))

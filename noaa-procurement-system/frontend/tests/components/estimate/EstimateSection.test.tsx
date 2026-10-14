@@ -13,7 +13,7 @@ const API = '*/api';
 
 const INTAKE: IntakeData = {
   requisition_number: 'PR-1', procurement_name: 'Widgets',
-  contract_type: 'FFP', requirement_type: 'IT', quote_id: 'q1',
+  contract_type: 'FFP', requirement_kind: 'supply', is_it_purchase: true, quote_id: 'q1',
 };
 
 const QUOTE = {

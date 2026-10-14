@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { useParams, Link } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { usePackage, useGeneratePackage } from '@/hooks/usePackages';
@@ -8,6 +9,7 @@ import { Card, CardBody } from '@/components/ui/Card';
 import { Spinner } from '@/components/ui/Spinner';
 import { PackageHeaderCard } from '@/components/packages/PackageHeaderCard';
 import { IntakeSummaryCard } from '@/components/packages/IntakeSummaryCard';
+import { ChecklistCard } from '@/components/packages/ChecklistCard';
 import { DocumentsTable } from '@/components/packages/DocumentsTable';
 import { ValidationCard } from '@/components/packages/ValidationCard';
 import { PackageFailedCard } from '@/components/packages/PackageFailedCard';
@@ -34,7 +36,9 @@ export default function PackageDetails() {
   if (pkgQuery.isLoading) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
   }
-  if (pkgQuery.error || !pkgQuery.data) {
+  // Only a failed first load blocks the page. A failed refetch (every tick on
+  // the checklist starts one) keeps showing what is already loaded.
+  if (!pkgQuery.data) {
     return (
       <Card><CardBody>
         <p className="text-sm text-red-700">Couldn't load package.</p>
@@ -63,12 +67,21 @@ export default function PackageDetails() {
     }
   }
 
+  // The checklist knows a document only by its URL.
+  function handleDownloadChecklistDoc(url: string) {
+    const doc = pkg.documents.find((d) => d.download_url === url);
+    if (doc) handleDownloadDoc(doc);
+    else toast.error('Download failed');
+  }
+
   async function handleRetry() {
     if (!pkg) return;
     await generate.mutateAsync({ intake_id: pkg.intake_id });
   }
 
   const isGenerating = pkg.status === 'pending' || pkg.status === 'generating';
+  // Only a 404 says the intake is gone; any other failed read may be a blip.
+  const intakeDeleted = isAxiosError(intakeQuery.error) && intakeQuery.error.response?.status === 404;
 
   return (
     <div className="space-y-4">
@@ -94,11 +107,19 @@ export default function PackageDetails() {
       )}
 
       {pkg.status !== 'failed' && (
-        <DocumentsTable
-          documents={pkg.documents}
-          isGenerating={isGenerating}
-          onDownload={handleDownloadDoc}
-        />
+        <>
+          <ChecklistCard
+            intakeId={pkg.intake_id}
+            checklist={pkg.checklist}
+            canTick={!intakeDeleted}
+            onDownload={handleDownloadChecklistDoc}
+          />
+          <DocumentsTable
+            documents={pkg.documents}
+            isGenerating={isGenerating}
+            onDownload={handleDownloadDoc}
+          />
+        </>
       )}
 
       <ValidationCard pkg={pkg} />

@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.checklist import ProvidedMark
+
 
 class ContractType(str, Enum):
     FFP = "FFP"  # Firm Fixed Price
@@ -11,10 +13,9 @@ class ContractType(str, Enum):
     TM = "TM"  # Time and Materials
 
 
-class RequirementType(str, Enum):
-    IT = "IT"
-    SERVICES = "Services"
-    SUPPLIES = "Supplies"
+# Service or supply. A service has a period of performance; a supply has a
+# delivery date. IT-or-not is the separate ``is_it_purchase`` flag.
+RequirementKind = Literal["service", "supply"]
 
 
 # What the package is priced from. "vendor_quote" is a deliberate, labelled
@@ -28,14 +29,19 @@ class IntakeCreate(BaseModel):
     requisition_number: str = Field(..., description="PR/Requisition number")
     procurement_name: str = Field(..., description="Name/title of the procurement")
     contract_type: ContractType = Field(default=ContractType.FFP)
-    requirement_type: RequirementType = Field(default=RequirementType.IT)
+    # Omitted means "suggest one from the title" (app.classification).
+    requirement_kind: RequirementKind | None = None
 
 
 class IntakeUpdate(BaseModel):
     """Request model for updating intake data."""
     procurement_name: str | None = None
     contract_type: ContractType | None = None
-    requirement_type: RequirementType | None = None
+    requirement_kind: RequirementKind | None = None
+    # Why the kind was suggested. None means the person chose it. An update
+    # that carries requirement_kind replaces the reason with whatever the same
+    # update carries (see update_intake).
+    requirement_kind_reason: str | None = None
 
     # Contact information
     contact_name: str | None = None
@@ -75,6 +81,10 @@ class IntakeUpdate(BaseModel):
     # Per FITARA policy, support/service contracts are treated as IT for FITARA
     # even when the user marks the purchase as non-IT for Section 508.
     is_it_purchase: bool | None = None
+
+    # Outside checklist items the person has marked provided, by item key
+    # (see app.package_rules). Managed by PATCH /intake/{id}/checklist/{key}.
+    checklist_provided: dict[str, ProvidedMark] | None = None
 
     # Compliance
     section_508_applicable: bool | None = None
@@ -128,7 +138,8 @@ class IntakeData(IntakeUpdate):
     requisition_number: str
     procurement_name: str
     contract_type: ContractType = ContractType.FFP
-    requirement_type: RequirementType = RequirementType.IT
+    requirement_kind: RequirementKind = "supply"
+    checklist_provided: dict[str, ProvidedMark] = Field(default_factory=dict)
     current_step: int = Field(default=1, ge=1, le=5)
     price_basis: IntakePriceBasis = "independent_estimate"
 

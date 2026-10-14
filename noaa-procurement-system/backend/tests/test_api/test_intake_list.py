@@ -17,7 +17,7 @@ def _write_intake(output_dir: Path, intake_id: str, name: str, updated_at: str) 
         "requisition_number": intake_id,
         "procurement_name": name,
         "contract_type": "FFP",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
     }
     (sessions_dir / f"intake-{intake_id}.json").write_text(json.dumps(payload))
 

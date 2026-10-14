@@ -13,7 +13,7 @@ def _write_intake(output_dir: Path, quote_id: str | None = "q-1") -> None:
         "id": "PR-1", "status": "draft",
         "created_at": "2026-10-01T00:00:00", "updated_at": "2026-10-01T00:00:00",
         "requisition_number": "PR-1", "procurement_name": "Test procurement",
-        "contract_type": "FFP", "requirement_type": "IT", "quote_id": quote_id,
+        "contract_type": "FFP", "requirement_kind": "supply", "is_it_purchase": True, "quote_id": quote_id,
     }))
 
 

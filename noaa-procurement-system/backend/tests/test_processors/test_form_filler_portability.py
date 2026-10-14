@@ -349,7 +349,7 @@ def test_fill_igce_sets_summary_contact_cells(filler_factory) -> None:
         "requisition_number": "PR-AOML-005",
         "procurement_name": "IGCE Test",
         "estimated_value": "1000",
-        "requirement_type": "Supplies",
+        "requirement_kind": "supply",
     }
     filler = filler_factory(intake)
     out = filler.fill_igce()
@@ -424,7 +424,7 @@ def test_noaalink_infers_hardware_and_services_not_software(filler_factory) -> N
     intake = {
         "requisition_number": "PR-AOML-NL-HW",
         "procurement_name": "UPS Replacement",
-        "requirement_type": "IT",
+        "requirement_kind": "supply",
         "is_it_purchase": True,
         "product_description": "APC Smart-UPS battery backup unit including on-site installation",
         "estimated_value": "12000",
@@ -460,7 +460,8 @@ def test_noaalink_infers_software(filler_factory) -> None:
     intake = {
         "requisition_number": "PR-AOML-NL-SW",
         "procurement_name": "Oracle Linux Support Renewal",
-        "requirement_type": "IT",
+        "requirement_kind": "supply",
+        "is_it_purchase": True,
         "product_description": "Annual software subscription license renewal",
         "estimated_value": "9000",
     }
@@ -640,6 +641,7 @@ def test_fill_fitara_no_period_of_performance_shows_na(filler_factory) -> None:
     intake = {
         "requisition_number": "PR-AOML-NOPOP",
         "procurement_name": "UPS Replacement",
+        "requirement_kind": "service",
         "is_it_purchase": True,
         "estimated_value": "10000",
         "no_period_of_performance": True,
@@ -670,14 +672,13 @@ def test_fill_igce_no_period_of_performance_shows_na(filler_factory) -> None:
         "requisition_number": "PR-AOML-NOPOP-IGCE",
         "procurement_name": "UPS Replacement",
         "estimated_value": "1000",
-        "requirement_type": "Supplies",
-        "no_period_of_performance": True,
+        "requirement_kind": "supply",
     }
     filler = filler_factory(intake)
     out = filler.fill_igce()
     assert out is not None and out.exists()
     wb = load_workbook(out, data_only=False)
-    assert wb["Summary"]["C12"].value == "N/A"
+    assert wb["Summary"]["C12"].value == "N/A, estimated delivery TBD"
     assert wb["Base Year"]["B2"].value == "BASE YEAR: N/A"
 
 

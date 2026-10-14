@@ -57,7 +57,9 @@ describe('quickStartOrchestrator — research', () => {
   afterEach(() => vi.restoreAllMocks());
 
   function stubUpToSeed(seeded: ReturnType<typeof makeEstimate>) {
-    vi.spyOn(intakeApi, 'create').mockResolvedValue({ id: 'PR-1' } as never);
+    // "Servers" has no service word, so the backend's own suggestion is supply.
+    vi.spyOn(intakeApi, 'create').mockResolvedValue({ id: 'PR-1', data: { requirement_kind: 'supply' } } as never);
+    vi.spyOn(intakeApi, 'update').mockResolvedValue({ id: 'PR-1' } as never);
     vi.spyOn(quotesApi, 'upload').mockResolvedValue({ id: 'q1' } as never);
     vi.spyOn(quotesApi, 'analyze').mockResolvedValue(ok);
     vi.spyOn(estimatesApi, 'seed').mockResolvedValue(seeded);
@@ -86,6 +88,99 @@ describe('quickStartOrchestrator — research', () => {
     const result = await quickStartOrchestrator(input(() => {}));
 
     expect(result.researching).toBe(false);
+  });
+
+  it('creates the intake without a kind so the backend suggests one', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.create).toHaveBeenCalledWith({ requisition_number: 'PR-1', procurement_name: 'Servers', contract_type: 'FFP' });
+  });
+
+  it('applies the quote\'s classification to the intake after analysis', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({
+      ...ok, extracted_data: { ...fullExtraction, requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' },
+    });
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', { requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.' });
+  });
+
+  it('says the quote suggested the kind when the extraction gives no reason', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({
+      ...ok, extracted_data: { ...fullExtraction, requirement_kind: 'supply', requirement_kind_reason: null },
+    });
+    const result = await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', { requirement_kind: 'supply', requirement_kind_reason: 'Suggested from the quote.' });
+    expect(result.requirementKind).toBe('supply');
+  });
+
+  it('suggests a service from the quote\'s period when the extraction names no kind', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    const result = await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', {
+      requirement_kind: 'service',
+      requirement_kind_reason: 'The quote gives a service period 2026-06-01 to 2027-05-31.',
+    });
+    expect(result.requirementKind).toBe('service');
+  });
+
+  it('suggests a service from a service word in a line item', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({
+      ...ok,
+      extracted_data: {
+        ...fullExtraction, period_end: null,
+        line_items: [{ description: 'Annual maintenance', quantity: 1, unit_price: 1000, total: 1000 }],
+      },
+    });
+    await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', {
+      requirement_kind: 'service', requirement_kind_reason: "Found 'maintenance' in the quote.",
+    });
+  });
+
+  it('ignores a kind the extraction made up', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({
+      ...ok,
+      extracted_data: { ...fullExtraction, period_start: null, period_end: null, requirement_kind: 'IT' as never },
+    });
+    const result = await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).toHaveBeenCalledWith('PR-1', {
+      requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.',
+    });
+    expect(result.requirementKind).toBe('supply');
+  });
+
+  it('leaves the backend suggestion alone when the quote could not be read', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    vi.spyOn(quotesApi, 'analyze').mockResolvedValue({ ...ok, extracted_data: null });
+    const result = await quickStartOrchestrator(input(() => {}));
+    expect(intakeApi.update).not.toHaveBeenCalled();
+    expect(result.requirementKind).toBe('supply');
+  });
+
+  it('saves the kind before it seeds the estimate', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    await quickStartOrchestrator(input(() => {}));
+    const [updated] = vi.mocked(intakeApi.update).mock.invocationCallOrder;
+    const [seeded] = vi.mocked(estimatesApi.seed).mock.invocationCallOrder;
+    expect(updated).toBeLessThan(seeded);
+  });
+
+  it('carries on with the backend suggestion when the kind cannot be saved', async () => {
+    stubUpToSeed(makeEstimate({ lines: [makePricedLine()] }));
+    const failure = new Error('bad gateway');
+    vi.spyOn(intakeApi, 'update').mockRejectedValue(failure);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await quickStartOrchestrator(input(() => {}));
+
+    expect(estimatesApi.seed).toHaveBeenCalledWith('PR-1', { quote_id: 'q1', replace: true });
+    // The quote says service; what is stored is still the backend's supply.
+    expect(result.requirementKind).toBe('supply');
+    expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
   });
 });
 

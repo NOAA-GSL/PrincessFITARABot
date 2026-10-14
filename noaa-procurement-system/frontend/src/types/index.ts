@@ -3,7 +3,8 @@
 // Keep in sync with backend changes.
 
 export type ContractType = 'FFP' | 'CPFF' | 'TM';
-export type RequirementType = 'IT' | 'Services' | 'Supplies';
+/** Service or supply. A service has a period of performance; a supply has a delivery date. */
+export type RequirementKind = 'service' | 'supply';
 
 export type IntakeStatus = 'draft' | 'complete' | 'generated';
 
@@ -19,7 +20,9 @@ export interface IntakeData {
   requisition_number: string;
   procurement_name: string;
   contract_type: ContractType;
-  requirement_type: RequirementType;
+  requirement_kind: RequirementKind;
+  /** Why the kind was suggested; null once the person chose it. */
+  requirement_kind_reason?: string | null;
 
   // Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
   current_step?: number;
@@ -51,6 +54,8 @@ export interface IntakeData {
 
   // Compliance
   is_it_purchase?: boolean | null;
+  /** Outside checklist items marked provided, by item key. Managed by PATCH /intake/{id}/checklist/{key}. */
+  checklist_provided?: Record<string, ProvidedMark>;
   section_508_applicable?: boolean | null;
   // "1" = component/internal replacement part; "2" = no controls under 508 standards.
   section_508_not_applicable_reason?: string | null;
@@ -134,6 +139,8 @@ export interface ExtractedQuoteData {
   line_items: LineItem[];
   period_start?: string | null;
   period_end?: string | null;
+  requirement_kind?: RequirementKind | null;
+  requirement_kind_reason?: string | null;
   terms_and_conditions?: string | null;
   confidence_score: number;
   raw_text?: string | null;
@@ -256,6 +263,46 @@ export interface ResearchRequest {
   force?: boolean;
 }
 
+// Checklist types --------------------------------------------------------------
+// Mirrors backend/app/models/checklist.py.
+
+export interface ProvidedMark {
+  note?: string | null;
+  provided_at: string;
+}
+
+export type ChecklistSource = 'generated' | 'external';
+
+export type ChecklistStatus =
+  | 'will_generate'
+  | 'generated'
+  | 'missing'
+  | 'not_applicable'
+  | 'needed'
+  | 'provided';
+
+export interface ChecklistEntry {
+  key: string;
+  title: string;
+  source: ChecklistSource;
+  applies: boolean;
+  reason?: string | null;
+  status: ChecklistStatus;
+  document_name?: string | null;
+  download_url?: string | null;
+  note?: string | null;
+  provided_at?: string | null;
+}
+
+export interface ChecklistPreviewResponse {
+  entries: ChecklistEntry[];
+}
+
+export interface ChecklistProvidedRequest {
+  provided: boolean;
+  note?: string | null;
+}
+
 // Package types --------------------------------------------------------------
 
 export type PackageStatus =
@@ -276,7 +323,6 @@ export interface GeneratedDocument {
 
 export interface PackageGenerateRequest {
   intake_id: string;
-  include_sole_source?: boolean;
   convert_to_pdf?: boolean;
 }
 
@@ -301,6 +347,8 @@ export interface PackageResponse {
   // What the documents were priced from; packages generated before the
   // estimate opt-out existed have none recorded.
   price_basis?: IntakePriceBasis | null;
+  /** Checklist as it stood at generation, with the intake's ticks merged on read. null for older packages. */
+  checklist?: ChecklistEntry[] | null;
 }
 
 export interface PackageListResponse {

@@ -51,7 +51,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-001',
                 procurement_name: 'Cloud storage',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
                 estimated_value: '5000',
               },
               created_at: '2026-04-01T00:00:00',
@@ -73,6 +73,43 @@ describe('Dashboard', () => {
       expect(screen.getByText('Cloud storage')).toBeInTheDocument()
     );
     expect(screen.getByText('PR-001')).toBeInTheDocument();
+    expect(screen.getByText('FFP / Supply')).toBeInTheDocument();
+  });
+
+  it('shows a dash for an intake saved without a kind', async () => {
+    server.use(
+      http.get(`${API}/intake`, () =>
+        HttpResponse.json({
+          intakes: [
+            {
+              id: 'PR-001',
+              requisition_number: 'PR-001',
+              procurement_name: 'Cloud storage',
+              status: 'draft',
+              data: {
+                requisition_number: 'PR-001',
+                procurement_name: 'Cloud storage',
+                contract_type: 'FFP',
+              },
+              created_at: '2026-04-01T00:00:00',
+              updated_at: '2026-04-01T00:00:00',
+            },
+          ],
+          total: 1,
+          page: 1,
+          per_page: 20,
+        })
+      ),
+      http.get(`${API}/packages`, () =>
+        HttpResponse.json({ packages: [], total: 0, page: 1, per_page: 20 })
+      )
+    );
+
+    renderWithProviders(<Dashboard />);
+    await waitFor(() =>
+      expect(screen.getByText('Cloud storage')).toBeInTheDocument()
+    );
+    expect(screen.getByText('FFP / —')).toBeInTheDocument();
   });
 
   it('delete button confirms and removes the row', async () => {
@@ -95,7 +132,7 @@ describe('Dashboard', () => {
                   requisition_number: 'PR-DEL',
                   procurement_name: 'To be deleted',
                   contract_type: 'FFP',
-                  requirement_type: 'IT',
+                  requirement_kind: 'supply',
                 },
                 created_at: '2026-04-01T00:00:00',
                 updated_at: '2026-04-01T00:00:00',
@@ -155,7 +192,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-002',
                 procurement_name: 'Done already',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
               },
               created_at: '2026-04-01T00:00:00',
               updated_at: '2026-04-01T00:00:00',
@@ -226,7 +263,7 @@ describe('Dashboard', () => {
                 requisition_number: 'PR-002',
                 procurement_name: 'Done already',
                 contract_type: 'FFP',
-                requirement_type: 'IT',
+                requirement_kind: 'supply',
               },
               created_at: '2026-04-01T00:00:00',
               updated_at: '2026-04-01T00:00:00',

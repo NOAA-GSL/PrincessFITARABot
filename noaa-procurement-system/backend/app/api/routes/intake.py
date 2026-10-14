@@ -7,12 +7,16 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from app import defaults
+from app import defaults, package_rules
+from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import basis
 from app.estimates import store as estimate_store
 from app.estimates.quote_data import load_quote_extracted
+from app.intake_migration import migrate_intake
 from app.models import (
+    ChecklistPreviewResponse,
+    ChecklistProvidedRequest,
     IntakeCreate,
     IntakeData,
     IntakeListResponse,
@@ -34,12 +38,18 @@ def get_sessions_dir(settings: Settings = Depends(get_settings)) -> Path:
 
 
 def load_intake(intake_id: str, sessions_dir: Path) -> dict:
-    """Load intake data from file."""
+    """Load intake data from file, migrating legacy records in place."""
     intake_file = sessions_dir / f"intake-{intake_id}.json"
     if not intake_file.exists():
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
     with open(intake_file, "r") as f:
-        return json.load(f)
+        data = json.load(f)
+    if migrate_intake(data):
+        try:
+            save_intake(intake_id, data, sessions_dir)
+        except OSError as exc:
+            logger.warning("could not persist migration of intake %s: %s", intake_id, exc)
+    return data
 
 
 def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
@@ -110,8 +120,9 @@ async def list_intakes(
         try:
             with intake_file.open("r") as f:
                 data = json.load(f)
+            migrate_intake(data)
             records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
-        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+        except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
             continue
 
@@ -142,11 +153,18 @@ async def create_intake(
     # Initialize intake data with per-team defaults from defaults.json
     tm = defaults.contacts()["task_manager"]
     off = defaults.office()
+    # A kind the client sends is the person's choice. Otherwise suggest one from
+    # the title and keep the reason so the forms can show it.
+    if request.requirement_kind is not None:
+        kind, reason = request.requirement_kind, None
+    else:
+        kind, reason = suggest_requirement_kind(request.procurement_name)
     intake_data = IntakeData(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         contract_type=request.contract_type,
-        requirement_type=request.requirement_type,
+        requirement_kind=kind,
+        requirement_kind_reason=reason,
         contact_name=tm["name"],
         contact_phone=tm["phone"],
         contact_email=tm["email"],
@@ -205,9 +223,16 @@ async def update_intake(
 
     # Update with provided fields
     update_data = request.model_dump(exclude_unset=True)
+    # Ticks are managed only by PATCH /intake/{id}/checklist/{key}.
+    update_data.pop("checklist_provided", None)
     for key, value in update_data.items():
         if value is not None:
             data[key] = value
+
+    # The reason belongs to the kind: an update that sets the kind also sets the
+    # reason to what it carries, and None (or absent) means the person chose.
+    if update_data.get("requirement_kind") is not None:
+        data["requirement_kind_reason"] = update_data.get("requirement_kind_reason")
 
     # The opt-out is a decision about one quote. Choosing another one ends it
     # unless the same update opts out again.
@@ -219,6 +244,56 @@ async def update_intake(
         _require_opt_out_allowed(data, output_dir)
 
     data["updated_at"] = datetime.now(UTC).isoformat()
+
+    save_intake(intake_id, data, sessions_dir)
+
+    return _intake_response(data, output_dir)
+
+
+@router.get("/intake/{intake_id}/checklist", response_model=ChecklistPreviewResponse)
+async def get_intake_checklist(
+    intake_id: str,
+    settings: Settings = Depends(get_settings)
+) -> ChecklistPreviewResponse:
+    """Which Requirements Package Checklist items apply right now, before generating."""
+    sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
+    data = load_intake(intake_id, sessions_dir)
+
+    return ChecklistPreviewResponse(entries=package_rules.build_checklist(data))
+
+
+@router.patch("/intake/{intake_id}/checklist/{key}", response_model=IntakeResponse)
+async def set_checklist_provided(
+    intake_id: str,
+    key: str,
+    request: ChecklistProvidedRequest,
+    settings: Settings = Depends(get_settings)
+) -> IntakeResponse:
+    """Mark an outside checklist item provided (or not). Ticking a generated item is refused."""
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
+    data = load_intake(intake_id, sessions_dir)
+
+    if key not in package_rules.KEYS:
+        raise HTTPException(status_code=422, detail=f"Unknown checklist item: {key}")
+    # Clearing is always allowed: a tick goes stale when the kind changes and
+    # its item becomes a generated one.
+    if request.provided and package_rules.is_generated_key(data, key):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{key} is generated by the system and cannot be marked provided.",
+        )
+
+    marks = data.setdefault("checklist_provided", {})
+    now = datetime.now(UTC).isoformat()
+    if request.provided:
+        marks[key] = {"note": request.note, "provided_at": now}
+    elif key in marks:
+        del marks[key]
+    else:
+        # Nothing to clear: leave the file and its updated_at alone.
+        return _intake_response(data, output_dir)
+    data["updated_at"] = now
 
     save_intake(intake_id, data, sessions_dir)
 

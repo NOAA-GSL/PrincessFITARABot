@@ -16,3 +16,37 @@ def test_extraction_prompt_requests_part_number():
     lowered = prompt.lower()
     assert "item" in lowered
     assert any(token in lowered for token in ("sku", "model", "part"))
+
+
+def test_extraction_prompt_requests_requirement_kind():
+    prompt = LLMProvider._get_extraction_prompt(None)
+    assert "requirement_kind" in prompt
+    assert "requirement_kind_reason" in prompt
+    lowered = prompt.lower()
+    assert "service" in lowered and "supply" in lowered
+
+
+def test_extracted_quote_data_accepts_requirement_kind():
+    from app.models.quote import ExtractedQuoteData
+
+    data = ExtractedQuoteData(requirement_kind="service", requirement_kind_reason="Annual subscription.")
+    assert data.requirement_kind == "service"
+    assert ExtractedQuoteData().requirement_kind is None
+    # A reply that is not exactly one of the two kinds is dropped, not raised:
+    # it must not fail the whole quote analysis.
+    assert ExtractedQuoteData(requirement_kind="IT").requirement_kind is None
+    assert ExtractedQuoteData(requirement_kind="Service").requirement_kind == "service"
+    assert ExtractedQuoteData(requirement_kind=" supply ").requirement_kind == "supply"
+    assert ExtractedQuoteData(requirement_kind="services").requirement_kind is None
+    assert ExtractedQuoteData(requirement_kind="").requirement_kind is None
+
+
+def test_extracted_quote_data_tolerates_a_bad_requirement_kind_reason():
+    from app.models.quote import ExtractedQuoteData
+
+    assert ExtractedQuoteData(requirement_kind_reason="  Annual subscription. ").requirement_kind_reason == "Annual subscription."
+    assert ExtractedQuoteData(requirement_kind_reason="").requirement_kind_reason is None
+    assert ExtractedQuoteData(requirement_kind_reason="   ").requirement_kind_reason is None
+    assert ExtractedQuoteData().requirement_kind_reason is None
+    for junk in (5, ["a"], {"a": 1}, True):
+        assert ExtractedQuoteData(requirement_kind_reason=junk).requirement_kind_reason is None

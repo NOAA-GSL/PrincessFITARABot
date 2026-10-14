@@ -1,6 +1,8 @@
 """Quote data models."""
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
 
 
 class LineItem(BaseModel):
@@ -25,9 +27,30 @@ class ExtractedQuoteData(BaseModel):
     line_items: list[LineItem] = Field(default_factory=list)
     period_start: str | None = None
     period_end: str | None = None
+    # The model's own service-or-supply call and a one-sentence reason. Used
+    # as the first suggestion for the intake's requirement_kind.
+    requirement_kind: Literal["service", "supply"] | None = None
+    requirement_kind_reason: str | None = None
     terms_and_conditions: str | None = None
     confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
     raw_text: str | None = None
+
+    @field_validator("requirement_kind", mode="before")
+    @classmethod
+    def _normalize_requirement_kind(cls, value: object) -> str | None:
+        # The value comes from a model reply. Anything that is not exactly one
+        # of the two kinds becomes None rather than failing the whole analysis.
+        if isinstance(value, str) and value.strip().lower() in ("service", "supply"):
+            return value.strip().lower()
+        return None
+
+    @field_validator("requirement_kind_reason", mode="before")
+    @classmethod
+    def _normalize_requirement_kind_reason(cls, value: object) -> str | None:
+        # Same protection as above: a non-string reason is dropped, not raised.
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
 
 
 class QuoteUploadResponse(BaseModel):

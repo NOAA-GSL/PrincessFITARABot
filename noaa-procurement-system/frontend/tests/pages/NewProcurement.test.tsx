@@ -3,9 +3,11 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Routes, Route } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { server } from '../mocks/server';
 import { makeEstimate, makeLine, makePricedLine } from '../mocks/estimate';
+import { reportMutationError } from '@/lib/queryClient';
+import { toast } from '@/lib/toast';
 import App from '@/App';
 
 const API = '*/api';
@@ -16,7 +18,7 @@ function intakeResponse(data: Record<string, unknown> = {}) {
     status: 'draft', created_at: '2026-01-01', updated_at: '2026-01-01',
     data: {
       requisition_number: 'PR-1', procurement_name: 'X',
-      contract_type: 'FFP', requirement_type: 'IT', ...data,
+      contract_type: 'FFP', requirement_kind: 'supply', ...data,
     },
   };
 }
@@ -163,6 +165,124 @@ describe('NewProcurement — intake that cannot be loaded', () => {
   });
 });
 
+describe('NewProcurement — Intake step', () => {
+  it('reports a save the backend refuses, once, and stays on the step', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let puts = 0;
+    server.use(
+      intakeHandler({ delivery_schedule: '2026-07-01' }), noEstimate,
+      http.put(`${API}/intake/PR-1`, () => {
+        puts += 1;
+        return HttpResponse.json({ detail: [{ msg: 'bad value' }] }, { status: 422 });
+      }),
+    );
+    // As in the app, failed mutations are reported by the client.
+    renderRoute('/new/PR-1', new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      mutationCache: new MutationCache({ onError: reportMutationError }),
+    }));
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith('Invalid input'));
+    expect(error).toHaveBeenCalledOnce();
+    expect(puts).toBe(1);
+    expect(screen.getByText(/Procurement basics/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /enter items by hand/i })).not.toBeInTheDocument();
+  });
+
+  // A backend for a new intake: what the create and the update that follows were sent.
+  function newIntakeBackend() {
+    const sent: { post: Record<string, unknown> | null; put: Record<string, unknown> | null } = { post: null, put: null };
+    server.use(
+      noEstimate, noQuotes,
+      http.post(`${API}/intake`, async ({ request }) => {
+        sent.post = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse());
+      }),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        sent.put = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse({ ...sent.put, current_step: 2 }));
+      }),
+      // The Items step reads the intake again once it is on screen.
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ ...sent.put, current_step: 2 }))),
+    );
+    return sent;
+  }
+
+  it('creates a new intake without a kind while the kind is only the suggestion', async () => {
+    const sent = newIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new');
+
+    await user.type(screen.getByLabelText(/requisition number/i), 'PR-1');
+    await user.type(screen.getByLabelText(/procurement name/i), 'Rack servers');
+    await user.type(screen.getByLabelText(/delivery date/i), '2026-07-01');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.post).toEqual({ requisition_number: 'PR-1', procurement_name: 'Rack servers', contract_type: 'FFP' });
+    // The update that follows carries the suggestion with its reason.
+    expect(sent.put).toMatchObject({
+      requirement_kind: 'supply', requirement_kind_reason: 'No service period or service terms found.',
+    });
+  });
+
+  it('creates a new intake with the kind the person picked', async () => {
+    const sent = newIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new');
+
+    await user.type(screen.getByLabelText(/requisition number/i), 'PR-1');
+    await user.type(screen.getByLabelText(/procurement name/i), 'Rack servers');
+    await user.selectOptions(screen.getByLabelText(/requirement kind/i), 'service');
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.post).toEqual({
+      requisition_number: 'PR-1', procurement_name: 'Rack servers', contract_type: 'FFP', requirement_kind: 'service',
+    });
+    expect(sent.put).toMatchObject({ requirement_kind: 'service', requirement_kind_reason: null });
+  });
+
+  it('keeps legacy delivery text out of the save when a service leaves the date blank', async () => {
+    let put: Record<string, unknown> | null = null;
+    server.use(
+      intakeHandler({
+        requirement_kind: 'service', no_period_of_performance: true, delivery_schedule: '30 days ARO',
+      }),
+      noEstimate, noQuotes,
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        put = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse({ requirement_kind: 'service', current_step: 2 }));
+      }),
+    );
+    renderRoute('/new/PR-1');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(put).toMatchObject({ requirement_kind: 'service', current_step: 2 });
+    expect(put).not.toHaveProperty('delivery_schedule');
+  });
+
+  it('marks the intakes list out of date after a save', async () => {
+    server.use(
+      intakeHandler({ delivery_schedule: '2026-07-01' }), noEstimate, noQuotes,
+      http.put(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse({ current_step: 2 }))),
+    );
+    renderRoute('/new/PR-1');
+    // The list as the dashboard loaded it earlier.
+    qc.setQueryData(['intakes'], []);
+
+    await userEvent.click(await screen.findByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(qc.getQueryState(['intakes'])?.isInvalidated).toBe(true);
+  });
+});
+
 describe('NewProcurement — Items step', () => {
   it('lets a draft saved before estimates existed reuse its chosen quote', async () => {
     let seeded: unknown = null;
@@ -255,6 +375,47 @@ describe('NewProcurement — Items step', () => {
     expect(window.confirm).toHaveBeenCalledOnce();
     expect(seeded).toBe(false);
     expect(screen.getByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+  });
+
+  it('drops the kind notice once the kind is changed on the Intake step', async () => {
+    // The person chose supply (no reason stored); the quote says service.
+    let saved: Record<string, unknown> = { requirement_kind: 'supply', requirement_kind_reason: null };
+    server.use(
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse(saved))),
+      noEstimate,
+      http.get(`${API}/quotes`, () => HttpResponse.json({
+        quotes: [{
+          quote_id: 'q1', status: 'completed', filename: 'a.pdf', intake_id: 'PR-1',
+          extracted_data: {
+            vendor_name: 'X', currency: 'USD', line_items: [], confidence_score: 1,
+            requirement_kind: 'service', requirement_kind_reason: 'Annual subscription.',
+          },
+        }],
+        total: 1,
+      })),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        saved = { ...saved, ...(await request.json() as Record<string, unknown>) };
+        return HttpResponse.json(intakeResponse(saved));
+      }),
+    );
+    // As in the app, a loaded intake is not refetched on its own for a while.
+    renderRoute('/new/PR-1/items', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+    // A checklist preview loaded on an earlier visit to the Generate step.
+    qc.setQueryData(['intake', 'PR-1', 'checklist'], { entries: [] });
+    const user = userEvent.setup();
+
+    expect(await screen.findByText(/the quote looks like a service/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: /change this on the intake step/i }));
+    await user.selectOptions(await screen.findByLabelText(/requirement kind/i), 'service');
+    await user.click(screen.getByLabelText(/no period of performance/i));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByText('a.pdf')).toBeInTheDocument();
+    expect(saved.requirement_kind).toBe('service');
+    expect(screen.queryByText(/the quote looks like a/i)).not.toBeInTheDocument();
+    expect(qc.getQueryState(['intake', 'PR-1', 'checklist'])?.isInvalidated).toBe(true);
   });
 });
 
@@ -463,5 +624,58 @@ describe('NewProcurement — Generate step', () => {
     expect(await screen.findByText(/independent cost estimate/i)).toBeInTheDocument();
     expect(await screen.findByText('Not priced')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled();
+  });
+
+  it('previews the checklist for the intake as edited after going back', async () => {
+    // A realistic backend: the checklist follows the saved intake.
+    let saved: Record<string, unknown> = { current_step: 5, is_sole_source: false };
+    let checklistCalls = 0;
+    server.use(
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(intakeResponse(saved))),
+      estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        saved = { ...saved, ...(await request.json() as Record<string, unknown>) };
+        return HttpResponse.json(intakeResponse(saved));
+      }),
+      http.get(`${API}/intake/PR-1/checklist`, () => {
+        checklistCalls += 1;
+        return HttpResponse.json({ entries: [saved.is_sole_source
+          ? { key: 'sole_source', title: 'Sole source justification', source: 'generated', applies: true, status: 'will_generate' }
+          : { key: 'sole_source', title: 'Sole source justification', source: 'generated', applies: false,
+            status: 'not_applicable', reason: 'Not a sole-source procurement' }] });
+      }),
+    );
+    // As in the app, a loaded preview is not refetched on its own for a while.
+    renderRoute('/new/PR-1/generate', new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    }));
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole('heading', { name: 'Not applicable' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^back$/i }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Sole source' }));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Will be generated' })).toBeInTheDocument();
+    expect(screen.queryByText(/not a sole-source procurement/i)).not.toBeInTheDocument();
+    expect(checklistCalls).toBe(2);
+  });
+
+  it('sends only the intake and the PDF choice when generating', async () => {
+    let body: unknown = null;
+    server.use(
+      intakeHandler({ current_step: 5, is_sole_source: true }),
+      estimateHandler(makeEstimate({ lines: [makePricedLine()] })),
+      http.post(`${API}/packages/generate`, async ({ request }) => {
+        body = await request.json();
+        // Only the request matters here; a refusal keeps the test inside the wizard.
+        return HttpResponse.json({ detail: 'The cost estimate is not ready.' }, { status: 409 });
+      }),
+    );
+    renderRoute('/new/PR-1/generate');
+
+    await userEvent.click(await screen.findByRole('button', { name: /^generate$/i }));
+
+    await waitFor(() => expect(body).toEqual({ intake_id: 'PR-1', convert_to_pdf: true }));
   });
 });

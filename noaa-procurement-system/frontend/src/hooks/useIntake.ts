@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { intakeApi, CreateIntakeRequest, UpdateIntakeRequest } from '@/api/intake';
 import { estimateKey } from './estimateKey';
 import { intakesKey } from './useIntakes';
+import { packagesKey } from './usePackages';
 
 export const intakeKey = (id: string) => ['intake', id] as const;
 
@@ -36,6 +37,8 @@ export function useUpdateIntake(id: string) {
     onSuccess: (updated) => {
       qc.setQueryData(intakeKey(id), updated);
       qc.invalidateQueries({ queryKey: intakesKey });
+      // Which checklist items apply follows the saved intake.
+      qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
     },
   });
 }
@@ -49,6 +52,35 @@ export function useDeleteIntake() {
       qc.removeQueries({ queryKey: intakeKey(id) });
       // The backend deletes the estimate with its intake.
       qc.removeQueries({ queryKey: estimateKey(id) });
+    },
+  });
+}
+
+export const checklistPreviewKey = (id: string) => ['intake', id, 'checklist'] as const;
+
+/** Which checklist items apply to the intake as saved. */
+export function useChecklistPreview(id: string | undefined) {
+  return useQuery({
+    queryKey: checklistPreviewKey(id ?? ''),
+    queryFn: () => intakeApi.getChecklistPreview(id!),
+    enabled: !!id,
+  });
+}
+
+export function useSetChecklistProvided(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { key: string; provided: boolean; note?: string | null }) =>
+      intakeApi.setChecklistProvided(id, vars.key, { provided: vars.provided, note: vars.note ?? null }),
+    onSuccess: (updated) => {
+      qc.setQueryData(intakeKey(id), updated);
+      qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
+      // Packages merge the ticks on read. Returning the refetch keeps the
+      // mutation pending until the package on screen shows the new status.
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: packagesKey }),
+        qc.invalidateQueries({ queryKey: ['package'] }),
+      ]);
     },
   });
 }

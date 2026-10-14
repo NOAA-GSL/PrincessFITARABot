@@ -24,7 +24,7 @@ def _data(**overrides) -> dict:
     data = {
         "requisition_number": "PR-IGCE-2",
         "procurement_name": "Rack servers",
-        "requirement_type": "IT",
+        "requirement_kind": "supply", "is_it_purchase": True,
         "basis_of_estimate": "Two servers for the lab.",
         "vendor_name": "Acme Reseller",
         "quote_number": "Q-77",

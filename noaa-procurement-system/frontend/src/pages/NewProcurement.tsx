@@ -1,11 +1,16 @@
 import { isAxiosError } from 'axios';
 import { Link, Navigate, useNavigate, useParams, useLocation } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
-import { useIntake, useCreateIntake, useUpdateIntake } from '@/hooks/useIntake';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useIntake, useCreateIntake, useUpdateIntake, intakeKey, checklistPreviewKey,
+} from '@/hooks/useIntake';
+import { intakesKey } from '@/hooks/useIntakes';
 import { useEstimate, useEstimateMutations } from '@/hooks/useEstimate';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { useQuote } from '@/hooks/useQuotes';
 import { quoteHasPrices } from '@/lib/priceBasis';
+import { reportMutationError } from '@/lib/queryClient';
 import { StepIndicator } from '@/components/wizard/StepIndicator';
 import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
 import { ComplianceForm, ComplianceFormValues } from '@/components/wizard/ComplianceForm';
@@ -35,6 +40,7 @@ export default function NewProcurement() {
   const navigate = useNavigate();
   const step = stepFromPath(location.pathname);
 
+  const qc = useQueryClient();
   const intakeQuery = useIntake(intakeId);
   const estimateQuery = useEstimate(intakeId);
   const createIntake = useCreateIntake();
@@ -75,25 +81,43 @@ export default function NewProcurement() {
   }
 
   async function handleIntakeSubmit(values: IntakeFormValues) {
-    const { requisition_number, procurement_name, contract_type, requirement_type, ...rest } = values;
+    const {
+      requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason, ...rest
+    } = values;
     try {
       let id = intakeId;
       if (!id) {
+        // A kind sent here is stored as the person's choice, so only a kind
+        // they picked goes with the create; otherwise the backend suggests one
+        // from the title and the update below carries the form's suggestion.
         const created = await createIntake.mutateAsync({
-          requisition_number, procurement_name, contract_type, requirement_type,
+          requisition_number, procurement_name, contract_type,
+          ...(requirement_kind_reason === null ? { requirement_kind } : {}),
         });
         id = created.id;
       }
       // Update with optional fields + advance step. Call intakeApi directly because the
       // useUpdateIntake hook is bound to the URL intakeId, which may not exist yet on a fresh create.
-      await intakeApi.update(id, {
+      // The kind and its reason travel together: the backend sets the reason to
+      // whatever this update carries (null = the person chose).
+      const updated = await intakeApi.update(id, {
         ...rest,
-        requisition_number, procurement_name, contract_type, requirement_type,
+        requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason,
         current_step: 2,
+      }).catch((err: unknown) => {
+        // A direct call never reaches the mutation cache's onError.
+        reportMutationError(err);
+        throw err;
       });
+      // What useUpdateIntake does on success: later steps read the intake from
+      // the cache, and the intakes list and the checklist preview follow the
+      // saved intake.
+      qc.setQueryData(intakeKey(id), updated);
+      qc.invalidateQueries({ queryKey: intakesKey });
+      qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
       navigate(currentStepToUrl(id, 2));
     } catch {
-      // mutation onError handles toast
+      // Already reported: the create by its mutation's onError, the update above.
     }
   }
 
@@ -155,7 +179,7 @@ export default function NewProcurement() {
     }
   }
 
-  async function handleGenerate(flags: { include_sole_source: boolean; convert_to_pdf: boolean }) {
+  async function handleGenerate(flags: { convert_to_pdf: boolean }) {
     if (!intakeId) return;
     try {
       const pkg = await packagesApi.generate({ intake_id: intakeId, ...flags });
@@ -190,10 +214,11 @@ export default function NewProcurement() {
           isSubmitting={createIntake.isPending || updateIntake.isPending}
         />
       )}
-      {step === 2 && (
+      {step === 2 && intake && (
         <ItemsStep
           intakeId={intakeId!}
-          selectedQuoteId={intake?.data.quote_id ?? null}
+          intake={intake.data}
+          selectedQuoteId={intake.data.quote_id ?? null}
           hasEstimate={!!estimate}
           onQuoteSelected={handleQuoteSelected}
           onEnterByHand={handleEnterByHand}
@@ -223,6 +248,7 @@ export default function NewProcurement() {
       )}
       {step === 5 && intake && (
         <GenerateStep
+          intakeId={intakeId!}
           intake={intake.data}
           onBack={() => navigate(currentStepToUrl(intakeId!, 4))}
           onGenerate={handleGenerate}

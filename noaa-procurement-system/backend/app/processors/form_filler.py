@@ -103,12 +103,9 @@ class NOAAFormFiller:
             self._set_cell(summary, "C9", tm.get("name", ""))
             self._set_cell(summary, "C10", tm.get("phone", ""))
 
-            # Period of performance ("N/A" when the procurement has none)
-            if self.data.get("no_period_of_performance"):
-                pop = "N/A"
-            else:
-                pop = f"{self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}"
-            self._set_cell(summary, "C12", pop)
+            # Period of performance: dates for a service, N/A plus the delivery
+            # date for a supply.
+            self._set_cell(summary, "C12", self._period_text())
 
             # Basis for estimate. A package priced from the vendor quote says
             # so first, ahead of anything the person wrote.
@@ -123,13 +120,11 @@ class NOAAFormFiller:
 
             # Fill line items into Base Year section, expanding rows when needed
             base_year = wb["Base Year"]
-            if self.data.get("no_period_of_performance"):
-                base_year_label = "BASE YEAR: N/A"
+            if self._period_applies():
+                start, end = self.data.get("base_year_start"), self.data.get("base_year_end")
+                base_year_label = f"BASE YEAR: {start} - {end}" if start and end else "BASE YEAR: TBD"
             else:
-                base_year_label = (
-                    f"BASE YEAR: {self.data.get('base_year_start', '')} - "
-                    f"{self.data.get('base_year_end', '')}"
-                )
+                base_year_label = "BASE YEAR: N/A"
             self._set_cell(base_year, "B2", base_year_label)
             self._fill_igce_line_items(base_year)
 
@@ -143,16 +138,13 @@ class NOAAFormFiller:
 
     def _select_igce_section(self) -> str:
         """Pick which IGCE Base Year section the line items belong in."""
-        requirement_type = self.data.get("requirement_type", "IT")
         product_desc = (self.data.get("product_description") or "").lower()
-
-        if requirement_type == "Supplies":
-            return "supplies"
-        if requirement_type == "Services":
-            return "other"
-        if "software" in product_desc or "subscription" in product_desc or "license" in product_desc:
+        is_software = any(w in product_desc for w in ("software", "subscription", "license", "licence", "saas"))
+        if self._is_service():
+            return "software" if is_software else "other"
+        if is_software:
             return "software"
-        return "equipment"
+        return "equipment" if self._is_it_for_508() else "supplies"
 
     def _fill_igce_line_items(self, sheet) -> None:
         """Populate quote line items into the chosen Base Year section.
@@ -325,7 +317,7 @@ class NOAAFormFiller:
 
     def _templated_purpose(self) -> str:
         name = self.data.get("procurement_name", "")
-        rt = self.data.get("requirement_type", "IT")
+        rt = self._narrative_variant()
         templates = {
             "IT": (
                 f"Procure {name} to support mission-critical IT infrastructure "
@@ -379,8 +371,7 @@ class NOAAFormFiller:
 
     def _templated_technical_specs(self) -> str:
         name = self.data.get("procurement_name", "")
-        rt = self.data.get("requirement_type", "IT")
-        if rt == "IT":
+        if self._narrative_variant() == "IT":
             return (
                 f"**{name} Technical Requirements:**\n\n"
                 "**Software/System Requirements:**\n"
@@ -536,7 +527,7 @@ class NOAAFormFiller:
                 "[Insert justification here]": background_text,
                 # "[Insert technical specifications here]" handled separately
                 # below so the quote items can render as a table, not text.
-                "[Insert delivery date here]": self.data.get("delivery_schedule", ""),
+                "[Insert delivery date here]": self.data.get("delivery_schedule") or "TBD",
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().astimezone().strftime("%B %d, %Y"),
                 "Insert date here": datetime.now().astimezone().strftime("%B %d, %Y"),
@@ -665,11 +656,11 @@ class NOAAFormFiller:
             # --- Build derived values ---
             procurement_name = self.data.get("procurement_name", "")
             requisition_number = self.data.get("requisition_number", "")
-            # Procurements with no period of performance render PoP fields as
-            # "N/A"; otherwise use the actual base-year dates.
-            no_pop = bool(self.data.get("no_period_of_performance"))
-            base_year_start = "N/A" if no_pop else self.data.get("base_year_start", "")
-            base_year_end = "N/A" if no_pop else self.data.get("base_year_end", "")
+            # A supply, or a service with the override, has no period of performance.
+            period_applies = self._period_applies()
+            # The intake stores a missing date as null, hence `or`.
+            base_year_start = (self.data.get("base_year_start") or "") if period_applies else "N/A"
+            base_year_end = (self.data.get("base_year_end") or "") if period_applies else "N/A"
 
             # Procurement integrity: the reselling vendor may only be named on
             # sole-source justifications. On competitive procurements we use the
@@ -702,8 +693,8 @@ class NOAAFormFiller:
 
             # Calculate approval date (2 weeks before start); no start date
             # means there is nothing to anchor to, so render "N/A".
-            approval_date = "N/A" if no_pop else base_year_start
-            if not no_pop:
+            approval_date = base_year_start if period_applies else "N/A"
+            if period_applies:
                 for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
                     try:
                         # Calendar-date arithmetic only; no time-of-day or zone involved.
@@ -852,10 +843,10 @@ class NOAAFormFiller:
         office_abbrev = defaults.office().get("abbreviation") or "the organization"
         period_start = self.data.get("base_year_start") or ""
         period_end = self.data.get("base_year_end") or ""
-        if self.data.get("no_period_of_performance"):
-            period = "N/A"
-        else:
+        if self._period_applies():
             period = f"{period_start} through {period_end}" if (period_start and period_end) else (period_start or "TBD")
+        else:
+            period = "N/A"
         estimated_value = self.data.get("estimated_value") or ""
         is_renewal = self.data.get("is_renewal")
         renewal_context = "This is a renewal of an existing contract." if is_renewal else "This is a new acquisition."
@@ -1045,7 +1036,7 @@ class NOAAFormFiller:
                 "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
                 "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
                 "[ESTIMATED_VALUE]": f"${self.data.get('estimated_value', '')}",
-                "[DELIVERY_DATE]": self.data.get("delivery_schedule", ""),
+                "[DELIVERY_DATE]": self.data.get("delivery_schedule") or "TBD",
                 "[SOLE_SOURCE_RATIONALE]": self.data.get("sole_source_rationale", ""),
                 "[RATIONALE_JUSTIFICATION]": rationale_justification,
                 "[DATE]": datetime.now().astimezone().strftime("%m/%d/%Y"),
@@ -1058,7 +1049,7 @@ class NOAAFormFiller:
                 "<Office Name>": office.get("name", ""),
                 "<Abbreviation>": office.get("abbreviation", ""),
                 "<Estimated Value from quote>": f"${self.data.get('estimated_value', '')}",
-                "<Expected Delivery date from quote>": self.data.get("delivery_schedule", ""),
+                "<Expected Delivery date from quote>": self.data.get("delivery_schedule") or "TBD",
                 "<Task Manager Name>": tm.get("name", ""),
                 "<Task Manager Title>": tm.get("title", ""),
             }
@@ -1130,15 +1121,38 @@ class NOAAFormFiller:
 
         return justifications.get(rationale_type, justifications["2"])
 
-    def _is_it_for_508(self) -> bool:
-        """User's explicit IT-or-not answer for Section 508.
+    # ---- Service / supply classification ----------------------------------
+    # A service has a period of performance (unless the person overrides it);
+    # a supply has a delivery date. IT-or-not is the separate is_it_purchase flag.
 
-        Falls back to requirement_type == 'IT' when the explicit flag is unset.
-        """
-        explicit = self.data.get("is_it_purchase")
-        if explicit is not None:
-            return bool(explicit)
-        return self.data.get("requirement_type") == "IT"
+    def _is_service(self) -> bool:
+        return self.data.get("requirement_kind") == "service"
+
+    def _period_applies(self) -> bool:
+        """A service without the 'no period of performance' override."""
+        return self._is_service() and not self.data.get("no_period_of_performance")
+
+    def _delivery_text(self) -> str:
+        return f"Estimated delivery: {self.data.get('delivery_schedule') or 'TBD'}"
+
+    def _period_text(self) -> str:
+        """Period of performance as the IGCE Summary and the Package Summary print it."""
+        if not self._is_service():
+            return f"N/A, estimated delivery {self.data.get('delivery_schedule') or 'TBD'}"
+        if self.data.get("no_period_of_performance"):
+            return "N/A"
+        start, end = self.data.get("base_year_start"), self.data.get("base_year_end")
+        return f"{start} to {end}" if start and end else "TBD"
+
+    def _narrative_variant(self) -> str:
+        """Boilerplate family for the Statement of Need: IT, Services or Supplies."""
+        if self._is_it_for_508():
+            return "IT"
+        return "Services" if self._is_service() else "Supplies"
+
+    def _is_it_for_508(self) -> bool:
+        """The person's IT-or-not answer. Unset counts as not IT."""
+        return bool(self.data.get("is_it_purchase"))
 
     def _is_it_for_fitara(self) -> bool:
         """IT determination for FITARA.
@@ -1146,9 +1160,7 @@ class NOAAFormFiller:
         Per FITARA policy, support/service contracts count as IT for FITARA
         even when the requester marks them non-IT for Section 508 purposes.
         """
-        if self._is_it_for_508():
-            return True
-        return self.data.get("requirement_type") == "Services"
+        return self._is_it_for_508() or self._is_service()
 
     def fill_section_508(self) -> Path | None:
         """Fill Section 508 checklist PDF."""
@@ -1254,7 +1266,8 @@ class NOAAFormFiller:
 
         Returns any of "Software", "Hardware", "Services" whose keywords appear
         in the procurement name / product description / line items, plus a
-        requirement_type signal. Falls back to Software for IT, else Hardware.
+        requirement_kind signal. A service always includes Services; a supply
+        with no Software or Hardware match is Hardware.
         """
         parts = [
             self.data.get("procurement_name") or "",
@@ -1274,14 +1287,11 @@ class NOAAFormFiller:
         if any(k in text for k in self._NOAALINK_SERVICES_KW):
             cats.append("Services")
 
-        rt = (self.data.get("requirement_type") or "").strip()
-        if rt == "Supplies" and "Hardware" not in cats:
+        if self._is_service():
+            if "Services" not in cats:
+                cats.append("Services")
+        elif "Software" not in cats and "Hardware" not in cats:
             cats.append("Hardware")
-        if rt == "Services" and "Services" not in cats:
-            cats.append("Services")
-
-        if not cats:
-            cats.append("Software" if self._is_it_for_508() else "Hardware")
         return cats
 
     def _noaalink_categories(self) -> set:
@@ -1538,9 +1548,12 @@ class NOAAFormFiller:
             is_it = self._is_it_for_fitara()
             estimated_value = self.data.get("estimated_value", "")
 
-            # Build period of performance string. Procurements with no period
-            # of performance (e.g. one-time hardware buys) render "N/A".
-            if self.data.get("no_period_of_performance"):
+            # Period of performance: a service prints its dates (or N/A with the
+            # override); a supply prints the estimated delivery date, as the
+            # Requirements Package Checklist asks.
+            if not self._is_service():
+                pop = self._delivery_text()
+            elif self.data.get("no_period_of_performance"):
                 pop = "N/A"
             else:
                 pop_start = self.data.get("base_year_start", "")
@@ -1927,7 +1940,7 @@ class NOAAFormFiller:
 - **Contact:** {self.data.get('contact_name', '')} ({self.data.get('contact_email', '')})
 - **Office:** {self.data.get('office', '')}
 - **Estimated Value:** ${self.data.get('estimated_value', '')}
-- **Period of Performance:** {self.data.get('base_year_start', '')} to {self.data.get('base_year_end', '')}
+- **Period of Performance:** {self._period_text()}
 
 ---
 

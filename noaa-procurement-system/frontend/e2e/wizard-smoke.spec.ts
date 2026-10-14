@@ -39,7 +39,11 @@ const INTAKE_NO_QUOTE = {
     requisition_number: INTAKE_ID,
     procurement_name: 'E2E Procurement',
     contract_type: 'FFP',
-    requirement_type: 'IT',
+    // A supply (nothing in the title says service), so it needs a delivery date.
+    requirement_kind: 'supply',
+    requirement_kind_reason: 'No service period or service terms found.',
+    is_it_purchase: true,
+    delivery_schedule: '2026-07-01',
     is_sole_source: false,
   },
   created_at: '2026-05-03T00:00:00',
@@ -89,17 +93,40 @@ const ESTIMATE_PRICED = {
   ready: true,
 };
 
+const SON_URL = `/api/files/packages/${PKG_ID}/Statement_Of_Need.pdf`;
+
 const PACKAGE_RESPONSE = {
   id: PKG_ID,
   intake_id: INTAKE_ID,
   requisition_number: INTAKE_ID,
   procurement_name: 'E2E Procurement',
   status: 'completed',
-  documents: [],
+  documents: [{
+    name: 'Statement of Need', filename: 'Statement_Of_Need.pdf', file_type: 'pdf',
+    file_size: 2048, download_url: SON_URL, generated_at: '2026-05-03T00:01:00',
+  }],
   validation_issues: [],
   validation_warnings: [],
   created_at: '2026-05-03T00:01:00',
   download_url: `/api/packages/${PKG_ID}/download`,
+  // The Requirements Package Checklist as it stood at generation.
+  checklist: [
+    {
+      key: 'requirements_document', title: 'Requirements document', source: 'generated', applies: true,
+      status: 'generated', document_name: 'Statement of Need', download_url: SON_URL,
+    },
+    {
+      key: 'eo_14222', title: 'EO 14222 approval information', source: 'external', applies: true,
+      status: 'needed',
+    },
+  ],
+};
+
+// The same items before generation, as GET /intake/{id}/checklist previews them.
+const CHECKLIST_PREVIEW = {
+  entries: PACKAGE_RESPONSE.checklist.map((e) => (
+    e.source === 'generated' ? { ...e, status: 'will_generate', download_url: null } : e
+  )),
 };
 
 // The backend cannot research prices itself here, so they are entered by hand.
@@ -113,12 +140,17 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   let quoteSelected = false;
   // null until seeded; then the seeded estimate; then the priced one
   let estimate: typeof ESTIMATE_SEEDED | null = null;
+  // What the app sent, to check the kind fields and the generate request.
+  let createBody: Record<string, unknown> | null = null;
+  const intakeUpdates: Record<string, unknown>[] = [];
+  const generateBodies: unknown[] = [];
 
   // ----- Mock backend -----
   await page.route('**/api/health', (route) => route.fulfill({ status: 200, json: HEALTH_MANUAL }));
 
   await page.route('**/api/intake', async (route, req) => {
     if (req.method() === 'POST') {
+      createBody = req.postDataJSON();
       await route.fulfill({ status: 200, json: INTAKE_NO_QUOTE });
       return;
     }
@@ -128,11 +160,18 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   await page.route(`**/api/intake/${INTAKE_ID}`, async (route, req) => {
     if (req.method() === 'PUT' || req.method() === 'PATCH') {
       const body = JSON.parse(req.postData() ?? '{}');
+      intakeUpdates.push(body);
       if (body.quote_id) quoteSelected = true;
       await route.fulfill({ status: 200, json: quoteSelected ? INTAKE_WITH_QUOTE : INTAKE_NO_QUOTE });
       return;
     }
     await route.fulfill({ status: 200, json: quoteSelected ? INTAKE_WITH_QUOTE : INTAKE_NO_QUOTE });
+  });
+  // The checklist preview for the Generate step. A glob has to match the whole
+  // URL, so the intake route above does not answer this one; and of two routes
+  // that match, the one registered last wins.
+  await page.route(`**/api/intake/${INTAKE_ID}/checklist`, async (route) => {
+    await route.fulfill({ status: 200, json: CHECKLIST_PREVIEW });
   });
 
   await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
@@ -157,7 +196,8 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   await page.route(`**/api/quotes/${QUOTE_ID}/analyze`, async (route) => {
     await route.fulfill({ status: 200, json: QUOTE_ANALYZED });
   });
-  await page.route('**/api/packages/generate', async (route) => {
+  await page.route('**/api/packages/generate', async (route, req) => {
+    generateBodies.push(req.postDataJSON());
     await route.fulfill({ status: 200, json: PACKAGE_RESPONSE });
   });
   await page.route(`**/api/packages/${PKG_ID}`, async (route) => {
@@ -172,10 +212,25 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
 
   await page.getByLabel(/requisition/i).fill(INTAKE_ID);
   await page.getByLabel(/procurement name/i).fill('E2E Procurement');
+  // Nothing in the title says service, so the kind is suggested as a supply,
+  // and a supply cannot leave the step without a delivery date.
+  await expect(page.getByLabel(/requirement kind/i)).toHaveValue('supply');
+  await page.getByRole('button', { name: /next/i }).click();
+  await expect(page.getByText('Delivery date is required for a supply')).toBeVisible();
+  await page.getByLabel(/delivery date/i).fill('2026-07-01');
   await page.getByRole('button', { name: /next/i }).click();
 
   // Step 2 (Items) — quotes are stubbed via the API; "Use this quote" seeds the estimate.
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/items`));
+  // The kind is still only the suggestion, so the create leaves it to the
+  // backend and the update that follows carries it with its reason.
+  expect(createBody).toMatchObject({ requisition_number: INTAKE_ID });
+  expect(createBody).not.toHaveProperty('requirement_kind');
+  expect(intakeUpdates[0]).toMatchObject({
+    requirement_kind: 'supply',
+    requirement_kind_reason: 'No service period or service terms found.',
+    delivery_schedule: '2026-07-01',
+  });
   await page.getByRole('button', { name: /use this quote/i }).click();
 
   // Step 3 (Estimate) — Next is blocked until the line has an independent source.
@@ -194,12 +249,25 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/compliance`));
   await page.getByRole('button', { name: /^next$/i }).click();
 
-  // Step 5 (Generate)
+  // Step 5 (Generate) — the checklist preview says what the package will hold.
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/generate`));
+  await expect(page.getByRole('heading', { name: 'This package will include' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Will be generated' })).toBeVisible();
+  await expect(page.getByText('Requirements document')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'You will need to provide' })).toBeVisible();
+  await expect(page.getByText('EO 14222 approval information')).toBeVisible();
   await page.getByRole('button', { name: /^generate$/i }).click();
 
   // Land on PackageDetails
   await expect(page).toHaveURL(new RegExp(`/packages/${PKG_ID}`));
   await expect(page.getByText('E2E Procurement').first()).toBeVisible();
   await expect(page.getByText(`Requisition #${INTAKE_ID}`).first()).toBeVisible();
+  // Which documents to make is the backend's call: the request names the intake only.
+  expect(generateBodies).toEqual([{ intake_id: INTAKE_ID, convert_to_pdf: true }]);
+
+  // The Checklist card: a generated row can be downloaded, an outside row marked.
+  await expect(page.getByRole('heading', { name: /requirements package checklist/i })).toBeVisible();
+  await expect(page.getByText('Requirements document')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download Statement of Need' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Mark provided: EO 14222 approval information' })).toBeVisible();
 });
