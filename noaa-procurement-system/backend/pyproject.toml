@@ -30,7 +30,7 @@ dev = [
     # minor versions (0.16 added import sorting, pyupgrade, pylint, datetime
     # and async rules), so the cap is what keeps CI lint stable. Raise it
     # deliberately and fix or ignore whatever the new defaults surface.
-    "ruff>=0.16,<0.17",
+    "ruff>=0.16,<0.18",
     "mypy>=1.8.0",
 ]
 
