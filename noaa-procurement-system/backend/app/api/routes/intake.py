@@ -24,6 +24,7 @@ from app.models import (
     IntakeUpdate,
     SuccessResponse,
 )
+from app.models.intake import CLEARABLE_FIELDS
 from app.research import mode
 
 router = APIRouter()
@@ -226,13 +227,19 @@ async def update_intake(
     # Ticks are managed only by PATCH /intake/{id}/checklist/{key}.
     update_data.pop("checklist_provided", None)
     for key, value in update_data.items():
-        if value is not None:
+        if value is not None or key in CLEARABLE_FIELDS:
             data[key] = value
 
     # The reason belongs to the kind: an update that sets the kind also sets the
     # reason to what it carries, and None (or absent) means the person chose.
     if update_data.get("requirement_kind") is not None:
         data["requirement_kind_reason"] = update_data.get("requirement_kind_reason")
+
+    # Same rule for the sourcing codes: an update that carries a code carries
+    # its reason too, and none means the person set it.
+    for field in CLEARABLE_FIELDS:
+        if field in update_data:
+            data[f"{field}_reason"] = update_data.get(f"{field}_reason")
 
     # The opt-out is a decision about one quote. Choosing another one ends it
     # unless the same update opts out again.
