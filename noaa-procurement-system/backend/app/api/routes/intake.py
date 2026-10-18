@@ -226,7 +226,10 @@ async def update_intake(
     update_data = request.model_dump(exclude_unset=True)
     # Ticks are managed only by PATCH /intake/{id}/checklist/{key}.
     update_data.pop("checklist_provided", None)
+    code_reasons = {f"{field}_reason" for field in CLEARABLE_FIELDS}
     for key, value in update_data.items():
+        if key in code_reasons:
+            continue  # set below, only alongside its code
         if value is not None or key in CLEARABLE_FIELDS:
             data[key] = value
 
@@ -236,10 +239,13 @@ async def update_intake(
         data["requirement_kind_reason"] = update_data.get("requirement_kind_reason")
 
     # Same rule for the sourcing codes: an update that carries a code carries
-    # its reason too, and none means the person set it.
+    # its reason too, and none means the person set it. A reason without its
+    # code is ignored, and a cleared code has no reason.
     for field in CLEARABLE_FIELDS:
         if field in update_data:
-            data[f"{field}_reason"] = update_data.get(f"{field}_reason")
+            data[f"{field}_reason"] = (
+                update_data.get(f"{field}_reason") if data.get(field) else None
+            )
 
     # The opt-out is a decision about one quote. Choosing another one ends it
     # unless the same update opts out again.
