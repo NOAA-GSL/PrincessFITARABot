@@ -50,3 +50,17 @@ def test_extracted_quote_data_tolerates_a_bad_requirement_kind_reason():
     assert ExtractedQuoteData().requirement_kind_reason is None
     for junk in (5, ["a"], {"a": 1}, True):
         assert ExtractedQuoteData(requirement_kind_reason=junk).requirement_kind_reason is None
+
+
+def test_extraction_prompt_asks_for_each_line_items_manufacturer():
+    prompt = LLMProvider._get_extraction_prompt(None)
+    assert "- manufacturer:" in prompt
+
+
+def test_line_item_keeps_a_manufacturer():
+    from app.models.quote import LineItem
+
+    item = LineItem(description="UPS", unit_price=1.0, total=1.0, manufacturer=" APC ")
+    assert item.manufacturer == "APC"
+    assert LineItem(description="x", unit_price=1, total=1, manufacturer="  ").manufacturer is None
+    assert LineItem(description="x", unit_price=1, total=1, manufacturer=7).manufacturer is None

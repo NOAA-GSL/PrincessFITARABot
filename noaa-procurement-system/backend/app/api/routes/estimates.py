@@ -139,10 +139,14 @@ def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
         except (TypeError, ValueError):
             quantity = 1
         part_number = item.get("part_number")
+        manufacturer = item.get("manufacturer")
         lines.append(EstimateLine(
             id=_new_id(),
             description=description,
             part_number=str(part_number) if part_number not in (None, "") else None,
+            manufacturer=(
+                manufacturer.strip() if isinstance(manufacturer, str) and manufacturer.strip() else None
+            ),
             quantity=quantity,
             quote_item_index=index - 1,
         ))

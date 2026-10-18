@@ -126,6 +126,9 @@ Required fields:
       in a column labeled "ITEM", "Item", "Item #", "Item No.", "Part #",
       "Part No.", "SKU", "Catalog #", or "Model" and is distinct from the
       description. Use null if the quote has no such identifier for the line.
+    - manufacturer: The company that makes the item (often a "Mfr",
+      "Manufacturer" or "Brand" column, or the brand at the start of the
+      description). Use null if the quote does not say.
     - description: The item description
     - quantity: Quantity as a number
     - unit_price: Unit price as a number (no currency symbols)

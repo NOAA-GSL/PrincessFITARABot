@@ -12,6 +12,17 @@ class LineItem(BaseModel):
     unit_price: float
     total: float
     part_number: str | None = None
+    # Who makes the item, when the quote says (a brand or manufacturer
+    # column, or the start of the description). Used for the SAM check.
+    manufacturer: str | None = None
+
+    @field_validator("manufacturer", mode="before")
+    @classmethod
+    def _normalize_manufacturer(cls, value: object) -> str | None:
+        # From a model reply: anything but a non-blank string is dropped.
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
 
 
 class ExtractedQuoteData(BaseModel):

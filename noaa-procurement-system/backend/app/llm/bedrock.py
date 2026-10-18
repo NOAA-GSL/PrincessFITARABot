@@ -105,6 +105,7 @@ class BedrockProvider(LLMProvider):
                 unit_price=float(item.get("unit_price", 0)),
                 total=float(item.get("total", 0)),
                 part_number=item.get("part_number"),
+                manufacturer=item.get("manufacturer"),
             ))
 
         return ExtractedQuoteData(
