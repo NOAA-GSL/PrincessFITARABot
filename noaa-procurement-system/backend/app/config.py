@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # effect only when the LLM provider supports search (Gemini on Vertex AI).
     RESEARCH_MODE: str = "agent"
 
+    # SAM.gov Entity API key for the sourcing checks (manufacturer and vendor
+    # registration). Use a federal user's key: a non-federal key without a SAM
+    # role allows only 10 requests a day. Unset means the SAM checks are skipped.
+    SAM_API_KEY: str | None = None
+
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
     UPLOAD_DIR: str = "/app/uploads"

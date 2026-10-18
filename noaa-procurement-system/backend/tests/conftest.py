@@ -17,10 +17,13 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
     Without this the mode would depend on whichever LLM provider the local
     ``.env`` happens to configure. Redirect lookups are switched off as well so
-    no test reaches the network.
+    no test reaches the network. SAM lookups and sourcing suggestions are off too.
     """
     monkeypatch.setattr("app.research.mode.effective_research_mode", lambda: "manual")
     monkeypatch.setattr("app.research.findings.resolve_redirect", lambda uri: None)
+    # Sourcing: no SAM key and no LLM unless a test supplies fakes.
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: None)
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: None)
 
 
 @pytest.fixture
