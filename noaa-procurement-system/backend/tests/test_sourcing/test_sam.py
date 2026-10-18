@@ -1,0 +1,160 @@
+"""SAM Entity API client: matching, parsing, errors, key hygiene."""
+import logging
+
+import httpx
+import pytest
+
+from app.sourcing import sam
+
+KEY = "secret-key-123"
+
+
+def _record(name, uei, dba=None, naics=()):
+    return {
+        "entityRegistration": {
+            "legalBusinessName": name, "dbaName": dba, "ueiSAM": uei,
+            "registrationStatus": "Active", "registrationExpirationDate": "2027-03-01",
+        },
+        "assertions": {"goodsAndServices": {"naicsList": [
+            {"naicsCode": code, "sbaSmallBusiness": small} for code, small in naics
+        ]}},
+    }
+
+
+def _client(handler):
+    return sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+def _by_name(records_by_param):
+    """A handler answering legalBusinessName / dbaName queries from a dict."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        for param in ("legalBusinessName", "dbaName"):
+            if param in params:
+                return httpx.Response(200, json={"totalRecords": 0, "entityData": records_by_param.get(param, [])})
+        return httpx.Response(400)
+    return handler
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("APC, Inc.", "apc"), ("Schneider Electric IT Corporation", "schneider electric it"),
+    ("ACME LLC", "acme"), ("  Dell   Technologies Co ", "dell technologies"), ("L.L.Bean", "l l bean"),
+])
+def test_normalise(raw, expected):
+    assert sam.normalise(raw) == expected
+
+
+async def test_one_exact_match_is_registered():
+    client = _client(_by_name({"legalBusinessName": [
+        _record("APC Inc", "UEI000000001", naics=[("335999", "Y"), ("423430", "N")]),
+        _record("APC Logistics LLC", "UEI000000002"),
+    ]}))
+    finding = await client.lookup("APC")
+    assert finding.match == "registered"
+    assert [e.uei for e in finding.candidates] == ["UEI000000001"]
+    assert finding.candidates[0].small_naics == ["335999"]
+    assert finding.candidates[0].expiration_date == "2027-03-01"
+
+
+async def test_a_dba_name_counts_as_exact():
+    client = _client(_by_name({"dbaName": [_record("Zeta Holdings LLC", "UEI000000003", dba="Zeta")]}))
+    finding = await client.lookup("Zeta")
+    assert finding.match == "registered" and finding.candidates[0].dba_name == "Zeta"
+
+
+async def test_partial_matches_only_are_ambiguous_top_three():
+    records = [_record(f"Acme Part {i} LLC", f"UEI00000001{i}") for i in range(5)]
+    finding = await _client(_by_name({"legalBusinessName": records})).lookup("Acme")
+    assert finding.match == "ambiguous" and len(finding.candidates) == 3
+
+
+async def test_two_exact_matches_are_ambiguous():
+    records = [_record("Acme LLC", "UEI000000021"), _record("ACME Inc.", "UEI000000022")]
+    finding = await _client(_by_name({"legalBusinessName": records})).lookup("Acme")
+    assert finding.match == "ambiguous" and len(finding.candidates) == 2
+
+
+async def test_the_same_entity_from_both_queries_counts_once():
+    record = _record("Acme LLC", "UEI000000031", dba="Acme")
+    finding = await _client(_by_name({"legalBusinessName": [record], "dbaName": [record]})).lookup("Acme")
+    assert finding.match == "registered"
+
+
+async def test_nothing_is_not_found():
+    assert (await _client(_by_name({})).lookup("Zxqv")).match == "not_found"
+
+
+async def test_records_without_uei_or_name_are_ignored():
+    finding = await _client(_by_name({"legalBusinessName": [{"entityRegistration": {}}, "junk"]})).lookup("X")
+    assert finding.match == "not_found"
+
+
+async def test_queries_ask_for_active_registrations_and_pass_the_key():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params)
+        return httpx.Response(200, json={"entityData": []})
+
+    await _client(handler).lookup("Acme")
+    assert all(p["registrationStatus"] == "A" and p["api_key"] == KEY for p in seen)
+    assert {next(k for k in ("legalBusinessName", "dbaName") if k in p) for p in seen} == {"legalBusinessName", "dbaName"}
+
+
+@pytest.mark.parametrize("status,note", [
+    (401, sam.KEY_REFUSED), (403, sam.KEY_REFUSED), (429, sam.LIMIT_REACHED), (500, sam.UNREACHABLE),
+])
+async def test_http_errors_become_sam_errors(status, note):
+    client = _client(lambda request: httpx.Response(status, text=f"bad {KEY}"))
+    with pytest.raises(sam.SamError) as raised:
+        await client.lookup("Acme")
+    assert raised.value.note == note
+
+
+async def test_a_connection_error_is_unreachable():
+    def handler(request):
+        raise httpx.ConnectError("boom", request=request)
+
+    with pytest.raises(sam.SamError) as raised:
+        await _client(handler).lookup("Acme")
+    assert raised.value.note == sam.UNREACHABLE
+
+
+async def test_the_key_never_reaches_the_log_or_the_error(caplog):
+    caplog.set_level(logging.DEBUG)
+    client = _client(lambda request: httpx.Response(500, text="oops"))
+    with pytest.raises(sam.SamError) as raised:
+        await client.lookup("Acme")
+    assert KEY not in caplog.text and KEY not in str(raised.value)
+
+
+async def test_results_are_cached_per_normalised_name():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"entityData": [_record("Acme LLC", "UEI000000041")]})
+
+    client = _client(handler)
+    await client.lookup("Acme")
+    await client.lookup("ACME, LLC")
+    assert len(calls) == 2  # two queries for the first lookup, none for the second
+
+
+async def test_errors_are_not_cached():
+    responses = iter([httpx.Response(500), httpx.Response(200, json={"entityData": []}),
+                      httpx.Response(200, json={"entityData": []})])
+    client = _client(lambda request: next(responses))
+    with pytest.raises(sam.SamError):
+        await client.lookup("Acme")
+    assert (await client.lookup("Acme")).match == "not_found"
+
+
+def test_configured_client_needs_a_key(monkeypatch):
+    # The autouse fixture replaces get_client; configured_client is the real one.
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY", None)
+    assert sam.configured_client() is None
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY", KEY)
+    assert isinstance(sam.configured_client(), sam.SamClient)
