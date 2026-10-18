@@ -39,6 +39,10 @@ def _by_name(records_by_param):
 @pytest.mark.parametrize("raw,expected", [
     ("APC, Inc.", "apc"), ("Schneider Electric IT Corporation", "schneider electric it"),
     ("ACME LLC", "acme"), ("  Dell   Technologies Co ", "dell technologies"), ("L.L.Bean", "l l bean"),
+    ("Société Générale", "societe generale"), ("Acme Corp L.L.C.", "acme"),
+    ("Acme LP", "acme"), ("Acme LLP", "acme"), ("Acme PLLC", "acme"), ("Acme PLC", "acme"),
+    ("Acme GmbH", "acme"), ("Acme AG", "acme"), ("Acme SA", "acme"),
+    ("Inc", "inc"), ("L.L.C.", "l l c"),
 ])
 def test_normalise(raw, expected):
     assert sam.normalise(raw) == expected
@@ -154,7 +158,77 @@ def test_configured_client_needs_a_key(monkeypatch):
     # The autouse fixture replaces get_client; configured_client is the real one.
     from app.config import get_settings
 
+    monkeypatch.setattr(sam, "_client", None)
     monkeypatch.setattr(get_settings(), "SAM_API_KEY", None)
     assert sam.configured_client() is None
     monkeypatch.setattr(get_settings(), "SAM_API_KEY", KEY)
     assert isinstance(sam.configured_client(), sam.SamClient)
+
+
+def test_a_blank_target_matches_nothing():
+    no_dba = sam.SamEntity(legal_name="Acme LLC", uei="UEI000000051")
+    assert sam.match("", [no_dba]).match == "not_found"
+    assert sam.match("&", [no_dba]).match == "not_found"
+
+
+async def test_a_blank_name_makes_no_request_and_is_not_cached():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"entityData": []})
+
+    client = _client(handler)
+    assert (await client.lookup("&")).match == "not_found"
+    assert calls == [] and client._cache == {}
+
+
+async def test_without_an_injected_client_lookup_opens_its_own(monkeypatch):
+    real = httpx.AsyncClient
+    opened = []
+
+    def factory(**kwargs):
+        opened.append(1)
+        return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"entityData": []})), **kwargs)
+
+    monkeypatch.setattr(sam.httpx, "AsyncClient", factory)
+    client = sam.SamClient(KEY)
+    assert client._http is None
+    assert (await client.lookup("Acme")).match == "not_found"
+    assert opened == [1]
+
+
+@pytest.mark.parametrize("error", [httpx.InvalidURL("x"), RuntimeError(f"bad {KEY}")])
+async def test_unexpected_exceptions_become_unreachable(error, caplog):
+    def handler(request):
+        raise error
+
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(sam.SamError) as raised:
+        await _client(handler).lookup("Acme")
+    assert raised.value.note == sam.UNREACHABLE
+    assert KEY not in caplog.text
+
+
+async def test_the_httpx_request_log_is_redacted(caplog):
+    caplog.set_level(logging.DEBUG)
+    logging.getLogger("httpx").propagate = True
+    await _client(lambda request: httpx.Response(200, json={"entityData": []})).lookup("Acme")
+    assert "api_key=REDACTED" in caplog.text
+    assert KEY not in caplog.text
+
+
+async def test_partial_candidates_are_ranked_before_the_top_three():
+    records = [_record(f"Acme Part {i} LLC", f"UEI00000006{i}") for i in range(4)]
+    records.append(_record("Acme Corporation of America", "UEI000000069"))
+    finding = await _client(_by_name({"legalBusinessName": records})).lookup("Acme America")
+    assert "UEI000000069" in [e.uei for e in finding.candidates]
+    assert finding.match == "ambiguous" and len(finding.candidates) == 3
+
+
+async def test_the_cache_is_capped(monkeypatch):
+    monkeypatch.setattr(sam, "MAX_CACHE_ENTRIES", 3)
+    client = _client(_by_name({}))
+    for n in ("aa", "bb", "cc", "dd"):
+        await client.lookup(n)
+    assert list(client._cache) == ["bb", "cc", "dd"]

@@ -3,12 +3,14 @@
 Looks a company up by legal business name and by "doing business as" name,
 active registrations only, and decides whether exactly one registration is
 that company. Documentation: https://open.gsa.gov/api/entity-api/ (verified
-2026-10-18). The key goes in the query string, so httpx's request log (which
-prints URLs) is kept at WARNING and errors are reported by status code only.
+2026-10-18). The key goes in the query string, so a filter on the httpx logger
+rewrites ``api_key=...`` to ``api_key=REDACTED`` in every record, and errors
+are reported by status code or exception type only.
 """
 import logging
 import re
 import time
+import unicodedata
 
 import httpx
 
@@ -16,20 +18,38 @@ from app.config import get_settings
 from app.models.sourcing import SamEntity, SamFinding
 
 logger = logging.getLogger(__name__)
-# httpx logs every request URL at INFO, and the URL carries the API key.
-logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+class _RedactApiKey(logging.Filter):
+    """httpx logs every request URL at INFO, and the URL carries the API key."""
+
+    _pattern = re.compile(r"(api_key=)[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "api_key=" in message:
+            record.msg = self._pattern.sub(r"\1REDACTED", message)
+            record.args = None
+        return True
+
+
+_httpx_logger = logging.getLogger("httpx")
+if not any(isinstance(f, _RedactApiKey) for f in _httpx_logger.filters):
+    _httpx_logger.addFilter(_RedactApiKey())
 
 BASE_URL = "https://api.sam.gov/entity-information/v4/entities"
 TIMEOUT_SECONDS = 15
 CACHE_SECONDS = 24 * 60 * 60
 MAX_CANDIDATES = 3
+MAX_CACHE_ENTRIES = 1000
 
 NOT_CONFIGURED = "SAM is not configured; check at sam.gov."
 KEY_REFUSED = "The SAM API key was refused."
 LIMIT_REACHED = "SAM's daily limit was reached."
 UNREACHABLE = "SAM could not be reached."
 
-_SUFFIXES = {"inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "limited"}
+_SUFFIXES = {"inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "limited",
+             "lp", "llp", "pllc", "plc", "gmbh", "ag", "sa"}
 
 
 class SamError(Exception):
@@ -42,12 +62,17 @@ class SamError(Exception):
 
 def normalise(name: str) -> str:
     """Case-folded words with punctuation and trailing company suffixes removed."""
-    words = re.sub(r"[^a-z0-9]+", " ", name.casefold()).split()
-    while len(words) > 1 and words[-1] in _SUFFIXES:
-        words.pop()
-    # "L.L.C." splits into single letters; drop a trailing l l c as well.
-    if len(words) > 3 and words[-3:] == ["l", "l", "c"]:
-        words = words[:-3]
+    decomposed = unicodedata.normalize("NFKD", name.casefold())
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    words = re.sub(r"[^a-z0-9]+", " ", plain).split()
+    while len(words) > 1:
+        if words[-1] in _SUFFIXES:
+            words.pop()
+        elif len(words) > 3 and words[-3:] == ["l", "l", "c"]:
+            # "L.L.C." splits into single letters.
+            del words[-3:]
+        else:
+            break
     return " ".join(words)
 
 
@@ -87,28 +112,39 @@ def parse_entities(payload: object) -> list[SamEntity]:
 
 def match(name: str, entities: list[SamEntity]) -> SamFinding:
     """Decide what the registrations found for ``name`` mean."""
-    unique = list({e.uei: e for e in entities}.values())
     target = normalise(name)
+    if not target:
+        return SamFinding(match="not_found")
+    unique = list({e.uei: e for e in entities}.values())
     exact = [
         e for e in unique
-        if target in (normalise(e.legal_name), normalise(e.dba_name or ""))
+        if normalise(e.legal_name) == target
+        or (e.dba_name and normalise(e.dba_name) == target)
     ]
     if len(exact) == 1:
         return SamFinding(match="registered", candidates=exact)
     if exact:
         return SamFinding(match="ambiguous", candidates=exact[:MAX_CANDIDATES])
     if unique:
-        return SamFinding(match="ambiguous", candidates=unique[:MAX_CANDIDATES])
+        wanted = set(target.split())
+
+        def rank(e: SamEntity) -> tuple[bool, int]:
+            words = normalise(e.legal_name)
+            return (not words.startswith(target), -len(wanted & set(words.split())))
+
+        return SamFinding(match="ambiguous", candidates=sorted(unique, key=rank)[:MAX_CANDIDATES])
     return SamFinding(match="not_found")
 
 
 class SamClient:
     def __init__(self, api_key: str, http: httpx.AsyncClient | None = None) -> None:
         self._key = api_key
-        self._http = http or httpx.AsyncClient(timeout=TIMEOUT_SECONDS)
+        # None means a client per lookup: an AsyncClient must not be shared
+        # across event loops, and each background run may have its own.
+        self._http = http
         self._cache: dict[str, tuple[float, SamFinding]] = {}
 
-    async def _search(self, param: str, name: str) -> list[SamEntity]:
+    async def _search(self, http: httpx.AsyncClient, param: str, name: str) -> list[SamEntity]:
         params = {
             "api_key": self._key,
             param: name,
@@ -116,8 +152,8 @@ class SamClient:
             "includeSections": "entityRegistration,assertions",
         }
         try:
-            response = await self._http.get(BASE_URL, params=params)
-        except httpx.HTTPError as e:
+            response = await http.get(BASE_URL, params=params)
+        except Exception as e:
             # The exception text can carry the URL, and so the key.
             logger.warning("SAM request failed: %s", type(e).__name__)
             raise SamError(UNREACHABLE) from None
@@ -139,14 +175,32 @@ class SamClient:
     async def lookup(self, name: str) -> SamFinding:
         """Find ``name`` among active SAM registrations. Raises SamError."""
         key = normalise(name)
+        if not key:
+            return SamFinding(match="not_found")
         cached = self._cache.get(key)
         if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
             return cached[1]
-        entities = await self._search("legalBusinessName", name)
-        entities += await self._search("dbaName", name)
+        if self._http is not None:
+            entities = await self._search_both(self._http, name)
+        else:
+            async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as http:
+                entities = await self._search_both(http, name)
         finding = match(name, entities)
-        self._cache[key] = (time.monotonic(), finding)
+        self._remember(key, finding)
         return finding
+
+    async def _search_both(self, http: httpx.AsyncClient, name: str) -> list[SamEntity]:
+        entities = await self._search(http, "legalBusinessName", name)
+        return entities + await self._search(http, "dbaName", name)
+
+    def _remember(self, key: str, finding: SamFinding) -> None:
+        now = time.monotonic()
+        for k in [k for k, (at, _) in self._cache.items() if now - at >= CACHE_SECONDS]:
+            del self._cache[k]
+        self._cache.pop(key, None)
+        self._cache[key] = (now, finding)
+        while len(self._cache) > MAX_CACHE_ENTRIES:
+            del self._cache[next(iter(self._cache))]
 
 
 _client: SamClient | None = None
