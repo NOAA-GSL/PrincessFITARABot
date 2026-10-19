@@ -9,8 +9,10 @@ import { Spinner } from '@/components/ui/Spinner';
 import { EstimateLineRow } from './EstimateLineRow';
 import { useEstimate, useEstimateIsSaving, useEstimateMutations } from '@/hooks/useEstimate';
 import { useHealth } from '@/hooks/useHealth';
+import { useQuote } from '@/hooks/useQuotes';
 import {
-  isQuotePriced, isResearchTarget, isResearching, linesPhrase, quoteOfferLines, validateQuantity,
+  isQuotePriced, isResearchTarget, isResearching, linesPhrase, quoteOfferLines, researchComparison,
+  researchDifferencePhrase, validateQuantity,
 } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { toast } from '@/lib/toast';
@@ -32,6 +34,8 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const estimateQuery = useEstimate(intakeId);
   const mutations = useEstimateMutations(intakeId);
   const health = useHealth();
+  // The quote the lines were seeded from, which quote_item_index points into.
+  const seededQuote = useQuote(estimateQuery.data?.seeded_from_quote_id ?? undefined);
   const saving = useEstimateIsSaving(intakeId);
   // Where focus goes when the bulk quote button removes itself.
   const summaryRef = useRef<HTMLDivElement>(null);
@@ -64,6 +68,8 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
   const sourcedCount = estimate.lines.filter((l) => l.sources.length > 0).length;
   const researchingCount = estimate.lines.filter((l) => l.research_status === 'running').length;
   const disagreeingCount = estimate.lines.filter((l) => l.sources_disagree).length;
+  const research = researchComparison(estimate, seededQuote.data?.extracted_data);
+  const allMatched = research.matchedCount === research.researchedCount;
   // The lines "Research prices" would act on.
   const researchableCount = estimate.lines.filter(isResearchTarget).length;
   const offerCount = quoteOfferLines(estimate).length;
@@ -126,6 +132,29 @@ export function EstimateEditor({ intakeId, quoteId }: EstimateEditorProps) {
               {formatCurrency(estimate.base_year_total)}
             </dd>
           </div>
+          {research.researchTotal !== null && (
+            <div>
+              <dt className="text-gray-500">Independent research total</dt>
+              <dd className="text-lg font-semibold text-gray-900" data-testid="research-total">
+                {formatCurrency(research.researchTotal)}
+              </dd>
+              <dd className="text-xs text-gray-500">Covers {research.researchedCount} of {linesPhrase(research.lineCount)}</dd>
+            </div>
+          )}
+          {research.matchedCount > 0 && (
+            <div>
+              <dt className="text-gray-500">
+                {allMatched ? 'Quote, same lines' : `Quote, same ${linesPhrase(research.matchedCount)}`}
+              </dt>
+              <dd className="text-lg font-semibold text-gray-900" data-testid="research-quote-total">
+                {formatCurrency(research.matchedQuote)}
+              </dd>
+              <dd className="text-xs text-gray-500">
+                {researchDifferencePhrase(research.matchedResearch, research.matchedQuote)}
+                {allMatched ? '' : ' on those lines'}
+              </dd>
+            </div>
+          )}
           <div>
             <dt className="text-gray-500">Lines with a cited source</dt>
             <dd className="text-lg font-semibold text-gray-900">{sourcedCount} of {estimate.lines.length}</dd>

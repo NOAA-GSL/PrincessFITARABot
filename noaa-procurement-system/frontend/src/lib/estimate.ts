@@ -1,4 +1,4 @@
-import type { EstimateLine, EstimateResponse, PriceBasis, SourceType } from '@/types';
+import type { EstimateLine, EstimateResponse, ExtractedQuoteData, PriceBasis, SourceType } from '@/types';
 
 export const SOURCE_TYPES: { value: SourceType; label: string }[] = [
   { value: 'gsa_advantage', label: 'GSA Advantage' },
@@ -89,4 +89,68 @@ export function quoteOfferLines(estimate: EstimateResponse | null | undefined): 
 /** "1 line", "3 lines". */
 export function linesPhrase(count: number): string {
   return count === 1 ? '1 line' : `${count} lines`;
+}
+
+export interface ResearchComparison {
+  /** Median research price times quantity, over the lines research priced; null if none. */
+  researchTotal: number | null;
+  researchedCount: number;
+  lineCount: number;
+  /** Researched lines that also have a price in the quote the estimate was seeded from. */
+  matchedCount: number;
+  matchedResearch: number;
+  /** The quote's unit price times the estimate's quantity, over the matched lines. */
+  matchedQuote: number;
+}
+
+function cents(value: number): number {
+  return Math.round(value * 100);
+}
+
+function quoteUnitPrice(quote: ExtractedQuoteData | null | undefined, index: number | null): number | null {
+  if (index == null) return null;
+  const item = quote?.line_items?.[index];
+  if (!item) return null;
+  if (item.unit_price > 0) return item.unit_price;
+  return item.total > 0 && item.quantity > 0 ? item.total / item.quantity : null;
+}
+
+/**
+ * What independent research alone comes to, and how it compares with the
+ * quote on the same lines: a ballpark check. Overrides and quote-priced lines
+ * are left out, unlike the base-year total. `quote` must be the quote the
+ * estimate was seeded from, since quote_item_index points into it.
+ */
+export function researchComparison(
+  estimate: EstimateResponse | null | undefined,
+  quote: ExtractedQuoteData | null | undefined,
+): ResearchComparison {
+  let research = 0, researchedCount = 0, matchedCount = 0, matchedResearch = 0, matchedQuote = 0;
+  for (const line of estimate?.lines ?? []) {
+    if (line.suggested_unit_price == null) continue;
+    const extended = cents(line.suggested_unit_price * line.quantity);
+    research += extended;
+    researchedCount += 1;
+    const unit = quoteUnitPrice(quote, line.quote_item_index);
+    if (unit !== null) {
+      matchedCount += 1;
+      matchedResearch += extended;
+      matchedQuote += cents(unit * line.quantity);
+    }
+  }
+  return {
+    researchTotal: researchedCount > 0 ? research / 100 : null,
+    researchedCount,
+    lineCount: estimate?.lines.length ?? 0,
+    matchedCount,
+    matchedResearch: matchedResearch / 100,
+    matchedQuote: matchedQuote / 100,
+  };
+}
+
+/** "Research is 8.6% under the quote". */
+export function researchDifferencePhrase(research: number, quote: number): string {
+  const percent = ((research - quote) / quote) * 100;
+  if (Math.abs(percent) < 0.05) return 'Research matches the quote';
+  return `Research is ${Math.abs(percent).toFixed(1)}% ${percent < 0 ? 'under' : 'over'} the quote`;
 }
