@@ -26,7 +26,7 @@ IntakePriceBasis = Literal["independent_estimate", "vendor_quote"]
 
 
 PSC_PATTERN = re.compile(r"^[A-Z0-9]{4}$")
-NAICS_PATTERN = re.compile(r"^\d{6}$")
+NAICS_PATTERN = re.compile(r"^[0-9]{6}$")
 MAX_SALIENT = 10
 MAX_SALIENT_LENGTH = 200
 # Fields an update may clear with an explicit null. Every other field treats

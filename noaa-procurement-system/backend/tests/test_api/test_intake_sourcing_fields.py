@@ -33,7 +33,7 @@ def test_psc_is_upper_cased(client):
 
 @pytest.mark.parametrize("body", [
     {"psc_code": "71100"}, {"psc_code": "71-0"}, {"naics_code": "33721"},
-    {"naics_code": "33721A"}, {"salient_characteristics": ["x" * 201]},
+    {"naics_code": "33721A"}, {"naics_code": "３３５９９９"}, {"salient_characteristics": ["x" * 201]},
     {"salient_characteristics": [f"c{i}" for i in range(11)]},
 ])
 def test_malformed_values_are_refused(client, body):

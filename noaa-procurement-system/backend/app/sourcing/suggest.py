@@ -86,6 +86,8 @@ def _reason(value: object) -> str | None:
 
 
 def _code(normalize, value: object) -> str | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
     try:
         return normalize(value)
     except ValueError:
@@ -100,7 +102,13 @@ def parse_reply(text: str) -> SourcingFieldSuggestion:
     try:
         data: Any = json.loads(body.strip())
     except ValueError:
-        return SourcingFieldSuggestion()
+        start, end = body.find("{"), body.rfind("}")
+        if start < 0 or end <= start:
+            return SourcingFieldSuggestion()
+        try:
+            data = json.loads(body[start : end + 1])
+        except ValueError:
+            return SourcingFieldSuggestion()
     if not isinstance(data, dict):
         return SourcingFieldSuggestion()
     salient_raw = data.get("salient_characteristics")
@@ -125,8 +133,9 @@ async def suggest(
         reply = await provider.generate_content(
             "{prompt}", {"prompt": build_prompt(intake, description, lines)}, max_tokens=800
         )
-    except Exception:
-        logger.exception("Sourcing field suggestion failed")
+    except Exception as e:
+        # Type only: the error text could echo the prompt, which holds quote text.
+        logger.warning("Sourcing field suggestion failed: %s", type(e).__name__)
         return None
     return parse_reply(reply or "")
 

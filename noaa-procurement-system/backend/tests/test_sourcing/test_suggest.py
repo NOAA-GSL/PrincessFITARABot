@@ -113,3 +113,21 @@ def test_applied_values_pass_intake_validation():
     fields = IntakeData.model_fields
     keep = {k: v for k, v in data.items() if k in fields}
     assert keep.keys() == data.keys()
+
+
+def test_parse_reply_accepts_integer_codes_but_not_bools():
+    s = suggest.parse_reply('{"psc_code": 7025, "naics_code": 335999}')
+    assert (s.psc_code, s.naics_code) == ("7025", "335999")
+    s = suggest.parse_reply('{"psc_code": true, "naics_code": false}')
+    assert s.psc_code is None and s.naics_code is None
+
+
+def test_parse_reply_finds_json_inside_prose():
+    s = suggest.parse_reply('Sure! {"psc_code":"7025"} Hope that helps.')
+    assert s.psc_code == "7025"
+    assert suggest.parse_reply("{ not json }").psc_code is None
+
+
+async def test_suggest_failure_logs_only_the_error_type(caplog):
+    await suggest.suggest(FakeProvider(RuntimeError("echoed Smart-UPS quote")), INTAKE, None, LINES)
+    assert "RuntimeError" in caplog.text and "Smart-UPS" not in caplog.text
