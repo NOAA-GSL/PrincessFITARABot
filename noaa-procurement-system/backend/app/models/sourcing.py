@@ -1,4 +1,5 @@
 """Sourcing check models. Stored per intake by app.sourcing.store."""
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -23,3 +24,75 @@ class SamFinding(BaseModel):
     match: SamMatch
     # One for "registered", up to three for "ambiguous", none for "not_found".
     candidates: list[SamEntity] = Field(default_factory=list)
+
+
+CheckKey = Literal["sam_manufacturer", "sam_vendor"]
+CheckStatus = Literal["idle", "running", "done", "failed", "skipped"]
+DecisionKind = Literal["sam_pick", "noted"]
+
+# A check still "running" this long after its run last touched it belongs to a
+# run that died (a restarted replica). It may be started again.
+STALE_SECONDS = 300
+
+
+class Decision(BaseModel):
+    """What the person decided about a finding. Dropped with the finding."""
+    kind: DecisionKind
+    # For sam_pick: the chosen registration, or None for "none of these".
+    uei: str | None = None
+    comment: str | None = None
+    decided_at: str
+
+
+class CheckResult(BaseModel):
+    status: CheckStatus = "idle"
+    run_id: str | None = None
+    started_at: str | None = None
+    checked_at: str | None = None
+    # Why a check failed or was skipped, as a sentence.
+    note: str | None = None
+    sam: SamFinding | None = None
+    decision: Decision | None = None
+
+    def is_stale(self) -> bool:
+        if self.status != "running" or not self.started_at:
+            return False
+        started = datetime.fromisoformat(self.started_at)
+        return (datetime.now(UTC) - started).total_seconds() > STALE_SECONDS
+
+
+class SourcingEntry(BaseModel):
+    """What is checked for one estimate line, or for a service's quoting vendor."""
+    id: str
+    subject: Literal["line", "vendor"]
+    line_id: str | None = None
+    vendor_name: str | None = None
+    # [description, part number, manufacturer] for a line; [vendor, "", ""]
+    # for a vendor. Results belong to this item: when it changes they reset.
+    item: list[str]
+    checks: dict[CheckKey, CheckResult] = Field(default_factory=dict)
+
+
+class Sourcing(BaseModel):
+    intake_id: str
+    entries: list[SourcingEntry] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+    # Counted under the store's lock; clients order responses by it.
+    revision: int = 0
+
+
+class SourcingResponse(Sourcing):
+    warnings: list[str] = Field(default_factory=list)
+    sam_configured: bool = False
+
+
+class SourcingRunRequest(BaseModel):
+    entry_ids: list[str] | None = None
+    force: bool = False
+
+
+class DecisionRequest(BaseModel):
+    kind: DecisionKind
+    uei: str | None = None
+    comment: str | None = None
