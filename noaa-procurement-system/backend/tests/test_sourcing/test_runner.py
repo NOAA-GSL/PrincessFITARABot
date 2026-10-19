@@ -1,0 +1,173 @@
+"""Background SAM lookups for sourcing checks."""
+import asyncio
+from datetime import UTC, datetime
+
+from app.models.sourcing import CheckResult, SamEntity, SamFinding, Sourcing, SourcingEntry
+from app.sourcing import runner, sam, store
+from app.sourcing.reconcile import NO_MANUFACTURER
+
+NOW = datetime.now(UTC).isoformat()
+REGISTERED = SamFinding(match="registered", candidates=[SamEntity(legal_name="APC Inc", uei="UEI1")])
+
+
+class FakeSam:
+    def __init__(self, answers=None, delay=0.0):
+        self.answers = answers or {}
+        self.names = []
+        self.delay = delay
+
+    async def lookup(self, name):
+        self.names.append(name)
+        await asyncio.sleep(self.delay)
+        answer = self.answers.get(name, SamFinding(match="not_found"))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _seed(tmp_path, *entries):
+    store.mutate(tmp_path, "PR-1", lambda current: Sourcing(
+        intake_id="PR-1", entries=list(entries), created_at=NOW, updated_at=NOW))
+
+
+def _line(id="a", manufacturer="APC", **check):
+    return SourcingEntry(id=f"line-{id}", subject="line", line_id=id,
+                         item=["UPS", "", manufacturer], checks={"sam_manufacturer": CheckResult(**check)})
+
+
+def _vendor(name="Acme LLC", **check):
+    return SourcingEntry(id="vendor", subject="vendor", vendor_name=name,
+                         item=[name, "", ""], checks={"sam_vendor": CheckResult(**check)})
+
+
+def _start(tmp_path, **kwargs):
+    started = []
+
+    def apply(current):
+        started.extend(runner.mark_running(current, "run-1", **kwargs))
+        return current
+
+    store.mutate(tmp_path, "PR-1", apply)
+    return started
+
+
+def _check(tmp_path, entry_id="line-a", key="sam_manufacturer"):
+    entry = next(e for e in store.load(tmp_path, "PR-1").entries if e.id == entry_id)
+    return entry.checks[key]
+
+
+def test_mark_running_picks_idle_and_stale_checks(tmp_path):
+    _seed(tmp_path, _line("a"), _line("b", status="done"),
+          _line("c", status="running", started_at="2000-01-01T00:00:00+00:00"),
+          _line("d", manufacturer="", status="skipped", note=NO_MANUFACTURER))
+    assert _start(tmp_path) == [("line-a", "sam_manufacturer"), ("line-c", "sam_manufacturer")]
+    assert _check(tmp_path).run_id == "run-1"
+
+
+def test_force_picks_finished_checks_but_not_a_line_without_manufacturer(tmp_path):
+    _seed(tmp_path, _line("b", status="done"), _line("e", status="skipped", note=sam.NOT_CONFIGURED),
+          _line("d", manufacturer="", status="skipped", note=NO_MANUFACTURER))
+    assert [t[0] for t in _start(tmp_path, force=True)] == ["line-b", "line-e"]
+
+
+def test_mark_running_can_be_limited_to_entries(tmp_path):
+    _seed(tmp_path, _line("a"), _line("b"))
+    assert _start(tmp_path, entry_ids=["line-b"]) == [("line-b", "sam_manufacturer")]
+
+
+async def test_run_stores_findings(tmp_path):
+    _seed(tmp_path, _line("a"), _vendor())
+    targets = _start(tmp_path)
+    client = FakeSam({"APC": REGISTERED})
+    await runner.run(tmp_path, "PR-1", targets, "run-1", client)
+    assert sorted(client.names) == ["APC", "Acme LLC"]
+    done = _check(tmp_path)
+    assert (done.status, done.sam.match, done.run_id) == ("done", "registered", "run-1")
+    assert done.checked_at
+    assert _check(tmp_path, "vendor", "sam_vendor").sam.match == "not_found"
+
+
+async def test_no_client_skips(tmp_path):
+    _seed(tmp_path, _line("a"))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", None)
+    check = _check(tmp_path)
+    assert (check.status, check.note) == ("skipped", sam.NOT_CONFIGURED)
+
+
+async def test_a_sam_error_fails_the_check_with_its_note(tmp_path):
+    _seed(tmp_path, _line("a"))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1",
+                     FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)}))
+    check = _check(tmp_path)
+    assert (check.status, check.note) == ("failed", sam.LIMIT_REACHED)
+
+
+async def test_a_timeout_fails_the_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "SAM_TIMEOUT_SECONDS", 0.01)
+    _seed(tmp_path, _line("a"))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", FakeSam(delay=0.1))
+    check = _check(tmp_path)
+    assert (check.status, check.note) == ("failed", runner.TIMED_OUT)
+
+
+async def test_an_unexpected_error_fails_the_check(tmp_path):
+    _seed(tmp_path, _line("a"))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", FakeSam({"APC": RuntimeError("x")}))
+    assert _check(tmp_path).status == "failed"
+
+
+async def test_a_superseded_run_writes_nothing(tmp_path):
+    _seed(tmp_path, _line("a"))
+    targets = _start(tmp_path)
+
+    def take_over(current):
+        current.entries[0].checks["sam_manufacturer"].started_at = "2000-01-01T00:00:00+00:00"
+        runner.mark_running(current, "run-2")
+        return current
+
+    store.mutate(tmp_path, "PR-1", take_over)
+    await runner.run(tmp_path, "PR-1", targets, "run-1", FakeSam({"APC": REGISTERED}))
+    check = _check(tmp_path)
+    assert (check.status, check.run_id) == ("running", "run-2")
+
+
+async def test_an_item_changed_meanwhile_writes_nothing_and_frees_the_check(tmp_path):
+    _seed(tmp_path, _line("a"))
+    targets = _start(tmp_path)
+
+    def edit(current):
+        current.entries[0].item = ["UPS", "", "Eaton"]
+        return current
+
+    class EditsDuringLookup(FakeSam):
+        async def lookup(self, name):
+            store.mutate(tmp_path, "PR-1", edit)  # the person edits while SAM is asked
+            return await super().lookup(name)
+
+    await runner.run(tmp_path, "PR-1", targets, "run-1", EditsDuringLookup({"APC": REGISTERED}))
+    check = _check(tmp_path)
+    assert check.sam is None
+    # Idle, not left running until stale, so the next read starts it again.
+    assert (check.status, check.run_id) == ("idle", None)
+
+
+async def test_a_lookup_keeps_the_runs_other_checks_from_going_stale(tmp_path):
+    _seed(tmp_path, _line("a"), _line("b"))
+    targets = _start(tmp_path)
+
+    def age(current):
+        current.entries[1].checks["sam_manufacturer"].started_at = "2000-01-01T00:00:00+00:00"
+        return current
+
+    store.mutate(tmp_path, "PR-1", age)
+    await runner.run(tmp_path, "PR-1", targets[:1], "run-1", FakeSam())
+    waiting = _check(tmp_path, "line-b")
+    assert waiting.status == "running" and not waiting.is_stale()
+
+
+async def test_a_deleted_store_is_left_alone(tmp_path):
+    _seed(tmp_path, _line("a"))
+    targets = _start(tmp_path)
+    store.delete(tmp_path, "PR-1")
+    await runner.run(tmp_path, "PR-1", targets, "run-1", FakeSam())
+    assert store.load(tmp_path, "PR-1") is None
