@@ -94,19 +94,35 @@ async def test_records_without_uei_or_name_are_ignored():
 
 
 async def test_queries_ask_for_active_registrations_and_pass_the_key():
-    seen = []
+    seen, headers = [], []
 
     def handler(request):
         seen.append(request.url.params)
         return httpx.Response(200, json={"entityData": []})
 
-    await _client(handler).lookup("Acme")
-    assert all(p["registrationStatus"] == "A" and p["api_key"] == KEY for p in seen)
+    def recording(request):
+        headers.append(request.headers.get("x-api-key"))
+        return handler(request)
+
+    await _client(recording).lookup("Acme")
+    assert headers == [KEY, KEY]
+    assert all(p["registrationStatus"] == "A" and "api_key" not in p for p in seen)
     assert {next(k for k in ("legalBusinessName", "dbaName") if k in p) for p in seen} == {"legalBusinessName", "dbaName"}
 
 
+async def test_the_search_term_is_the_cleaned_name():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"entityData": []})
+
+    await _client(handler).lookup("Schneider Electric, Inc.")
+    assert {p.get("legalBusinessName") or p.get("dbaName") for p in seen} == {"schneider electric"}
+
+
 @pytest.mark.parametrize("status,note", [
-    (401, sam.KEY_REFUSED), (403, sam.KEY_REFUSED), (429, sam.LIMIT_REACHED), (500, sam.UNREACHABLE),
+    (401, sam.KEY_REFUSED), (403, sam.KEY_REFUSED), (404, sam.KEY_REFUSED), (429, sam.LIMIT_REACHED), (500, sam.UNREACHABLE),
 ])
 async def test_http_errors_become_sam_errors(status, note):
     client = _client(lambda request: httpx.Response(status, text=f"bad {KEY}"))
@@ -210,13 +226,12 @@ async def test_unexpected_exceptions_become_unreachable(error, caplog):
     assert KEY not in caplog.text
 
 
-async def test_the_httpx_request_log_is_redacted(caplog, monkeypatch):
+def test_the_httpx_request_log_is_redacted(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(logging.getLogger("httpx"), "propagate", True)
-    await _client(lambda request: httpx.Response(200, json={"entityData": []})).lookup("Acme")
-    assert "api_key=REDACTED" in caplog.text
+    logging.getLogger("httpx").info('HTTP Request: GET https://x/y?api_key=%s&q=1 "200 OK"', KEY)
+    assert "api_key=REDACTED&q=1" in caplog.text
     assert KEY not in caplog.text
-
 
 async def test_partial_candidates_are_ranked_before_the_top_three():
     records = [_record(f"Acme Part {i} LLC", f"UEI00000006{i}") for i in range(4)]

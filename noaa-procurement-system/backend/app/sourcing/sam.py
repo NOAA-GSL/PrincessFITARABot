@@ -2,10 +2,16 @@
 
 Looks a company up by legal business name and by "doing business as" name,
 active registrations only, and decides whether exactly one registration is
-that company. Documentation: https://open.gsa.gov/api/entity-api/ (verified
-2026-10-18). The key goes in the query string, so a filter on the httpx logger
-rewrites ``api_key=...`` to ``api_key=REDACTED`` in every record, and errors
-are reported by status code or exception type only.
+that company. Documentation: https://open.gsa.gov/api/entity-api/. Verified
+live 2026-10-18: the response paths entityRegistration.{legalBusinessName,
+dbaName, ueiSAM, registrationStatus, registrationExpirationDate} and
+assertions.goodsAndServices.naicsList[].{naicsCode, sbaSmallBusiness (Y/N)}
+are as parsed here; the key goes in the X-Api-Key header; a missing or
+invalid key is answered with an empty HTTP 404. Search terms are the
+normalised name, which recalls more than punctuation and suffixes do. As
+defence in depth a filter on the httpx logger rewrites ``api_key=...`` to
+``api_key=REDACTED`` in every record, and errors are reported by status code
+or exception type only.
 """
 import logging
 import re
@@ -150,20 +156,19 @@ class SamClient:
 
     async def _search(self, http: httpx.AsyncClient, param: str, name: str) -> list[SamEntity]:
         params = {
-            "api_key": self._key,
             param: name,
             "registrationStatus": "A",
             "includeSections": "entityRegistration,assertions",
         }
         try:
-            response = await http.get(BASE_URL, params=params)
+            response = await http.get(BASE_URL, params=params, headers={"X-Api-Key": self._key})
         except Exception as e:
             # The exception text can carry the URL, and so the key. Anything
             # that is not an httpx error is a bug, not an outage.
             level = logging.WARNING if isinstance(e, httpx.HTTPError) else logging.ERROR
             logger.log(level, "SAM request failed: %s", type(e).__name__)
             raise SamError(UNREACHABLE) from None
-        if response.status_code in (401, 403):
+        if response.status_code in (401, 403, 404):
             logger.warning("SAM refused the API key (HTTP %s)", response.status_code)
             raise SamError(KEY_REFUSED)
         if response.status_code == 429:
@@ -196,8 +201,9 @@ class SamClient:
         return finding
 
     async def _search_both(self, http: httpx.AsyncClient, name: str) -> list[SamEntity]:
-        entities = await self._search(http, "legalBusinessName", name)
-        return entities + await self._search(http, "dbaName", name)
+        term = normalise(name)
+        entities = await self._search(http, "legalBusinessName", term)
+        return entities + await self._search(http, "dbaName", term)
 
     def _remember(self, key: str, finding: SamFinding) -> None:
         now = time.monotonic()
