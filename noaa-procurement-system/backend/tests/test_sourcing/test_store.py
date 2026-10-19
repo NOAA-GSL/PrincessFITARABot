@@ -73,3 +73,14 @@ def test_entry_round_trips(tmp_path):
     store.mutate(tmp_path, "PR-1", apply)
     entry = store.load(tmp_path, "PR-1").entries[0]
     assert entry.checks["sam_manufacturer"].status == "idle"
+
+
+def test_a_naive_started_at_is_read_as_utc():
+    old = (datetime.now(UTC) - timedelta(seconds=store.STALE_SECONDS + 1)).replace(tzinfo=None)
+    recent = datetime.now(UTC).replace(tzinfo=None)
+    assert CheckResult(status="running", started_at=old.isoformat()).is_stale()
+    assert not CheckResult(status="running", started_at=recent.isoformat()).is_stale()
+
+
+def test_an_unparseable_started_at_counts_as_stale():
+    assert CheckResult(status="running", started_at="garbage").is_stale()

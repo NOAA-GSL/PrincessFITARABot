@@ -57,7 +57,13 @@ class CheckResult(BaseModel):
     def is_stale(self) -> bool:
         if self.status != "running" or not self.started_at:
             return False
-        started = datetime.fromisoformat(self.started_at)
+        try:
+            started = datetime.fromisoformat(self.started_at)
+        except ValueError:
+            # A running check we cannot time may be started again.
+            return True
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
         return (datetime.now(UTC) - started).total_seconds() > STALE_SECONDS
 
 
