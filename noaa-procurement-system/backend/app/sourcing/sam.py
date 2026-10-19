@@ -126,15 +126,12 @@ def match(name: str, entities: list[SamEntity]) -> SamFinding:
     if not target:
         return SamFinding(match="not_found")
     unique = list({e.uei: e for e in entities}.values())
-    exact = [
-        e for e in unique
-        if normalise(e.legal_name) == target
-        or (e.dba_name and normalise(e.dba_name) == target)
-    ]
-    if len(exact) == 1:
-        return SamFinding(match="registered", candidates=exact)
-    if exact:
-        return SamFinding(match="ambiguous", candidates=exact[:MAX_CANDIDATES])
+    legal = [e for e in unique if normalise(e.legal_name) == target]
+    dba = [e for e in unique if e not in legal and e.dba_name and normalise(e.dba_name) == target]
+    # A DBA name is not an identity: "registered" needs exactly one legal-name
+    # match and no other entity that could equally be the company.
+    if len(legal) == 1 and not dba:
+        return SamFinding(match="registered", candidates=legal)
     if unique:
         wanted = set(target.split())
 
@@ -142,7 +139,9 @@ def match(name: str, entities: list[SamEntity]) -> SamFinding:
             words = normalise(e.legal_name)
             return (not words.startswith(target), -len(wanted & set(words.split())))
 
-        return SamFinding(match="ambiguous", candidates=sorted(unique, key=rank)[:MAX_CANDIDATES])
+        exact = legal + dba
+        partial = sorted((e for e in unique if e not in exact), key=rank)
+        return SamFinding(match="ambiguous", candidates=(exact + partial)[:MAX_CANDIDATES])
     return SamFinding(match="not_found")
 
 

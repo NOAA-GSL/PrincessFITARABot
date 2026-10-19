@@ -60,10 +60,25 @@ async def test_one_exact_match_is_registered():
     assert finding.candidates[0].expiration_date == "2027-03-01"
 
 
-async def test_a_dba_name_counts_as_exact():
+async def test_a_dba_only_match_is_ambiguous():
     client = _client(_by_name({"dbaName": [_record("Zeta Holdings LLC", "UEI000000003", dba="Zeta")]}))
     finding = await client.lookup("Zeta")
-    assert finding.match == "registered" and finding.candidates[0].dba_name == "Zeta"
+    assert finding.match == "ambiguous" and finding.candidates[0].dba_name == "Zeta"
+
+
+async def test_a_legal_match_and_another_entitys_dba_match_are_ambiguous_legal_first():
+    records = [_record("Action Pour la Paix", "UEI000000081", dba="APC"), _record("APC Inc", "UEI000000082")]
+    finding = await _client(_by_name({"legalBusinessName": records})).lookup("APC")
+    assert finding.match == "ambiguous"
+    assert [e.uei for e in finding.candidates] == ["UEI000000082", "UEI000000081"]
+
+
+async def test_exact_matches_come_before_ranked_partials():
+    records = [_record(f"Apc Part {i} LLC", f"UEI00000009{i}") for i in range(4)]
+    records.append(_record("Other Co", "UEI000000099", dba="APC"))
+    finding = await _client(_by_name({"legalBusinessName": records})).lookup("APC")
+    assert finding.match == "ambiguous" and finding.candidates[0].uei == "UEI000000099"
+    assert len(finding.candidates) == 3
 
 
 async def test_partial_matches_only_are_ambiguous_top_three():
