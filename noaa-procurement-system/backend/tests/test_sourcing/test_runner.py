@@ -334,8 +334,22 @@ async def test_a_decision_that_no_longer_fits_is_dropped(tmp_path):
     assert (check.status, check.decision, check.sam) == ("done", None, REGISTERED)
 
 
-async def test_a_failed_check_keeps_no_decision(tmp_path):
-    _seed(tmp_path, _line("a", status="done", sam=NOT_FOUND, decision=Decision(kind="noted", decided_at=NOW)))
+@pytest.mark.parametrize("client, note", [
+    (FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)}), sam.LIMIT_REACHED),
+    (None, sam.NOT_CONFIGURED),
+])
+async def test_a_failed_check_again_keeps_the_decision_and_its_finding(tmp_path, client, note):
+    """No new finding to judge it by, so the decision stands, beside the failure."""
+    decision = Decision(kind="noted", decided_at=NOW)
+    _seed(tmp_path, _line("a", status="done", sam=NOT_FOUND, decision=decision))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1", client)
+    check = _check(tmp_path)
+    assert (check.status, check.note, check.decision, check.sam) == (
+        "skipped" if client is None else "failed", note, decision, NOT_FOUND)
+
+
+async def test_a_failed_check_without_a_decision_keeps_no_finding(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=NOT_FOUND))
     await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1",
                      FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)}))
     check = _check(tmp_path)

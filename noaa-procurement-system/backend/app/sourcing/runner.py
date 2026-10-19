@@ -80,7 +80,8 @@ def keeps_decision(previous: CheckResult, result: CheckResult) -> bool:
 
     Noted fits while the company is still not found; a pick of a registration
     while that registration is still a candidate; "none of these" while the
-    finding is still ambiguous between the same registrations.
+    finding is still ambiguous between the same registrations. A failed or
+    skipped result has no finding to judge by; _finish keeps the decision then.
     """
     decision, before, after = previous.decision, previous.sam, result.sam
     if decision is None or result.status != "done" or after is None:
@@ -153,8 +154,13 @@ def _finish(
             entry.checks[target[1]] = CheckResult()  # the next reconcile sets the right state (e.g. skipped if the manufacturer was cleared)
         else:
             previous = entry.checks[target[1]]
-            kept = previous.decision if keeps_decision(previous, result) else None
-            entry.checks[target[1]] = result.model_copy(update={"decision": kept})
+            if result.status != "done" and previous.decision is not None:
+                # No new finding to judge the decision by: keep it, and the
+                # finding it was made on, beside the failure's note.
+                kept = {"decision": previous.decision, "sam": previous.sam}
+            else:
+                kept = {"decision": previous.decision if keeps_decision(previous, result) else None}
+            entry.checks[target[1]] = result.model_copy(update=kept)
         return current
 
     _write(output_dir, intake_id, apply)
