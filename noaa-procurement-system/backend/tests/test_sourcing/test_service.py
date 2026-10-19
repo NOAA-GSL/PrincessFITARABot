@@ -260,10 +260,7 @@ async def test_suggest_and_store_clears_the_marker_on_a_provider_error(tmp_path,
     _intake(tmp_path)
     service.mark_suggestion_pending(tmp_path, "PR-1")
     monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider(reply=RuntimeError("down")))
-    try:
-        await service.suggest_and_store(tmp_path, "PR-1")
-    except RuntimeError:
-        pass
+    assert await service.suggest_and_store(tmp_path, "PR-1") is False
     assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
 
 
@@ -313,3 +310,42 @@ def test_current_state_reads_an_unreadable_store_as_none(tmp_path):
     (tmp_path / "sourcing").mkdir(exist_ok=True)
     (tmp_path / "sourcing" / "sourcing-PR-1.json").write_text("{not json")
     assert [e.id for e in service.current_state(tmp_path, "PR-1", intake).entries] == ["line-a"]
+
+
+# Writes in order: the stamp, then the result or (when nothing changed) the cleanup.
+# From the failing one on, every write fails, the cleanup included.
+@pytest.mark.parametrize("failing_write, changes", [(1, True), (2, True), (2, False)])
+async def test_suggest_and_store_never_raises_when_a_write_fails(
+    tmp_path, monkeypatch, caplog, failing_write, changes
+):
+    """It runs as a background task: raising would stop the price research queued after it."""
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path)
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider())
+    if not changes:
+        monkeypatch.setattr(service.suggest, "apply_suggestion", lambda *a: False)
+    real, writes = service._write_intake, []
+
+    def write(*args):
+        writes.append(args)
+        if len(writes) >= failing_write:
+            raise PermissionError("secret quote text")
+        real(*args)
+
+    monkeypatch.setattr(service, "_write_intake", write)
+    assert await service.suggest_and_store(tmp_path, "PR-1") is False
+    assert "PermissionError" in caplog.text and "secret quote text" not in caplog.text
+
+
+async def test_suggest_and_store_never_raises_on_an_unexpected_error(tmp_path, monkeypatch, caplog):
+    _intake(tmp_path)
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+
+    def boom():
+        raise RuntimeError("secret quote text")
+
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", boom)
+    assert await service.suggest_and_store(tmp_path, "PR-1") is False
+    assert "RuntimeError" in caplog.text and "secret quote text" not in caplog.text
+    assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)

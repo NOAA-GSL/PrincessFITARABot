@@ -110,3 +110,20 @@ def test_seeding_runs_sourcing_and_the_suggestion_before_price_research(
     _quote(temp_output_dir, "PR-O")
     assert client.post("/api/estimates/PR-O/seed", json={"quote_id": "q-h"}).status_code == 200
     assert calls == ["sourcing", "suggestion", "research"]
+
+
+def test_a_failing_suggestion_does_not_stop_price_research(client, temp_output_dir, monkeypatch, agent_mode):
+    calls: list[str] = []
+
+    async def research(*args, **kwargs):
+        calls.append("research")
+
+    async def broken(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("app.research.runner.run", research)
+    monkeypatch.setattr("app.sourcing.service._suggest_and_store", broken)
+    client.post("/api/intake", json={"requisition_number": "PR-B", "procurement_name": "UPS"})
+    _quote(temp_output_dir, "PR-B")
+    assert client.post("/api/estimates/PR-B/seed", json={"quote_id": "q-h"}).status_code == 200
+    assert calls == ["research"]

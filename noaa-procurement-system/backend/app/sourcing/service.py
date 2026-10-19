@@ -162,24 +162,33 @@ def suggestion_pending(intake: dict) -> bool:
 
 
 def _clear_pending(output_dir: Path, intake_id: str) -> None:
+    """Best effort: a marker left behind expires on its own."""
     # Shares the intake routes' unlocked read-modify-write.
-    intake = read_intake(output_dir, intake_id)
-    if intake is not None and intake.pop(SUGGESTION_PENDING_FIELD, None) is not None:
-        _write_intake(output_dir, intake_id, intake)
+    try:
+        intake = read_intake(output_dir, intake_id)
+        if intake is not None and intake.pop(SUGGESTION_PENDING_FIELD, None) is not None:
+            _write_intake(output_dir, intake_id, intake)
+    except Exception as e:
+        logger.error("Could not clear the suggestion marker for %s: %s", intake_id, type(e).__name__)
 
 
 async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     """Suggest the sourcing fields and write them into the intake. True when it changed.
 
-    Always clears the pending marker, whatever the outcome.
+    Always clears the pending marker, whatever the outcome. Never raises: it
+    runs as a background task, and an exception there would stop the tasks
+    queued after it, price research among them.
     """
     wrote = False
     try:
         wrote = await _suggest_and_store(output_dir, intake_id)
-        return wrote
+    except Exception as e:
+        # Type only: the error text could echo quote text.
+        logger.error("Sourcing suggestion for %s failed: %s", intake_id, type(e).__name__)
     finally:
         if not wrote:
             _clear_pending(output_dir, intake_id)
+    return wrote
 
 
 async def _suggest_and_store(output_dir: Path, intake_id: str) -> bool:
