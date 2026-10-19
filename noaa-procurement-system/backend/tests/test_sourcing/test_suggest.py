@@ -152,3 +152,22 @@ async def test_readable_or_empty_reply_logs_no_warning(caplog):
     await suggest.suggest(FakeProvider(), INTAKE, None, LINES)
     await suggest.suggest(FakeProvider(""), INTAKE, None, LINES)
     assert "could not be read" not in caplog.text
+
+
+async def test_a_slow_call_times_out_and_logs_only_the_error_type(monkeypatch, caplog):
+    import asyncio
+
+    class Slow(FakeProvider):
+        async def generate_content(self, template, context, max_tokens=1000):
+            await asyncio.sleep(5)
+            return REPLY
+
+    monkeypatch.setattr(suggest, "SUGGESTION_CALL_TIMEOUT_SECONDS", 0.01)
+    assert await suggest.suggest(Slow(), INTAKE, None, LINES) is None
+    assert "TimeoutError" in caplog.text and "Smart-UPS" not in caplog.text
+
+
+def test_the_call_times_out_before_the_pending_marker_expires():
+    from app.sourcing import service
+
+    assert 0 < suggest.SUGGESTION_CALL_TIMEOUT_SECONDS < service.SUGGESTION_TIMEOUT_SECONDS

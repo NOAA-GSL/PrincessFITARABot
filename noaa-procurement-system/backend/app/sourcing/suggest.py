@@ -1,4 +1,5 @@
 """Suggest PSC, NAICS and salient characteristics for an intake."""
+import asyncio
 import json
 import logging
 import re
@@ -24,6 +25,10 @@ def get_provider() -> LLMProvider | None:
 # Thinking models (Gemini 2.5 Flash) spend output tokens on thinking, so a small
 # budget truncates the JSON reply. Quote extraction uses 8000 for the same reason.
 SUGGESTION_MAX_TOKENS = 8000
+# Price research waits behind this call, so it is bounded. Kept under the
+# pending marker's lifetime (service.SUGGESTION_TIMEOUT_SECONDS) so the
+# marker never expires while a call is still running.
+SUGGESTION_CALL_TIMEOUT_SECONDS = 100
 MAX_SUGGESTED_SALIENT = 6
 MAX_LINES_IN_PROMPT = 20
 MAX_TEXT = 300
@@ -131,10 +136,13 @@ def parse_reply(text: str) -> SourcingFieldSuggestion:
 async def suggest(
     provider: LLMProvider, intake: dict, description: str | None, lines: list[dict]
 ) -> SourcingFieldSuggestion | None:
-    """Ask the provider. None when the call fails."""
+    """Ask the provider. None when the call fails or times out."""
     try:
-        reply = await provider.generate_content(
-            "{prompt}", {"prompt": build_prompt(intake, description, lines)}, max_tokens=SUGGESTION_MAX_TOKENS
+        reply = await asyncio.wait_for(
+            provider.generate_content(
+                "{prompt}", {"prompt": build_prompt(intake, description, lines)}, max_tokens=SUGGESTION_MAX_TOKENS
+            ),
+            SUGGESTION_CALL_TIMEOUT_SECONDS,
         )
     except Exception as e:
         # Type only: the error text could echo the prompt, which holds quote text.
