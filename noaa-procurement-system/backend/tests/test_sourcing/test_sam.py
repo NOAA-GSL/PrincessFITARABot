@@ -210,9 +210,9 @@ async def test_unexpected_exceptions_become_unreachable(error, caplog):
     assert KEY not in caplog.text
 
 
-async def test_the_httpx_request_log_is_redacted(caplog):
+async def test_the_httpx_request_log_is_redacted(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
-    logging.getLogger("httpx").propagate = True
+    monkeypatch.setattr(logging.getLogger("httpx"), "propagate", True)
     await _client(lambda request: httpx.Response(200, json={"entityData": []})).lookup("Acme")
     assert "api_key=REDACTED" in caplog.text
     assert KEY not in caplog.text
@@ -232,3 +232,24 @@ async def test_the_cache_is_capped(monkeypatch):
     for n in ("aa", "bb", "cc", "dd"):
         await client.lookup(n)
     assert list(client._cache) == ["bb", "cc", "dd"]
+
+
+async def test_one_malformed_record_does_not_fail_the_lookup():
+    bad = _record("Bad LLC", "UEI000000071")
+    bad["entityRegistration"]["registrationStatus"] = {"not": "a string"}
+    finding = await _client(_by_name({"legalBusinessName": [bad, _record("Acme LLC", "UEI000000072")]})).lookup("Acme")
+    assert finding.match == "registered" and finding.candidates[0].uei == "UEI000000072"
+
+
+async def test_unexpected_exceptions_are_logged_at_error_but_outages_are_not(caplog):
+    def broken(request):
+        raise RuntimeError("bug")
+
+    def outage(request):
+        raise httpx.ConnectError("down", request=request)
+
+    for handler, level in ((broken, "ERROR"), (outage, "WARNING")):
+        caplog.clear()
+        with pytest.raises(sam.SamError):
+            await _client(handler).lookup("Acme")
+        assert [r.levelname for r in caplog.records if r.name == "app.sourcing.sam"] == [level]

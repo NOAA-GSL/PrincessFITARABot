@@ -13,6 +13,7 @@ import time
 import unicodedata
 
 import httpx
+from pydantic import ValidationError
 
 from app.config import get_settings
 from app.models.sourcing import SamEntity, SamFinding
@@ -99,14 +100,17 @@ def parse_entities(payload: object) -> list[SamEntity]:
         if not isinstance(uei, str) or not uei or not isinstance(name, str) or not name:
             continue
         dba = reg.get("dbaName")
-        entities.append(SamEntity(
-            legal_name=name,
-            dba_name=dba if isinstance(dba, str) and dba else None,
-            uei=uei,
-            registration_status=reg.get("registrationStatus"),
-            expiration_date=reg.get("registrationExpirationDate"),
-            small_naics=_small_naics(record),
-        ))
+        try:
+            entities.append(SamEntity(
+                legal_name=name,
+                dba_name=dba if isinstance(dba, str) and dba else None,
+                uei=uei,
+                registration_status=reg.get("registrationStatus"),
+                expiration_date=reg.get("registrationExpirationDate"),
+                small_naics=_small_naics(record),
+            ))
+        except ValidationError:
+            logger.warning("Skipped a malformed SAM record")
     return entities
 
 
@@ -154,8 +158,10 @@ class SamClient:
         try:
             response = await http.get(BASE_URL, params=params)
         except Exception as e:
-            # The exception text can carry the URL, and so the key.
-            logger.warning("SAM request failed: %s", type(e).__name__)
+            # The exception text can carry the URL, and so the key. Anything
+            # that is not an httpx error is a bug, not an outage.
+            level = logging.WARNING if isinstance(e, httpx.HTTPError) else logging.ERROR
+            logger.log(level, "SAM request failed: %s", type(e).__name__)
             raise SamError(UNREACHABLE) from None
         if response.status_code in (401, 403):
             logger.warning("SAM refused the API key (HTTP %s)", response.status_code)
