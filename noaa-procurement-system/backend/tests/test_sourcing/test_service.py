@@ -165,3 +165,30 @@ async def test_suggest_and_store_keeps_edits_made_during_the_call(tmp_path, monk
     assert stored["procurement_name"] == "Edited during call"
     assert stored["naics_code"] == "335999" and stored["updated_at"] != before["updated_at"]
     assert not path.with_suffix(".json.tmp").exists()
+
+
+def _seeded_from_quote(output_dir, **extracted):
+    """An intake with no quote_id whose estimate was seeded from a quote (the real flows)."""
+    (output_dir / "quote-analysis").mkdir(exist_ok=True)
+    (output_dir / "quote-analysis" / "q1.json").write_text(json.dumps(
+        {"quote_id": "q1", "status": "completed", "extracted_data": extracted}))
+    estimate_store.mutate(output_dir, "PR-1", lambda current: Estimate(
+        intake_id="PR-1", lines=[], seeded_from_quote_id="q1", created_at=NOW, updated_at=NOW))
+
+
+def test_refresh_finds_the_vendor_through_the_estimates_quote(tmp_path):
+    _intake(tmp_path, requirement_kind="service")
+    _seeded_from_quote(tmp_path, vendor_name="Acme LLC")
+    sourcing, targets, _ = service.refresh(tmp_path, "PR-1")
+    assert sourcing.entries[0].vendor_name == "Acme LLC" and targets == [("vendor", "sam_vendor")]
+
+
+async def test_suggest_and_store_describes_through_the_estimates_quote(tmp_path, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path)
+    _seeded_from_quote(tmp_path, product_description="Rackmount battery backup")
+    provider = FakeProvider()
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: provider)
+    assert await service.suggest_and_store(tmp_path, "PR-1") is True
+    assert "Rackmount battery backup" in provider.calls[0]

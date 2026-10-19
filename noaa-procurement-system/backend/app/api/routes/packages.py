@@ -35,7 +35,7 @@ def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
     """Sourcing warnings as they stand at generation. Never fails generation."""
     try:
         sourcing = sourcing_store.load(base_dir, str(intake_data.get("id", "")))
-    except ValueError as e:  # includes pydantic, JSON and Unicode decode errors
+    except (OSError, ValueError) as e:  # ValueError covers pydantic, JSON and Unicode decode errors
         logger.warning("Unreadable sourcing results for %s: %s", intake_data.get("id"), type(e).__name__)
         sourcing = None
     return sourcing_rules.warnings(intake_data, sourcing)

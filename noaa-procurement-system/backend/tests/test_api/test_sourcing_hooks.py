@@ -7,7 +7,7 @@ from app.sourcing import store
 def _quote(temp_output_dir, intake_id):
     (temp_output_dir / "quote-analysis" / "q-h.json").write_text(json.dumps({
         "quote_id": "q-h", "status": "completed", "intake_id": intake_id,
-        "extracted_data": {"vendor_name": "Acme", "line_items": [
+        "extracted_data": {"vendor_name": "Acme", "product_description": "Rackmount battery backup", "line_items": [
             {"description": "UPS", "quantity": 1, "unit_price": 1, "total": 1, "manufacturer": "APC"}]},
     }))
 
@@ -15,13 +15,15 @@ def _quote(temp_output_dir, intake_id):
 def test_seeding_from_a_quote_starts_sourcing_and_suggestions(client, temp_output_dir, monkeypatch):
     from tests.test_sourcing.test_suggest import FakeProvider
 
-    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider())
+    provider = FakeProvider()
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: provider)
     client.post("/api/intake", json={"requisition_number": "PR-H", "procurement_name": "UPS"})
     _quote(temp_output_dir, "PR-H")
     client.post("/api/estimates/PR-H/seed", json={"quote_id": "q-h"})
     sourcing = store.load(temp_output_dir, "PR-H")
     assert sourcing.entries[0].checks["sam_manufacturer"].status == "skipped"  # ran: no key
     assert client.get("/api/intake/PR-H").json()["data"]["naics_code"] == "335999"
+    assert "Rackmount battery backup" in provider.calls[0]  # the intake has no quote_id yet
 
 
 def test_a_failing_schedule_does_not_fail_the_seed(client, temp_output_dir, monkeypatch):
@@ -46,3 +48,14 @@ def test_recreating_an_intake_starts_with_no_sourcing(client, temp_output_dir):
     client.get("/api/intake/PR-R/sourcing")
     client.post("/api/intake", json={"requisition_number": "PR-R", "procurement_name": "Chairs"})
     assert store.load(temp_output_dir, "PR-R") is None
+
+
+def test_deleting_a_package_deletes_its_sourcing(client, temp_output_dir):
+    from tests.test_api.test_package_delete import _write_package
+
+    _write_package(temp_output_dir, "pkg-PR-X", intake_id="PR-X")
+    client.post("/api/intake", json={"requisition_number": "PR-X", "procurement_name": "UPS"})
+    client.get("/api/intake/PR-X/sourcing")
+    assert store.load(temp_output_dir, "PR-X") is not None
+    assert client.delete("/api/packages/pkg-PR-X").status_code == 200
+    assert store.load(temp_output_dir, "PR-X") is None

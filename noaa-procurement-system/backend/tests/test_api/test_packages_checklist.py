@@ -177,6 +177,21 @@ def test_generation_reports_sourcing_warnings(client: TestClient, temp_output_di
     assert "Agency inventory has not been confirmed as checked (FAR 8.002)." in pkg["validation_warnings"]
 
 
+def test_generation_reports_a_failed_sourcing_check(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    from app.models.sourcing import CheckResult, Sourcing, SourcingEntry
+    from app.sourcing import sam, store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    now = "2026-10-18T00:00:00+00:00"
+    entry = SourcingEntry(id="line-a", subject="line", line_id="a", item=["Rack server", "", "Dell"],
+                          checks={"sam_manufacturer": CheckResult(status="failed", note=sam.LIMIT_REACHED)})
+    store.mutate(temp_output_dir, "PR-1", lambda _: Sourcing(
+        intake_id="PR-1", entries=[entry], created_at=now, updated_at=now))
+    pkg = _generate(client)
+    assert pkg["validation_warnings"] == [f"A sourcing check failed: {sam.LIMIT_REACHED}"]
+
+
 def test_corrupt_sourcing_file_does_not_fail_generation(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     from app.sourcing import store
 

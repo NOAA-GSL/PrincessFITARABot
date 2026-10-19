@@ -29,8 +29,19 @@ def read_intake(output_dir: Path, intake_id: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _vendor(output_dir: Path, intake: dict) -> str | None:
-    vendor = (load_quote_extracted(output_dir, intake.get("quote_id")) or {}).get("vendor_name")
+def _quote_id(intake: dict, estimate) -> str | None:
+    """The intake's quote, else the one its estimate was seeded from.
+
+    Both flows seed the estimate before the intake's quote_id is set.
+    """
+    quote_id = intake.get("quote_id")
+    if quote_id:
+        return quote_id
+    return estimate.seeded_from_quote_id if estimate is not None else None
+
+
+def _vendor(output_dir: Path, quote_id: str | None) -> str | None:
+    vendor = (load_quote_extracted(output_dir, quote_id) or {}).get("vendor_name")
     return vendor if isinstance(vendor, str) else None
 
 
@@ -52,7 +63,7 @@ def refresh(
             "Unreadable estimate for intake %s, sourcing ignores it (%s)", intake_id, type(e).__name__
         )
         estimate = None
-    vendor = _vendor(output_dir, intake)
+    vendor = _vendor(output_dir, _quote_id(intake, estimate))
     run_id = uuid4().hex[:12]
     targets: list[runner.Target] = []
     unchanged: list[Sourcing] = []
@@ -102,7 +113,7 @@ async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     except ValueError:
         estimate = None
     lines = [line.model_dump() for line in estimate.lines] if estimate else []
-    extracted = load_quote_extracted(output_dir, intake.get("quote_id")) or {}
+    extracted = load_quote_extracted(output_dir, _quote_id(intake, estimate)) or {}
     description = extracted.get("product_description") or extracted.get("product_name")
     suggestion = await suggest.suggest(
         provider, intake, description if isinstance(description, str) else None, lines
