@@ -91,9 +91,24 @@ describe('SourcingSection', () => {
     await waitFor(() => expect(runs).toEqual([{ force: true }]));
   });
 
-  it('says when SAM is not set up', async () => {
-    renderSection(sourcing({ sam_configured: false, entries: [] }));
+  it('says once, in the warning, that SAM is not set up', async () => {
+    const msg = 'SAM lookups are not set up; check manufacturers and vendors at sam.gov.';
+    renderSection(sourcing({ sam_configured: false, entries: [], warnings: [msg] }));
     expect(await screen.findByText(/SAM lookups are not set up/)).toBeInTheDocument();
+    expect(screen.getAllByText(/SAM lookups are not set up/)).toHaveLength(1);
     expect(screen.getByRole('link', { name: 'sam.gov' })).toHaveAttribute('href', 'https://sam.gov');
+  });
+
+  it('shows the DBA name of each candidate', async () => {
+    const data = sourcing();
+    data.entries[0].checks.sam_manufacturer!.sam!.candidates[0].dba_name = 'American Power';
+    renderSection(data);
+    expect(await screen.findByText(/APC Inc \(DBA American Power\)/)).toBeInTheDocument();
+  });
+
+  it('replaces Suggest codes while a suggestion is pending', async () => {
+    renderSection(sourcing({ suggestion_pending: true }));
+    expect(await screen.findByText('Suggesting codes…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Suggest codes' })).not.toBeInTheDocument();
   });
 });

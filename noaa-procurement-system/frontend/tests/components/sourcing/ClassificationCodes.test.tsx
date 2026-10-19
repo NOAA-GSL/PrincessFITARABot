@@ -73,6 +73,23 @@ describe('ClassificationCodes', () => {
     expect(await screen.findByText('No language model is available to suggest codes.')).toBeInTheDocument();
   });
 
+  it('says so when a suggestion yields nothing', async () => {
+    server.use(http.post('*/api/intake/PR-1/sourcing/suggest-fields', () =>
+      HttpResponse.json({ id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'UPS', status: 'draft',
+        created_at: '', updated_at: '', data: INTAKE })));
+    const user = userEvent.setup();
+    renderCodes();
+    await user.click(screen.getByRole('button', { name: 'Suggest codes' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('No codes could be suggested. Enter them by hand.');
+  });
+
+  it('shows Suggesting codes instead of the button while pending', () => {
+    const qc = new QueryClient();
+    render(<QueryClientProvider client={qc}><ClassificationCodes intakeId="PR-1" intake={INTAKE} suggestionPending /></QueryClientProvider>);
+    expect(screen.getByText('Suggesting codes…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Suggest codes' })).not.toBeInTheDocument();
+  });
+
   it('does not offer suggestions once a code is set', () => {
     renderCodes({ ...INTAKE, naics_code: '334111' });
     expect(screen.queryByRole('button', { name: 'Suggest codes' })).not.toBeInTheDocument();

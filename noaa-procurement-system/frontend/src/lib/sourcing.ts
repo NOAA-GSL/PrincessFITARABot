@@ -27,7 +27,8 @@ export function smallForNaics(entity: SamEntity, naics: string | null | undefine
 
 function describe(entity: SamEntity): string {
   const until = entity.expiration_date ? `, active until ${entity.expiration_date}` : '';
-  return `${entity.legal_name} (UEI ${entity.uei})${until}`;
+  const dba = entity.dba_name ? ` (DBA ${entity.dba_name})` : '';
+  return `${entity.legal_name}${dba} (UEI ${entity.uei})${until}`;
 }
 
 /** One line saying where a SAM check stands. */

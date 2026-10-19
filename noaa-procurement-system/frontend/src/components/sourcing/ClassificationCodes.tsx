@@ -3,6 +3,7 @@ import { useIsMutating } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Spinner } from '@/components/ui/Spinner';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
 import { intakeUpdateKey, useUpdateIntake } from '@/hooks/useIntake';
@@ -21,6 +22,8 @@ interface Props {
   intakeId: string;
   intake: IntakeData;
   disabled?: boolean;
+  /** A suggestion is being computed in the background. */
+  suggestionPending?: boolean;
 }
 
 // Enter leaves the field, which saves it; it must not submit an enclosing form.
@@ -31,7 +34,7 @@ function blurOnEnter(e: React.KeyboardEvent<HTMLInputElement>) {
   }
 }
 
-export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
+export function ClassificationCodes({ intakeId, intake, disabled, suggestionPending }: Props) {
   const updateIntake = useUpdateIntake(intakeId);
   const { suggestFields } = useSourcingMutations(intakeId);
   const [psc, setPsc] = useState(intake.psc_code ?? '');
@@ -39,6 +42,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
   const [draft, setDraft] = useState('');
   const [errors, setErrors] = useState<{ psc?: string; naics?: string; salient?: string }>({});
   const [suggestError, setSuggestError] = useState<string | null>(null);
+  const [nothingSuggested, setNothingSuggested] = useState(false);
   // Local, so an add followed by a remove works from the list just saved.
   const [salient, setSalient] = useState<string[]>(intake.salient_characteristics ?? []);
   // What the backend holds as far as this component knows. `intake` can be a
@@ -144,6 +148,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
 
   async function suggest() {
     setSuggestError(null);
+    setNothingSuggested(false);
     try {
       const updated = await suggestFields.mutateAsync();
       const nextPsc = updated.data.psc_code ?? '';
@@ -155,6 +160,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
       setPsc(nextPsc);
       setNaics(nextNaics);
       setSalient(nextSalient);
+      setNothingSuggested(!nextPsc && !nextNaics && nextSalient.length === 0);
     } catch (err) {
       setSuggestError(isAxiosError(err) && err.response?.status === 503 ? NO_LLM : 'Could not suggest codes.');
     }
@@ -219,12 +225,20 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
         {salientReason && <p id="salient_reason" className="text-xs text-gray-500">{salientReason}</p>}
       </FormField>
 
-      {allEmpty && (
+      {allEmpty && suggestionPending && (
+        <p className="flex items-center gap-2 text-sm text-gray-500" role="status">
+          <Spinner className="h-4 w-4" /> Suggesting codes…
+        </p>
+      )}
+      {allEmpty && !suggestionPending && (
         <div className="flex items-center gap-3">
           <Button type="button" variant="secondary" size="sm" disabled={disabled || suggestFields.isPending}
             onClick={suggest}>
             Suggest codes
           </Button>
+          {nothingSuggested && !suggestError && (
+            <p className="text-sm text-gray-500" role="status">No codes could be suggested. Enter them by hand.</p>
+          )}
           {suggestError && <p className="text-sm text-red-700" role="alert">{suggestError}</p>}
         </div>
       )}

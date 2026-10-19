@@ -483,8 +483,8 @@ export interface SourcingEntry {
   subject: 'line' | 'vendor';
   line_id?: string | null;
   vendor_name?: string | null;
-  /** [description, part number, manufacturer]; [vendor, '', ''] for a vendor. */
-  item: [string, string, string] | string[];
+  /** Three positions: [description, part number, manufacturer]; [vendor, '', ''] for a vendor. */
+  item: string[];
   checks: Partial<Record<SourcingCheckKey, SourcingCheck>>;
 }
 

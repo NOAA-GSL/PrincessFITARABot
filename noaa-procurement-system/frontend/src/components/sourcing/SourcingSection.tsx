@@ -20,6 +20,8 @@ const TONE_ICON: Record<Tone, React.ReactNode> = {
   busy: <Loader2 className="h-4 w-4 shrink-0 animate-spin text-gray-500" aria-hidden />,
 };
 
+const SAM_NOT_SET_UP = 'SAM lookups are not set up';
+
 type PersonCheck = 'checked_agency_inventory' | 'checked_excess_property';
 
 interface Props {
@@ -104,18 +106,12 @@ export function SourcingSection({ intakeId, intake, compact, disabled }: Props) 
           </div>
         </div>
 
-        <ClassificationCodes intakeId={intakeId} intake={intake} disabled={disabled} />
+        <ClassificationCodes intakeId={intakeId} intake={intake} disabled={disabled}
+          suggestionPending={!!sourcing?.suggestion_pending} />
 
         {query.isPending && <Spinner />}
         {query.error && !sourcing && (
           <p className="text-sm text-red-700" role="alert">Couldn't load the sourcing checks.</p>
-        )}
-
-        {sourcing && !sourcing.sam_configured && (
-          <p className="text-sm text-gray-500">
-            SAM lookups are not set up. Check at{' '}
-            <a className="text-noaa-blue hover:underline" href="https://sam.gov" target="_blank" rel="noreferrer">sam.gov</a>.
-          </p>
         )}
 
         {sourcing && sourcing.entries.length > 0 && (
@@ -146,7 +142,15 @@ export function SourcingSection({ intakeId, intake, compact, disabled }: Props) 
               <AlertTriangle className="h-4 w-4" aria-hidden /> Warnings
             </div>
             <ul className="list-disc list-inside text-gray-700 space-y-1">
-              {sourcing.warnings.map((w) => <li key={w} className="break-words">{w}</li>)}
+              {sourcing.warnings.map((w) => (
+                <li key={w} className="break-words">
+                  {w}
+                  {w.startsWith(SAM_NOT_SET_UP) && (
+                    <>{' '}<a className="text-noaa-blue hover:underline" href="https://sam.gov"
+                      target="_blank" rel="noreferrer">sam.gov</a></>
+                  )}
+                </li>
+              ))}
             </ul>
           </div>
         )}
@@ -234,7 +238,7 @@ function AmbiguousPick({ entryId, titleId, candidates, checkKey, busy, mutations
         <label key={c.uei} className="flex items-start gap-2 text-sm break-words">
           <input type="radio" name={name} value={c.uei} checked={choice === c.uei}
             className="mt-1" disabled={busy} onChange={() => setChoice(c.uei)} />
-          <span className="min-w-0 break-words">{c.legal_name} (UEI {c.uei})</span>
+          <span className="min-w-0 break-words">{c.legal_name}{c.dba_name ? ` (DBA ${c.dba_name})` : ''} (UEI {c.uei})</span>
         </label>
       ))}
       <label className="flex items-start gap-2 text-sm">
