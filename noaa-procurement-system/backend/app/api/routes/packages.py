@@ -26,19 +26,26 @@ from app.models import (
 )
 from app.models.checklist import ChecklistEntry
 from app.sourcing import rules as sourcing_rules
+from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
 
 logger = logging.getLogger(__name__)
 
 
 def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
-    """Sourcing warnings as they stand at generation. Never fails generation."""
+    """Sourcing warnings as things stand at generation. Never fails generation.
+
+    Reconciled with the estimate now, in memory: a line added since the
+    Sourcing section was last shown still counts, and nothing is written.
+    """
     try:
-        sourcing = sourcing_store.load(base_dir, str(intake_data.get("id", "")))
-    except (OSError, ValueError) as e:  # ValueError covers pydantic, JSON and Unicode decode errors
-        logger.warning("Unreadable sourcing results for %s: %s", intake_data.get("id"), type(e).__name__)
-        sourcing = None
-    return sourcing_rules.warnings(intake_data, sourcing)
+        intake_id = str(intake_data.get("id", ""))
+        sourcing = sourcing_service.current_state(base_dir, intake_id, intake_data)
+        return sourcing_rules.warnings(intake_data, sourcing)
+    except Exception as e:
+        # Type only: nothing request-derived may reach the log.
+        logger.warning("Sourcing warnings unavailable for %s: %s", intake_data.get("id"), type(e).__name__)
+        return []
 
 router = APIRouter()
 

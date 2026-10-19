@@ -295,3 +295,21 @@ def test_schedule_asks_sam_afresh_only_when_forced(tmp_path, force):
     tasks = BackgroundTasks()
     service.schedule(tasks, tmp_path, "PR-1", force=force)
     assert tasks.tasks[0].kwargs == {"fresh": force}
+
+
+def test_current_state_reconciles_in_memory_and_writes_nothing(tmp_path):
+    intake = _intake(tmp_path)
+    assert service.current_state(tmp_path, "PR-1", intake) is None  # nothing stored, nothing to check
+    _estimate(tmp_path, EstimateLine(id="a", description="UPS", manufacturer="APC"))
+    state = service.current_state(tmp_path, "PR-1", intake)
+    assert [e.id for e in state.entries] == ["line-a"]
+    assert state.entries[0].checks["sam_manufacturer"].status == "idle"
+    assert store.load(tmp_path, "PR-1") is None
+
+
+def test_current_state_reads_an_unreadable_store_as_none(tmp_path):
+    intake = _intake(tmp_path)
+    _estimate(tmp_path, EstimateLine(id="a", description="UPS", manufacturer="APC"))
+    (tmp_path / "sourcing").mkdir(exist_ok=True)
+    (tmp_path / "sourcing" / "sourcing-PR-1.json").write_text("{not json")
+    assert [e.id for e in service.current_state(tmp_path, "PR-1", intake).entries] == ["line-a"]

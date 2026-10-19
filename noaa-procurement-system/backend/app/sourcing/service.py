@@ -45,6 +45,35 @@ def _vendor(output_dir: Path, quote_id: str | None) -> str | None:
     return vendor if isinstance(vendor, str) else None
 
 
+def _load_estimate(output_dir: Path, intake_id: str):
+    try:
+        return estimate_store.load(output_dir, intake_id)
+    except ValueError as e:
+        logger.warning(
+            "Unreadable estimate for intake %s, sourcing ignores it (%s)", intake_id, type(e).__name__
+        )
+        return None
+
+
+def current_state(output_dir: Path, intake_id: str, intake: dict) -> Sourcing | None:
+    """The stored results reconciled with ``intake`` and its estimate now, in memory.
+
+    Writes nothing and starts nothing. An unreadable stored file reads as none.
+    None when there is nothing to check and nothing stored.
+    """
+    try:
+        current = store.load(output_dir, intake_id)
+    except (OSError, ValueError) as e:  # ValueError covers pydantic, JSON and Unicode errors
+        logger.warning("Unreadable sourcing results for %s: %s", intake_id, type(e).__name__)
+        current = None
+    estimate = _load_estimate(output_dir, intake_id)
+    vendor = _vendor(output_dir, _quote_id(intake, estimate))
+    reconciled = reconcile(current, intake, estimate, vendor, datetime.now(UTC).isoformat())
+    if current is None and not reconciled.entries:
+        return None
+    return reconciled
+
+
 def refresh(
     output_dir: Path, intake_id: str, *, force: bool = False, entry_ids: list[str] | None = None
 ) -> tuple[Sourcing, list[runner.Target], str]:
@@ -56,13 +85,7 @@ def refresh(
     intake = read_intake(output_dir, intake_id)
     if intake is None:
         raise FileNotFoundError(intake_id)
-    try:
-        estimate = estimate_store.load(output_dir, intake_id)
-    except ValueError as e:
-        logger.warning(
-            "Unreadable estimate for intake %s, sourcing ignores it (%s)", intake_id, type(e).__name__
-        )
-        estimate = None
+    estimate = _load_estimate(output_dir, intake_id)
     vendor = _vendor(output_dir, _quote_id(intake, estimate))
     run_id = uuid4().hex[:12]
     targets: list[runner.Target] = []

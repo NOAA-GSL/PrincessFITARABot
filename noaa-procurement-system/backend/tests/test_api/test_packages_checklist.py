@@ -12,6 +12,11 @@ SOURCE = {"source_type": "gsa_advantage", "name": "GSA Advantage",
           "reference": "https://www.gsaadvantage.gov/item/123", "unit_price": 6100.0, "as_of_date": "2026-09-30"}
 
 
+# The estimate's line names no manufacturer, and generation reconciles sourcing
+# with the estimate as it is.
+NO_MANUFACTURER = "1 line names no manufacturer, so SAM was not checked for it."
+
+
 def _write_intake(output_dir: Path, **fields: Any) -> Path:
     path = output_dir / "sessions" / "intake-PR-1.json"
     path.write_text(json.dumps({
@@ -102,7 +107,7 @@ def test_snapshot_marks_generated_and_not_applicable(client: TestClient, temp_ou
     assert by["sole_source"]["status"] == "not_applicable"
     assert by["eo_14222"]["status"] == "needed"
     assert pkg["validation_passed"] is True
-    assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == []
+    assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == [NO_MANUFACTURER]
 
 
 def test_generate_response_carries_the_snapshot(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
@@ -178,13 +183,15 @@ def test_generation_reports_sourcing_warnings(client: TestClient, temp_output_di
 
 
 def test_generation_reports_a_failed_sourcing_check(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    from app.estimates import store as estimate_store
     from app.models.sourcing import CheckResult, Sourcing, SourcingEntry
     from app.sourcing import sam, store
 
     _write_intake(temp_output_dir)
     _priced_estimate(client)
+    line_id = estimate_store.load(temp_output_dir, "PR-1").lines[0].id
     now = "2026-10-18T00:00:00+00:00"
-    entry = SourcingEntry(id="line-a", subject="line", line_id="a", item=["Rack server", "", "Dell"],
+    entry = SourcingEntry(id=f"line-{line_id}", subject="line", line_id=line_id, item=["Rack server", "", ""],
                           checks={"sam_manufacturer": CheckResult(status="failed", note=sam.LIMIT_REACHED)})
     store.mutate(temp_output_dir, "PR-1", lambda _: Sourcing(
         intake_id="PR-1", entries=[entry], created_at=now, updated_at=now))
@@ -199,6 +206,37 @@ def test_corrupt_sourcing_file_does_not_fail_generation(client: TestClient, temp
     _priced_estimate(client)
     store._path(temp_output_dir, "PR-1").write_text("{not json")
     pkg = _generate(client)
+    # Read as no stored results: the line is reconciled afresh.
+    assert pkg["validation_warnings"] == [NO_MANUFACTURER]
+
+
+def test_generation_reconciles_sourcing_with_the_estimate_as_it_is_now(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy
+) -> None:
+    from app.sourcing import store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    client.get("/api/intake/PR-1/sourcing")
+    revision = store.load(temp_output_dir, "PR-1").revision
+    body = client.post("/api/estimates/PR-1/lines", json={"description": "Rail kit", "quantity": 2}).json()
+    line_id = body["lines"][-1]["id"]
+    assert client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE).status_code == 200
+    pkg = _generate(client)
+    assert "2 lines name no manufacturer, so SAM was not checked for them." in pkg["validation_warnings"]
+    assert store.load(temp_output_dir, "PR-1").revision == revision  # generation writes nothing
+
+
+def test_a_sourcing_rules_error_does_not_fail_generation(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> list[str]:
+        raise RuntimeError("rules broke")
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    monkeypatch.setattr("app.sourcing.rules.warnings", boom)
+    pkg = _generate(client)
     assert pkg["validation_warnings"] == []
 
 
@@ -206,7 +244,7 @@ def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_f
     _write_intake(temp_output_dir, delivery_schedule=None)
     _priced_estimate(client)
     pkg = _generate(client)
-    assert pkg["validation_warnings"] == ["No estimated delivery date; FITARA shows TBD."]
+    assert pkg["validation_warnings"] == ["No estimated delivery date; FITARA shows TBD.", NO_MANUFACTURER]
     assert pkg["validation_passed"] is True
 
 
