@@ -142,7 +142,11 @@ def _shared_lookup(lookups: Lookups, client: SamLookup, name: str) -> "asyncio.T
     """One lookup per normalised name in a run; later checks await the first."""
     key = sam.normalise(name)
     if key not in lookups:
-        lookups[key] = asyncio.create_task(_lookup(client, name))
+        task = asyncio.create_task(_lookup(client, name))
+        # Marks the exception retrieved if every waiter was cancelled; waiters
+        # still see and report it.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        lookups[key] = task
     return lookups[key]
 
 

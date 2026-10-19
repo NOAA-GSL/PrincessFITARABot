@@ -174,20 +174,21 @@ async def test_a_deleted_store_is_left_alone(tmp_path):
     assert store.load(tmp_path, "PR-1") is None
 
 
-async def test_a_failing_store_write_does_not_stop_the_other_checks(tmp_path, monkeypatch):
+async def test_a_failing_store_write_does_not_stop_the_other_checks(tmp_path, monkeypatch, caplog):
     _seed(tmp_path, _line("a"), _line("b", manufacturer="Eaton"))
     targets = _start(tmp_path)
-    real_mutate = store.mutate
+    real_finish = runner._finish
 
-    def flaky(output_dir, intake_id, fn):
-        if "line-a" in repr(fn.__closure__ and [c.cell_contents for c in fn.__closure__]):
+    def flaky(output_dir, intake_id, target, *args):
+        if target == ("line-a", "sam_manufacturer"):
             raise OSError("disk full")
-        return real_mutate(output_dir, intake_id, fn)
+        return real_finish(output_dir, intake_id, target, *args)
 
-    monkeypatch.setattr(store, "mutate", flaky)
+    monkeypatch.setattr(runner, "_finish", flaky)
     await runner.run(tmp_path, "PR-1", targets, "run-1", FakeSam())
-    monkeypatch.setattr(store, "mutate", real_mutate)
     assert _check(tmp_path, "line-b").status == "done"
+    assert _check(tmp_path, "line-a").status == "running"
+    assert any("OSError" in r.getMessage() for r in caplog.records)
 
 
 async def test_the_log_never_carries_the_exception_text(tmp_path, caplog):
@@ -207,3 +208,36 @@ async def test_names_that_normalise_alike_share_one_lookup(tmp_path):
     assert len(client.names) == 2
     assert [_check(tmp_path, f"line-{i}").status for i in "abc"] == ["done"] * 3
     assert _check(tmp_path, "line-b").sam.match == "registered"
+
+
+def _alike(tmp_path):
+    _seed(tmp_path, _line("a"), _line("b", manufacturer="APC Inc."))
+    return _start(tmp_path)
+
+
+async def test_a_shared_lookup_error_fails_every_check_that_waited(tmp_path):
+    client = FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)})
+    await runner.run(tmp_path, "PR-1", _alike(tmp_path), "run-1", client)
+    assert len(client.names) == 1
+    for i in "ab":
+        check = _check(tmp_path, f"line-{i}")
+        assert (check.status, check.note) == ("failed", sam.LIMIT_REACHED)
+
+
+async def test_a_shared_lookup_timeout_fails_every_check_that_waited(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "SAM_TIMEOUT_SECONDS", 0.01)
+    client = FakeSam(delay=0.1)
+    await runner.run(tmp_path, "PR-1", _alike(tmp_path), "run-1", client)
+    assert len(client.names) == 1
+    for i in "ab":
+        check = _check(tmp_path, f"line-{i}")
+        assert (check.status, check.note) == ("failed", runner.TIMED_OUT)
+
+
+async def test_a_name_that_normalises_to_nothing_needs_no_lookup(tmp_path):
+    _seed(tmp_path, _line("a", manufacturer="&"))
+    client = FakeSam()
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", client)
+    check = _check(tmp_path)
+    assert (check.status, check.sam.match) == ("done", "not_found")
+    assert client.names == []
