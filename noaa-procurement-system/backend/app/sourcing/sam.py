@@ -182,12 +182,15 @@ class SamClient:
             logger.warning("SAM answered with something that is not JSON")
             raise SamError(UNREACHABLE) from None
 
-    async def lookup(self, name: str) -> SamFinding:
-        """Find ``name`` among active SAM registrations. Raises SamError."""
+    async def lookup(self, name: str, *, fresh: bool = False) -> SamFinding:
+        """Find ``name`` among active SAM registrations. Raises SamError.
+
+        ``fresh`` asks SAM even when the answer is cached, and caches the new one.
+        """
         key = normalise(name)
         if not key:
             return SamFinding(match="not_found")
-        cached = self._cache.get(key)
+        cached = None if fresh else self._cache.get(key)
         if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
             return cached[1]
         if self._http is not None:

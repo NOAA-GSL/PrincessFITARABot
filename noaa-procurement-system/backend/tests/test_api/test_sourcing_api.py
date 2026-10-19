@@ -13,7 +13,7 @@ class FakeSam:
     def __init__(self, finding):
         self.finding = finding
 
-    async def lookup(self, name):
+    async def lookup(self, name, *, fresh=False):
         return self.finding
 
 
@@ -141,3 +141,28 @@ def test_comment_is_stripped_and_capped(client, intake, monkeypatch):
     assert client.put(_decision_url(intake, entry_id), json={"kind": "noted", "comment": padded}).status_code == 200
     too_long = client.put(_decision_url(intake, entry_id), json={"kind": "noted", "comment": "x" * 501})
     assert too_long.status_code == 422
+
+
+def test_check_again_keeps_a_decision_while_the_finding_is_unchanged(client, intake, monkeypatch):
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: FakeSam(AMBIGUOUS))
+    entry_id = _entry_id(client, intake)
+    client.put(_decision_url(intake, entry_id), json={"kind": "sam_pick", "uei": "UEI2"})
+    client.post(f"/api/intake/{intake}/sourcing/run", json={"force": True})
+    body = client.get(f"/api/intake/{intake}/sourcing").json()
+    check = body["entries"][0]["checks"]["sam_manufacturer"]
+    assert (check["status"], check["decision"]["uei"]) == ("done", "UEI2")
+    assert not any("pick the right one" in w for w in body["warnings"])
+
+
+def test_check_again_drops_a_decision_when_the_finding_changed(client, intake, monkeypatch):
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: FakeSam(AMBIGUOUS))
+    entry_id = _entry_id(client, intake)
+    client.put(_decision_url(intake, entry_id), json={"kind": "sam_pick", "uei": "UEI2"})
+    changed = SamFinding(match="ambiguous", candidates=[SamEntity(legal_name="Acme LLC", uei="UEI1"),
+                                                        SamEntity(legal_name="Acme Co", uei="UEI3")])
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: FakeSam(changed))
+    client.post(f"/api/intake/{intake}/sourcing/run", json={"force": True})
+    body = client.get(f"/api/intake/{intake}/sourcing").json()
+    check = body["entries"][0]["checks"]["sam_manufacturer"]
+    assert (check["status"], check["decision"]) == ("done", None)
+    assert any("pick the right one" in w for w in body["warnings"])

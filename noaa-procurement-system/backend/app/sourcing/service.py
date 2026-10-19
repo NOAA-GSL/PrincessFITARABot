@@ -98,7 +98,9 @@ def schedule(
     """Refresh, and run whatever became due once the response has been sent."""
     sourcing, targets, run_id = refresh(output_dir, intake_id, force=force, entry_ids=entry_ids)
     if targets:
-        background_tasks.add_task(runner.run, output_dir, intake_id, targets, run_id, sam.get_client())
+        background_tasks.add_task(
+            runner.run, output_dir, intake_id, targets, run_id, sam.get_client(), fresh=force
+        )
     return sourcing
 
 

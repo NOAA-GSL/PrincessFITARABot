@@ -97,3 +97,9 @@ def test_long_descriptions_are_cut():
     found = rules.warnings(DONE_INTAKE, _sourcing(_line("a", description=long, status="done",
                                                          sam=SamFinding(match="not_found"))))
     assert found[0].startswith("Line 1 (" + "x" * 40 + "...):")
+
+
+def test_a_check_running_again_with_a_kept_decision_only_counts_as_running():
+    kept = _line("a", status="running", sam=SamFinding(match="not_found"),
+                 decision=Decision(kind="noted", decided_at=NOW))
+    assert rules.warnings(DONE_INTAKE, _sourcing(kept)) == [rules.STILL_RUNNING]

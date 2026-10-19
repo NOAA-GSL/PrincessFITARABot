@@ -286,3 +286,12 @@ async def test_suggest_and_store_restamps_the_pending_marker_when_it_starts(tmp_
     assert await service.suggest_and_store(tmp_path, "PR-1") is True
     assert seen == [True]
     assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_schedule_asks_sam_afresh_only_when_forced(tmp_path, force):
+    _intake(tmp_path)
+    _estimate(tmp_path, EstimateLine(id="a", description="UPS", manufacturer="APC"))
+    tasks = BackgroundTasks()
+    service.schedule(tasks, tmp_path, "PR-1", force=force)
+    assert tasks.tasks[0].kwargs == {"fresh": force}

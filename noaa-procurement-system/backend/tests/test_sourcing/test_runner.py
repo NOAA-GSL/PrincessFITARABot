@@ -3,7 +3,16 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
-from app.models.sourcing import CheckResult, SamEntity, SamFinding, Sourcing, SourcingEntry
+import pytest
+
+from app.models.sourcing import (
+    CheckResult,
+    Decision,
+    SamEntity,
+    SamFinding,
+    Sourcing,
+    SourcingEntry,
+)
 from app.sourcing import runner, sam, store
 from app.sourcing.reconcile import NO_MANUFACTURER
 
@@ -15,10 +24,12 @@ class FakeSam:
     def __init__(self, answers=None, delay=0.0):
         self.answers = answers or {}
         self.names = []
+        self.fresh = []
         self.delay = delay
 
-    async def lookup(self, name):
+    async def lookup(self, name, *, fresh=False):
         self.names.append(name)
+        self.fresh.append(fresh)
         await asyncio.sleep(self.delay)
         answer = self.answers.get(name, SamFinding(match="not_found"))
         if isinstance(answer, Exception):
@@ -141,9 +152,9 @@ async def test_an_item_changed_meanwhile_writes_nothing_and_frees_the_check(tmp_
         return current
 
     class EditsDuringLookup(FakeSam):
-        async def lookup(self, name):
+        async def lookup(self, name, *, fresh=False):
             store.mutate(tmp_path, "PR-1", edit)  # the person edits while SAM is asked
-            return await super().lookup(name)
+            return await super().lookup(name, fresh=fresh)
 
     await runner.run(tmp_path, "PR-1", targets, "run-1", EditsDuringLookup({"APC": REGISTERED}))
     check = _check(tmp_path)
@@ -242,3 +253,90 @@ async def test_a_name_that_normalises_to_nothing_needs_no_lookup(tmp_path):
     check = _check(tmp_path)
     assert (check.status, check.sam.match) == ("done", "not_found")
     assert client.names == []
+
+
+async def test_a_forced_run_asks_sam_afresh(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=REGISTERED), _line("b", manufacturer="APC Inc."))
+    client = FakeSam({"APC": REGISTERED})
+    await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1", client, fresh=True)
+    assert client.fresh == [True]  # both lines share the one lookup, and it is fresh
+    client = FakeSam({"APC": REGISTERED})
+    _seed(tmp_path, _line("a"))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", client)
+    assert client.fresh == [False]
+
+
+def test_mark_running_keeps_the_decision_and_its_finding(tmp_path):
+    decision = Decision(kind="noted", decided_at=NOW)
+    _seed(tmp_path, _line("a", status="done", sam=NOT_FOUND, decision=decision))
+    _start(tmp_path, force=True)
+    check = _check(tmp_path)
+    assert (check.status, check.decision, check.sam) == ("running", decision, NOT_FOUND)
+
+
+def test_mark_running_without_a_decision_keeps_no_finding(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=REGISTERED))
+    _start(tmp_path, force=True)
+    assert _check(tmp_path).sam is None
+
+
+NOT_FOUND = SamFinding(match="not_found")
+AMBIGUOUS = SamFinding(match="ambiguous", candidates=[
+    SamEntity(legal_name="APC Inc", uei="UEI1"), SamEntity(legal_name="APC Corp", uei="UEI2")])
+OTHER_AMBIGUOUS = SamFinding(match="ambiguous", candidates=[
+    SamEntity(legal_name="APC Inc", uei="UEI1"), SamEntity(legal_name="APC Ltd", uei="UEI3")])
+
+
+def _decided(kind, sam_finding, uei=None):
+    return CheckResult(status="running", run_id="run-1", sam=sam_finding,
+                       decision=Decision(kind=kind, uei=uei, decided_at=NOW))
+
+
+def _done(sam_finding):
+    return CheckResult(status="done", run_id="run-1", sam=sam_finding, checked_at=NOW)
+
+
+@pytest.mark.parametrize("previous,result,keeps", [
+    (_decided("noted", NOT_FOUND), _done(NOT_FOUND), True),
+    (_decided("noted", NOT_FOUND), _done(REGISTERED), False),
+    (_decided("noted", NOT_FOUND), _done(AMBIGUOUS), False),
+    (_decided("sam_pick", AMBIGUOUS, "UEI2"), _done(AMBIGUOUS), True),
+    (_decided("sam_pick", AMBIGUOUS, "UEI1"), _done(OTHER_AMBIGUOUS), True),
+    (_decided("sam_pick", AMBIGUOUS, "UEI2"), _done(OTHER_AMBIGUOUS), False),
+    (_decided("sam_pick", AMBIGUOUS, "UEI2"), _done(NOT_FOUND), False),
+    (_decided("sam_pick", AMBIGUOUS, None), _done(AMBIGUOUS), True),
+    (_decided("sam_pick", AMBIGUOUS, None), _done(SamFinding(
+        match="ambiguous", candidates=list(reversed(AMBIGUOUS.candidates)))), True),
+    (_decided("sam_pick", AMBIGUOUS, None), _done(OTHER_AMBIGUOUS), False),
+    (_decided("sam_pick", AMBIGUOUS, None), _done(REGISTERED), False),
+    (_decided("sam_pick", None, None), _done(AMBIGUOUS), False),
+    (_decided("noted", NOT_FOUND), CheckResult(status="failed", note=runner.FAILED), False),
+    (_decided("noted", NOT_FOUND), CheckResult(status="skipped", note=sam.NOT_CONFIGURED), False),
+    (CheckResult(status="running"), _done(NOT_FOUND), False),
+])
+def test_keeps_decision(previous, result, keeps):
+    assert runner.keeps_decision(previous, result) is keeps
+
+
+async def test_a_decision_that_still_fits_survives_the_run(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=AMBIGUOUS,
+                          decision=Decision(kind="sam_pick", uei="UEI2", decided_at=NOW)))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1", FakeSam({"APC": AMBIGUOUS}))
+    check = _check(tmp_path)
+    assert (check.status, check.decision.uei, check.sam) == ("done", "UEI2", AMBIGUOUS)
+
+
+async def test_a_decision_that_no_longer_fits_is_dropped(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=AMBIGUOUS,
+                          decision=Decision(kind="sam_pick", uei="UEI2", decided_at=NOW)))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1", FakeSam({"APC": REGISTERED}))
+    check = _check(tmp_path)
+    assert (check.status, check.decision, check.sam) == ("done", None, REGISTERED)
+
+
+async def test_a_failed_check_keeps_no_decision(tmp_path):
+    _seed(tmp_path, _line("a", status="done", sam=NOT_FOUND, decision=Decision(kind="noted", decided_at=NOW)))
+    await runner.run(tmp_path, "PR-1", _start(tmp_path, force=True), "run-1",
+                     FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)}))
+    check = _check(tmp_path)
+    assert (check.status, check.decision, check.sam) == ("failed", None, None)

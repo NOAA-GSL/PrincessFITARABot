@@ -27,7 +27,7 @@ Target = tuple[str, str]  # (entry id, check key)
 
 
 class SamLookup(Protocol):
-    async def lookup(self, name: str) -> SamFinding: ...
+    async def lookup(self, name: str, *, fresh: bool = False) -> SamFinding: ...
 
 
 class _Skip(Exception):
@@ -64,9 +64,36 @@ def mark_running(
         for key, check in entry.checks.items():
             if not _is_target(check, force=force):
                 continue
-            entry.checks[key] = CheckResult(status="running", run_id=run_id, started_at=now)
+            # A decision is kept, with the finding it was made on, until the
+            # new finding shows whether it still fits (see keeps_decision).
+            decided = check.decision is not None
+            entry.checks[key] = CheckResult(
+                status="running", run_id=run_id, started_at=now,
+                decision=check.decision, sam=check.sam if decided else None,
+            )
             started.append((entry.id, key))
     return started
+
+
+def keeps_decision(previous: CheckResult, result: CheckResult) -> bool:
+    """Whether the decision on ``previous`` still fits the new ``result``.
+
+    Noted fits while the company is still not found; a pick of a registration
+    while that registration is still a candidate; "none of these" while the
+    finding is still ambiguous between the same registrations.
+    """
+    decision, before, after = previous.decision, previous.sam, result.sam
+    if decision is None or result.status != "done" or after is None:
+        return False
+    if decision.kind == "noted":
+        return after.match == "not_found"
+    ueis = {c.uei for c in after.candidates}
+    if decision.uei is not None:
+        return decision.uei in ueis
+    return (
+        after.match == "ambiguous" and before is not None and before.match == "ambiguous"
+        and ueis == {c.uei for c in before.candidates}
+    )
 
 
 def _lookup_name(entry: SourcingEntry, key: str) -> str:
@@ -125,7 +152,9 @@ def _finish(
             # starts it again.
             entry.checks[target[1]] = CheckResult()  # the next reconcile sets the right state (e.g. skipped if the manufacturer was cleared)
         else:
-            entry.checks[target[1]] = result
+            previous = entry.checks[target[1]]
+            kept = previous.decision if keeps_decision(previous, result) else None
+            entry.checks[target[1]] = result.model_copy(update={"decision": kept})
         return current
 
     _write(output_dir, intake_id, apply)
@@ -134,15 +163,17 @@ def _finish(
 Lookups = dict[str, "asyncio.Task[SamFinding]"]
 
 
-async def _lookup(client: SamLookup, name: str) -> SamFinding:
-    return await asyncio.wait_for(client.lookup(name), SAM_TIMEOUT_SECONDS)
+async def _lookup(client: SamLookup, name: str, fresh: bool) -> SamFinding:
+    return await asyncio.wait_for(client.lookup(name, fresh=fresh), SAM_TIMEOUT_SECONDS)
 
 
-def _shared_lookup(lookups: Lookups, client: SamLookup, name: str) -> "asyncio.Task[SamFinding]":
+def _shared_lookup(
+    lookups: Lookups, client: SamLookup, name: str, fresh: bool
+) -> "asyncio.Task[SamFinding]":
     """One lookup per normalised name in a run; later checks await the first."""
     key = sam.normalise(name)
     if key not in lookups:
-        task = asyncio.create_task(_lookup(client, name))
+        task = asyncio.create_task(_lookup(client, name, fresh))
         # Marks the exception retrieved if every waiter was cancelled; waiters
         # still see and report it.
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
@@ -151,7 +182,8 @@ def _shared_lookup(lookups: Lookups, client: SamLookup, name: str) -> "asyncio.T
 
 
 async def _check(
-    entry: SourcingEntry, key: str, run_id: str, client: SamLookup | None, lookups: Lookups
+    entry: SourcingEntry, key: str, run_id: str, client: SamLookup | None, lookups: Lookups,
+    fresh: bool = False,
 ) -> CheckResult:
     """Run one check. Never raises: a failure is a result."""
     if client is None:
@@ -164,15 +196,14 @@ async def _check(
     try:
         # shield: one waiter timing out or being cancelled must not cancel the
         # lookup the others share.
-        finding = await asyncio.shield(_shared_lookup(lookups, client, name))
+        finding = await asyncio.shield(_shared_lookup(lookups, client, name, fresh))
     except TimeoutError:
         return CheckResult(status="failed", run_id=run_id, note=TIMED_OUT, checked_at=_now())
     except sam.SamError as e:
         return CheckResult(status="failed", run_id=run_id, note=e.note, checked_at=_now())
     except Exception as e:
         # SamClient maps its own errors, so this is a bug in our code. Log only
-        # the type, never exc_info: nothing request-derived (the SAM key rides
-        # in the URL) may reach the log.
+        # the type, never exc_info: nothing request-derived may reach the log.
         logger.error("Sourcing check %s failed for entry %s: %s", key, entry.id, type(e).__name__,
                      exc_info=False)
         return CheckResult(status="failed", run_id=run_id, note=FAILED, checked_at=_now())
@@ -185,8 +216,13 @@ async def run(
     targets: list[Target],
     run_id: str,
     client: SamLookup | None,
+    *,
+    fresh: bool = False,
 ) -> None:
-    """Run the given checks of one run, a few at a time, writing each result as it lands."""
+    """Run the given checks of one run, a few at a time, writing each result as it lands.
+
+    ``fresh`` (a forced "check again") asks SAM rather than its cache.
+    """
     semaphore = asyncio.Semaphore(MAX_CONCURRENT)
     lookups: Lookups = {}
 
@@ -196,7 +232,7 @@ async def run(
                 entry = await asyncio.to_thread(_read, output_dir, intake_id, target, run_id)
                 if entry is None:
                     return
-                result = await _check(entry, target[1], run_id, client, lookups)
+                result = await _check(entry, target[1], run_id, client, lookups, fresh)
                 await asyncio.to_thread(
                     _finish, output_dir, intake_id, target, run_id, entry.item, result
                 )

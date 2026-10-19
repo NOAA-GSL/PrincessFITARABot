@@ -283,3 +283,16 @@ async def test_unexpected_exceptions_are_logged_at_error_but_outages_are_not(cap
         with pytest.raises(sam.SamError):
             await _client(handler).lookup("Acme")
         assert [r.levelname for r in caplog.records if r.name == "app.sourcing.sam"] == [level]
+
+
+async def test_a_fresh_lookup_skips_the_cache_and_refreshes_it():
+    answers = iter([[], [], [_record("Acme LLC", "UEI000000041")], []])
+
+    def handler(request):
+        return httpx.Response(200, json={"entityData": next(answers)})
+
+    client = _client(handler)
+    assert (await client.lookup("Acme")).match == "not_found"
+    assert (await client.lookup("Acme")).match == "not_found"  # cached
+    assert (await client.lookup("Acme", fresh=True)).match == "registered"
+    assert (await client.lookup("Acme")).match == "registered"  # the cache now holds the fresh answer
