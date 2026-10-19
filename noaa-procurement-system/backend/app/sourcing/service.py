@@ -114,7 +114,10 @@ def _write_intake(output_dir: Path, intake_id: str, data: dict) -> None:
 
 
 def mark_suggestion_pending(output_dir: Path, intake_id: str) -> None:
-    """Record that a code suggestion is in flight. Leaves updated_at alone."""
+    """Record that a code suggestion is in flight. Leaves updated_at alone.
+
+    Shares the intake routes' unlocked read-modify-write.
+    """
     intake = read_intake(output_dir, intake_id)
     if intake is None:
         return
@@ -137,6 +140,7 @@ def suggestion_pending(intake: dict) -> bool:
 
 
 def _clear_pending(output_dir: Path, intake_id: str) -> None:
+    # Shares the intake routes' unlocked read-modify-write.
     intake = read_intake(output_dir, intake_id)
     if intake is not None and intake.pop(SUGGESTION_PENDING_FIELD, None) is not None:
         _write_intake(output_dir, intake_id, intake)

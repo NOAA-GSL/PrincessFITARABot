@@ -26,6 +26,7 @@ from app.models import (
 )
 from app.models.intake import CLEARABLE_FIELDS
 from app.research import mode
+from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
 
 router = APIRouter()
@@ -68,7 +69,7 @@ def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
     total while the intake is opted out of the independent estimate, otherwise
     the estimate when there is one. The stored value is then ignored.
     """
-    fields = {k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at")}
+    fields = {k: v for k, v in data.items() if k not in ("id", "status", "created_at", "updated_at", sourcing_service.SUGGESTION_PENDING_FIELD)}
     if basis.effective_price_basis(data) == basis.VENDOR_QUOTE:
         total = basis.quote_total(load_quote_extracted(output_dir, data.get("quote_id")))
         fields["estimated_value"] = f"{total:.2f}" if total is not None else None

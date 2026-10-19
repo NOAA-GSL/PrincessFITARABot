@@ -74,6 +74,8 @@ def test_seeding_from_a_quote_shows_the_suggestion_as_pending_until_it_lands(cli
     client.post("/api/estimates/PR-P/seed", json={"quote_id": "q-h"})
     pending = client.get("/api/intake/PR-P/sourcing").json()
     assert pending["suggestion_pending"] is True and pending["intake_updated_at"]
+    stored = json.loads((temp_output_dir / "sessions" / "intake-PR-P.json").read_text())
+    assert "sourcing_suggestion_started_at" in stored  # the marker is set in the file
     assert "sourcing_suggestion_started_at" not in client.get("/api/intake/PR-P").json()["data"]
     assert client.get("/api/intake/PR-P").status_code == 200
 
