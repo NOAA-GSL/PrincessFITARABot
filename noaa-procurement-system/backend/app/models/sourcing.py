@@ -94,6 +94,8 @@ class Sourcing(BaseModel):
 class SourcingResponse(Sourcing):
     warnings: list[str] = Field(default_factory=list)
     sam_configured: bool = False
+    suggestion_pending: bool = False
+    intake_updated_at: str | None = None
 
 
 class SourcingRunRequest(BaseModel):

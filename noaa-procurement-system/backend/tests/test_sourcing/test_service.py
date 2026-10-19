@@ -192,3 +192,76 @@ async def test_suggest_and_store_describes_through_the_estimates_quote(tmp_path,
     monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: provider)
     assert await service.suggest_and_store(tmp_path, "PR-1") is True
     assert "Rackmount battery backup" in provider.calls[0]
+
+
+def _stored(output_dir):
+    return json.loads((output_dir / "sessions" / "intake-PR-1.json").read_text())
+
+
+def test_mark_suggestion_pending_sets_the_marker_and_keeps_updated_at(tmp_path):
+    _intake(tmp_path)
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+    stored = _stored(tmp_path)
+    assert stored[service.SUGGESTION_PENDING_FIELD] and stored["updated_at"] == NOW
+    assert service.suggestion_pending(stored) is True
+
+
+def test_mark_suggestion_pending_of_a_missing_intake_does_nothing(tmp_path):
+    service.mark_suggestion_pending(tmp_path, "PR-404")
+
+
+def test_suggestion_pending_by_age_and_garbage():
+    from datetime import UTC, datetime, timedelta
+
+    field = service.SUGGESTION_PENDING_FIELD
+    now = datetime.now(UTC)
+    assert service.suggestion_pending({}) is False
+    assert service.suggestion_pending({field: now.isoformat()}) is True
+    assert service.suggestion_pending({field: now.replace(tzinfo=None).isoformat()}) is True
+    old = now - timedelta(seconds=service.SUGGESTION_TIMEOUT_SECONDS + 5)
+    assert service.suggestion_pending({field: old.isoformat()}) is False
+    assert service.suggestion_pending({field: "not a date"}) is False
+    assert service.suggestion_pending({field: 12}) is False
+
+
+async def test_suggest_and_store_clears_the_marker_on_success(tmp_path, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path)
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider())
+    assert await service.suggest_and_store(tmp_path, "PR-1") is True
+    stored = _stored(tmp_path)
+    assert service.SUGGESTION_PENDING_FIELD not in stored and stored["naics_code"] == "335999"
+
+
+async def test_suggest_and_store_clears_the_marker_when_nothing_changes(tmp_path, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path, psc_code="6130", psc_code_reason="x", naics_code="335999",
+            naics_code_reason="x", salient_characteristics="s", salient_characteristics_reason="x",
+            psc_code_confirmed_by="p")
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider(reply="{}"))
+    await service.suggest_and_store(tmp_path, "PR-1")
+    assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
+
+
+async def test_suggest_and_store_clears_the_marker_without_a_provider(tmp_path):
+    _intake(tmp_path)
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+    assert await service.suggest_and_store(tmp_path, "PR-1") is False
+    assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
+
+
+async def test_suggest_and_store_clears_the_marker_on_a_provider_error(tmp_path, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path)
+    service.mark_suggestion_pending(tmp_path, "PR-1")
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider(reply=RuntimeError("down")))
+    try:
+        await service.suggest_and_store(tmp_path, "PR-1")
+    except RuntimeError:
+        pass
+    assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)

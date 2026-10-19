@@ -223,6 +223,10 @@ def seed_estimate(
     except Exception as exc:
         logger.warning("Could not start sourcing for %s: %s", intake_id, type(exc).__name__)
     if request.quote_id:
+        try:
+            sourcing_service.mark_suggestion_pending(output_dir, intake_id)
+        except Exception as exc:
+            logger.warning("Could not mark suggestion pending for %s: %s", intake_id, type(exc).__name__)
         background_tasks.add_task(sourcing_service.suggest_and_store, output_dir, intake_id)
     return _respond(estimate, output_dir)
 

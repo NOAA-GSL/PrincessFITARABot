@@ -102,7 +102,61 @@ def schedule(
     return sourcing
 
 
+SUGGESTION_PENDING_FIELD = "sourcing_suggestion_started_at"
+SUGGESTION_TIMEOUT_SECONDS = 120
+
+
+def _write_intake(output_dir: Path, intake_id: str, data: dict) -> None:
+    path = _intake_path(output_dir, intake_id)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    os.replace(tmp, path)
+
+
+def mark_suggestion_pending(output_dir: Path, intake_id: str) -> None:
+    """Record that a code suggestion is in flight. Leaves updated_at alone."""
+    intake = read_intake(output_dir, intake_id)
+    if intake is None:
+        return
+    intake[SUGGESTION_PENDING_FIELD] = datetime.now(UTC).isoformat()
+    _write_intake(output_dir, intake_id, intake)
+
+
+def suggestion_pending(intake: dict) -> bool:
+    """True while the marker is younger than the timeout (a crashed run expires)."""
+    raw = intake.get(SUGGESTION_PENDING_FIELD)
+    if not isinstance(raw, str):
+        return False
+    try:
+        started = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - started).total_seconds() < SUGGESTION_TIMEOUT_SECONDS
+
+
+def _clear_pending(output_dir: Path, intake_id: str) -> None:
+    intake = read_intake(output_dir, intake_id)
+    if intake is not None and intake.pop(SUGGESTION_PENDING_FIELD, None) is not None:
+        _write_intake(output_dir, intake_id, intake)
+
+
 async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
+    """Suggest the sourcing fields and write them into the intake. True when it changed.
+
+    Always clears the pending marker, whatever the outcome.
+    """
+    wrote = False
+    try:
+        wrote = await _suggest_and_store(output_dir, intake_id)
+        return wrote
+    finally:
+        if not wrote:
+            _clear_pending(output_dir, intake_id)
+
+
+async def _suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     """Suggest the sourcing fields and write them into the intake. True when it changed."""
     provider = suggest.get_provider()
     intake = read_intake(output_dir, intake_id)
@@ -125,8 +179,6 @@ async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     if latest is None or not suggest.apply_suggestion(latest, suggestion):
         return False
     latest["updated_at"] = datetime.now(UTC).isoformat()
-    path = _intake_path(output_dir, intake_id)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(latest, indent=2))
-    os.replace(tmp, path)
+    latest.pop(SUGGESTION_PENDING_FIELD, None)
+    _write_intake(output_dir, intake_id, latest)
     return True

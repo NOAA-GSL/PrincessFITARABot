@@ -59,3 +59,28 @@ def test_deleting_a_package_deletes_its_sourcing(client, temp_output_dir):
     assert store.load(temp_output_dir, "PR-X") is not None
     assert client.delete("/api/packages/pkg-PR-X").status_code == 200
     assert store.load(temp_output_dir, "PR-X") is None
+
+
+def test_seeding_from_a_quote_shows_the_suggestion_as_pending_until_it_lands(client, temp_output_dir, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    async def slow(output_dir, intake_id):
+        return False
+
+    real = __import__("app.sourcing.service", fromlist=["x"]).suggest_and_store
+    monkeypatch.setattr("app.sourcing.service.suggest_and_store", slow)
+    client.post("/api/intake", json={"requisition_number": "PR-P", "procurement_name": "UPS"})
+    _quote(temp_output_dir, "PR-P")
+    client.post("/api/estimates/PR-P/seed", json={"quote_id": "q-h"})
+    pending = client.get("/api/intake/PR-P/sourcing").json()
+    assert pending["suggestion_pending"] is True and pending["intake_updated_at"]
+    assert "sourcing_suggestion_started_at" not in client.get("/api/intake/PR-P").json()["data"]
+    assert client.get("/api/intake/PR-P").status_code == 200
+
+    import asyncio
+
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: FakeProvider())
+    asyncio.run(real(temp_output_dir, "PR-P"))
+    done = client.get("/api/intake/PR-P/sourcing").json()
+    assert done["suggestion_pending"] is False
+    assert done["intake_updated_at"] != pending["intake_updated_at"]

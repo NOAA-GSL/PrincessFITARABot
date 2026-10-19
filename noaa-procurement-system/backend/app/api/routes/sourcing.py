@@ -28,10 +28,13 @@ def _intake(output_dir: Path, intake_id: str) -> dict:
 
 
 def _respond(output_dir: Path, intake_id: str, sourcing: Sourcing) -> SourcingResponse:
+    intake = _intake(output_dir, intake_id)
     return SourcingResponse(
         **sourcing.model_dump(),
-        warnings=rules.warnings(_intake(output_dir, intake_id), sourcing),
+        warnings=rules.warnings(intake, sourcing),
         sam_configured=sam.get_client() is not None,
+        suggestion_pending=service.suggestion_pending(intake),
+        intake_updated_at=intake.get("updated_at"),
     )
 
 
