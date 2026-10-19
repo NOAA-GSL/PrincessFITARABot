@@ -21,6 +21,9 @@ def get_provider() -> LLMProvider | None:
         return None
 
 
+# Thinking models (Gemini 2.5 Flash) spend output tokens on thinking, so a small
+# budget truncates the JSON reply. Quote extraction uses 8000 for the same reason.
+SUGGESTION_MAX_TOKENS = 8000
 MAX_SUGGESTED_SALIENT = 6
 MAX_LINES_IN_PROMPT = 20
 MAX_TEXT = 300
@@ -131,13 +134,17 @@ async def suggest(
     """Ask the provider. None when the call fails."""
     try:
         reply = await provider.generate_content(
-            "{prompt}", {"prompt": build_prompt(intake, description, lines)}, max_tokens=800
+            "{prompt}", {"prompt": build_prompt(intake, description, lines)}, max_tokens=SUGGESTION_MAX_TOKENS
         )
     except Exception as e:
         # Type only: the error text could echo the prompt, which holds quote text.
         logger.warning("Sourcing field suggestion failed: %s", type(e).__name__)
         return None
-    return parse_reply(reply or "")
+    suggestion = parse_reply(reply or "")
+    if reply and suggestion == SourcingFieldSuggestion():
+        # Length only: the reply can echo quote text.
+        logger.warning("Sourcing suggestion reply could not be read (%d characters)", len(reply))
+    return suggestion
 
 
 def _persons(data: dict, field: str) -> bool:

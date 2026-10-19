@@ -16,9 +16,11 @@ class FakeProvider:
     def __init__(self, reply=REPLY):
         self.reply = reply
         self.calls = []
+        self.max_tokens = []
 
     async def generate_content(self, template, context, max_tokens=1000):
         self.calls.append(template.format(**context))
+        self.max_tokens.append(max_tokens)
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -131,3 +133,22 @@ def test_parse_reply_finds_json_inside_prose():
 async def test_suggest_failure_logs_only_the_error_type(caplog):
     await suggest.suggest(FakeProvider(RuntimeError("echoed Smart-UPS quote")), INTAKE, None, LINES)
     assert "RuntimeError" in caplog.text and "Smart-UPS" not in caplog.text
+
+
+async def test_suggest_uses_the_large_token_budget():
+    provider = FakeProvider()
+    await suggest.suggest(provider, INTAKE, None, LINES)
+    assert provider.max_tokens == [suggest.SUGGESTION_MAX_TOKENS] and suggest.SUGGESTION_MAX_TOKENS >= 8000
+
+
+async def test_unreadable_reply_logs_its_length_only(caplog):
+    reply = '```json\n{\n  "psc_code": "6130", "psc_reason": "Smart-UPS is an'
+    s = await suggest.suggest(FakeProvider(reply), INTAKE, None, LINES)
+    assert s.psc_code is None
+    assert f"({len(reply)} characters)" in caplog.text and "Smart-UPS" not in caplog.text
+
+
+async def test_readable_or_empty_reply_logs_no_warning(caplog):
+    await suggest.suggest(FakeProvider(), INTAKE, None, LINES)
+    await suggest.suggest(FakeProvider(""), INTAKE, None, LINES)
+    assert "could not be read" not in caplog.text
