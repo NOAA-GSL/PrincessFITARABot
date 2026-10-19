@@ -496,6 +496,10 @@ export interface SourcingResponse {
   revision: number;
   warnings: string[];
   sam_configured: boolean;
+  /** True while codes are being suggested in the background. */
+  suggestion_pending: boolean;
+  /** The intake's updated_at when this was computed; null when unknown. */
+  intake_updated_at: string | null;
 }
 
 export interface SourcingDecisionRequest {

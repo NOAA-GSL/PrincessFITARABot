@@ -34,6 +34,8 @@ export function useUpdateIntake(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationKey: intakeUpdateKey(id),
+    // One update of an intake at a time, in the order made.
+    scope: { id: `intake-${id}` },
     mutationFn: (data: UpdateIntakeRequest) => intakeApi.update(id, data),
     onSuccess: (updated) => {
       qc.setQueryData(intakeKey(id), updated);

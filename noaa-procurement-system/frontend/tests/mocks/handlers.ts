@@ -52,7 +52,7 @@ export const handlers = [
   http.get(`${API}/intake/:intakeId/sourcing`, ({ params }) =>
     HttpResponse.json({
       intake_id: params.intakeId, entries: [], created_at: '', updated_at: '', revision: 1,
-      warnings: [], sam_configured: false,
+      warnings: [], sam_configured: false, suggestion_pending: false, intake_updated_at: null,
     })
   ),
   // By default an intake has no estimate. Tests that need one override this.

@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useIsMutating } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { FormField } from '@/components/ui/FormField';
-import { useUpdateIntake } from '@/hooks/useIntake';
+import { intakeUpdateKey, useUpdateIntake } from '@/hooks/useIntake';
 import { useSourcingMutations } from '@/hooks/useSourcing';
 import type { IntakeData } from '@/types';
 
@@ -22,6 +23,14 @@ interface Props {
   disabled?: boolean;
 }
 
+// Enter leaves the field, which saves it; it must not submit an enclosing form.
+function blurOnEnter(e: React.KeyboardEvent<HTMLInputElement>) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.currentTarget.blur();
+  }
+}
+
 export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
   const updateIntake = useUpdateIntake(intakeId);
   const { suggestFields } = useSourcingMutations(intakeId);
@@ -35,12 +44,50 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
   // What the backend holds as far as this component knows. `intake` can be a
   // snapshot, so comparing against it would skip a change back to an older value.
   const saved = useRef({ psc_code: intake.psc_code ?? '', naics_code: intake.naics_code ?? '' });
+  const savedSalient = useRef<string[]>(intake.salient_characteristics ?? []);
+  // The last intake values seen, so only a change in the intake is adopted.
+  const seen = useRef({ ...saved.current, salient: savedSalient.current });
+  const pscInput = useRef<HTMLInputElement>(null);
+  const naicsInput = useRef<HTMLInputElement>(null);
+  const updating = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
 
-  async function save(update: Partial<IntakeData>) {
+  // Codes can arrive from the server (suggested in the background). Adopt them
+  // unless the person has unsaved edits, an update is in flight, or they are typing.
+  useEffect(() => {
+    if (updating) return;
+    const nextPsc = intake.psc_code ?? '';
+    if (nextPsc !== seen.current.psc_code && document.activeElement !== pscInput.current) {
+      seen.current.psc_code = nextPsc;
+      if (psc === saved.current.psc_code) {
+        saved.current.psc_code = nextPsc;
+        setPsc(nextPsc);
+      }
+    }
+    const nextNaics = intake.naics_code ?? '';
+    if (nextNaics !== seen.current.naics_code && document.activeElement !== naicsInput.current) {
+      seen.current.naics_code = nextNaics;
+      if (naics === saved.current.naics_code) {
+        saved.current.naics_code = nextNaics;
+        setNaics(nextNaics);
+      }
+    }
+    const nextSalient = intake.salient_characteristics ?? [];
+    if (JSON.stringify(nextSalient) !== JSON.stringify(seen.current.salient)) {
+      seen.current.salient = nextSalient;
+      if (JSON.stringify(salient) === JSON.stringify(savedSalient.current)) {
+        savedSalient.current = nextSalient;
+        setSalient(nextSalient);
+      }
+    }
+  }, [updating, intake.psc_code, intake.naics_code, intake.salient_characteristics, psc, naics, salient]);
+
+  /** Whether the update was saved. A failure is reported by the global toast. */
+  async function save(update: Partial<IntakeData>): Promise<boolean> {
     try {
       await updateIntake.mutateAsync(update);
+      return true;
     } catch {
-      /* toast handled globally */
+      return false;
     }
   }
 
@@ -54,16 +101,29 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
     }
     setErrors((e) => ({ ...e, [key]: undefined }));
     const normalised = field === 'psc_code' ? value.toUpperCase() : value;
-    (field === 'psc_code' ? setPsc : setNaics)(normalised);
+    const setLocal = field === 'psc_code' ? setPsc : setNaics;
+    setLocal(normalised);
     // Sending an unchanged code would clear its suggestion reason on the backend.
-    if (normalised === saved.current[field]) return;
+    const previous = saved.current[field];
+    if (normalised === previous) return;
     saved.current[field] = normalised;
-    save({ [field]: normalised || null, [`${field}_reason`]: null });
+    void save({ [field]: normalised || null, [`${field}_reason`]: null }).then((ok) => {
+      if (ok) return;
+      saved.current[field] = previous;
+      setLocal(previous);
+    });
   }
 
   function saveSalient(next: string[]) {
+    const previous = savedSalient.current;
+    savedSalient.current = next;
     setSalient(next);
-    save({ salient_characteristics: next.length ? next : null, salient_characteristics_reason: null });
+    void save({ salient_characteristics: next.length ? next : null, salient_characteristics_reason: null })
+      .then((ok) => {
+        if (ok) return;
+        savedSalient.current = previous;
+        setSalient(previous);
+      });
   }
 
   function addSalient() {
@@ -88,10 +148,13 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
       const updated = await suggestFields.mutateAsync();
       const nextPsc = updated.data.psc_code ?? '';
       const nextNaics = updated.data.naics_code ?? '';
+      const nextSalient = updated.data.salient_characteristics ?? [];
       saved.current = { psc_code: nextPsc, naics_code: nextNaics };
+      savedSalient.current = nextSalient;
+      seen.current = { ...saved.current, salient: nextSalient };
       setPsc(nextPsc);
       setNaics(nextNaics);
-      setSalient(updated.data.salient_characteristics ?? []);
+      setSalient(nextSalient);
     } catch (err) {
       setSuggestError(isAxiosError(err) && err.response?.status === 503 ? NO_LLM : 'Could not suggest codes.');
     }
@@ -112,17 +175,17 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-4">
         <FormField label="PSC" htmlFor="psc_code" error={errors.psc}>
-          <Input id="psc_code" value={psc} disabled={disabled} hasError={!!errors.psc}
+          <Input id="psc_code" ref={pscInput} value={psc} disabled={disabled} hasError={!!errors.psc}
             aria-invalid={!!errors.psc}
             aria-describedby={pscReason ? 'psc_code_reason' : undefined}
-            onChange={(e) => setPsc(e.target.value)} onBlur={() => saveCode('psc_code', psc)} />
+            onChange={(e) => setPsc(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => saveCode('psc_code', psc)} />
           {pscReason && <p id="psc_code_reason" className="text-xs text-gray-500">{pscReason}</p>}
         </FormField>
         <FormField label="NAICS" htmlFor="naics_code" error={errors.naics}>
-          <Input id="naics_code" value={naics} disabled={disabled} hasError={!!errors.naics}
+          <Input id="naics_code" ref={naicsInput} value={naics} disabled={disabled} hasError={!!errors.naics}
             aria-invalid={!!errors.naics}
             aria-describedby={naicsReason ? 'naics_code_reason' : undefined}
-            onChange={(e) => setNaics(e.target.value)} onBlur={() => saveCode('naics_code', naics)} />
+            onChange={(e) => setNaics(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => saveCode('naics_code', naics)} />
           {naicsReason && <p id="naics_code_reason" className="text-xs text-gray-500">{naicsReason}</p>}
         </FormField>
       </div>

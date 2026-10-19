@@ -3,6 +3,7 @@ import type { SamEntity, SourcingCheck, SourcingResponse } from '@/types';
 export type Tone = 'ok' | 'warn' | 'error' | 'muted' | 'busy';
 
 export function isSourcingRunning(sourcing: SourcingResponse | null | undefined): boolean {
+  if (sourcing?.suggestion_pending) return true;
   return !!sourcing?.entries.some((e) =>
     Object.values(e.checks).some((c) => c?.status === 'running' || c?.status === 'idle'));
 }

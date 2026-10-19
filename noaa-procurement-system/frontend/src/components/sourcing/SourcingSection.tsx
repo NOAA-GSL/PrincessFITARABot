@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useIsMutating } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Loader2, MinusCircle, XCircle } from 'lucide-react';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -6,10 +7,10 @@ import { Checkbox } from '@/components/ui/Checkbox';
 import { Input } from '@/components/ui/Input';
 import { Spinner } from '@/components/ui/Spinner';
 import { ClassificationCodes } from './ClassificationCodes';
-import { useUpdateIntake } from '@/hooks/useIntake';
+import { intakeUpdateKey, useUpdateIntake } from '@/hooks/useIntake';
 import { useSourcing, useSourcingMutations } from '@/hooks/useSourcing';
 import { isSourcingRunning, samSummary, type Tone } from '@/lib/sourcing';
-import type { IntakeData, SourcingCheck, SourcingCheckKey, SourcingEntry } from '@/types';
+import type { IntakeData, SamEntity, SourcingCheck, SourcingCheckKey, SourcingEntry } from '@/types';
 
 const TONE_ICON: Record<Tone, React.ReactNode> = {
   ok: <CheckCircle2 className="h-4 w-4 shrink-0 text-green-700" aria-hidden />,
@@ -38,17 +39,36 @@ export function SourcingSection({ intakeId, intake, compact, disabled }: Props) 
     checked_agency_inventory: !!intake.checked_agency_inventory,
     checked_excess_property: !!intake.checked_excess_property,
   });
+  const savedChecks = useRef({ ...personChecks });
+  const seenChecks = useRef({ ...personChecks });
+  const updating = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
   const sourcing = query.data;
   const running = isSourcingRunning(sourcing);
-  const actionFailed = mutations.run.isError || mutations.setDecision.isError || mutations.clearDecision.isError;
+
+  // Follow a change in the intake unless the box has an unsaved click or an update is in flight.
+  useEffect(() => {
+    if (updating) return;
+    for (const field of ['checked_agency_inventory', 'checked_excess_property'] as const) {
+      const next = !!intake[field];
+      if (next === seenChecks.current[field]) continue;
+      seenChecks.current[field] = next;
+      if (personChecks[field] === savedChecks.current[field]) {
+        savedChecks.current[field] = next;
+        setPersonChecks((current) => ({ ...current, [field]: next }));
+      }
+    }
+  }, [updating, intake, personChecks]);
 
   async function savePersonCheck(field: PersonCheck, value: boolean) {
+    const previous = savedChecks.current[field];
+    savedChecks.current[field] = value;
     setPersonChecks((current) => ({ ...current, [field]: value }));
     try {
       await updateIntake.mutateAsync({ [field]: value });
     } catch {
       // Show what is actually saved; the toast is handled globally.
-      setPersonChecks((current) => ({ ...current, [field]: !value }));
+      savedChecks.current[field] = previous;
+      setPersonChecks((current) => ({ ...current, [field]: previous }));
     }
   }
 
@@ -120,10 +140,6 @@ export function SourcingSection({ intakeId, intake, compact, disabled }: Props) 
           </div>
         )}
 
-        {actionFailed && (
-          <p className="text-sm text-red-700" role="alert">That didn't go through. Try again.</p>
-        )}
-
         {sourcing && sourcing.warnings.length > 0 && (
           <div className="text-sm">
             <div className="flex items-center gap-2 text-amber-700 font-medium mb-1">
@@ -148,10 +164,11 @@ function EntryRow({ entry, disabled, mutations }: {
   const check = entry.checks[key];
   if (!check) return null;
   const summary = samSummary(check);
+  const titleId = `entry-${entry.id}-title`;
   const title = entry.subject === 'vendor' ? `Vendor: ${entry.vendor_name}` : entry.item[0];
   return (
     <li className="py-2 space-y-1" data-entry={entry.id}>
-      <div className="text-sm font-medium text-gray-900 break-words">{title}</div>
+      <div id={titleId} className="text-sm font-medium text-gray-900 break-words">{title}</div>
       {entry.subject === 'line' && entry.item[2] && (
         <div className="text-xs text-gray-500 break-words">Manufacturer: {entry.item[2]}</div>
       )}
@@ -159,59 +176,40 @@ function EntryRow({ entry, disabled, mutations }: {
         <span className="mt-0.5">{TONE_ICON[summary.tone]}</span>
         <span className="break-words min-w-0">{summary.text}</span>
       </div>
-      <DecisionControls entryId={entry.id} check={check} checkKey={key} disabled={disabled} mutations={mutations} />
+      <DecisionControls entryId={entry.id} titleId={titleId} check={check} checkKey={key} disabled={disabled} mutations={mutations} />
     </li>
   );
 }
 
-function DecisionControls({ entryId, check, checkKey, disabled, mutations }: {
-  entryId: string; check: SourcingCheck; checkKey: SourcingCheckKey; disabled?: boolean; mutations: Mutations;
+function DecisionControls({ entryId, titleId, check, checkKey, disabled, mutations }: {
+  entryId: string; titleId: string; check: SourcingCheck; checkKey: SourcingCheckKey; disabled?: boolean; mutations: Mutations;
 }) {
-  const [choice, setChoice] = useState<string>('');
   const [comment, setComment] = useState('');
   const busy = disabled || mutations.setDecision.isPending || mutations.clearDecision.isPending;
   if (check.status !== 'done' || !check.sam) return null;
 
   if (check.decision) {
     return (
-      <Button type="button" variant="secondary" size="sm" disabled={busy}
+      <Button type="button" variant="secondary" size="sm" disabled={busy} aria-describedby={titleId}
         onClick={() => mutations.clearDecision.mutate({ entryId, check: checkKey })}>
         Change
       </Button>
     );
   }
   if (check.sam.match === 'ambiguous') {
-    const name = `pick-${entryId}-${checkKey}`;
     return (
-      <fieldset className="space-y-1">
-        <legend className="text-xs text-gray-500">Which registration is it?</legend>
-        {check.sam.candidates.map((c) => (
-          <label key={c.uei} className="flex items-start gap-2 text-sm break-words">
-            <input type="radio" name={name} value={c.uei} checked={choice === c.uei}
-              className="mt-1" disabled={busy} onChange={() => setChoice(c.uei)} />
-            <span className="min-w-0 break-words">{c.legal_name} (UEI {c.uei})</span>
-          </label>
-        ))}
-        <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name={name} value="none" checked={choice === 'none'}
-            className="mt-1" disabled={busy} onChange={() => setChoice('none')} />
-          None of these
-        </label>
-        <Button type="button" size="sm" disabled={busy || !choice}
-          onClick={() => mutations.setDecision.mutate({
-            entryId, check: checkKey, body: { kind: 'sam_pick', uei: choice === 'none' ? null : choice },
-          })}>
-          Save choice
-        </Button>
-      </fieldset>
+      // A new set of candidates starts with no choice made.
+      <AmbiguousPick key={check.sam.candidates.map((c) => c.uei).join(',')}
+        entryId={entryId} titleId={titleId} candidates={check.sam.candidates} checkKey={checkKey}
+        busy={!!busy} mutations={mutations} />
     );
   }
   if (check.sam.match === 'not_found') {
     return (
       <div className="flex items-center gap-2">
-        <Input aria-label="Comment (optional)" placeholder="Comment (optional)" value={comment}
+        <Input aria-label="Comment (optional)" aria-describedby={titleId} placeholder="Comment (optional)" value={comment}
           disabled={busy} onChange={(e) => setComment(e.target.value)} />
-        <Button type="button" variant="secondary" size="sm" disabled={busy}
+        <Button type="button" variant="secondary" size="sm" disabled={busy} aria-describedby={titleId}
           onClick={() => mutations.setDecision.mutate({
             entryId, check: checkKey, body: { kind: 'noted', comment: comment.trim() || null },
           })}>
@@ -221,4 +219,35 @@ function DecisionControls({ entryId, check, checkKey, disabled, mutations }: {
     );
   }
   return null;
+}
+
+function AmbiguousPick({ entryId, titleId, candidates, checkKey, busy, mutations }: {
+  entryId: string; titleId: string; candidates: SamEntity[]; checkKey: SourcingCheckKey;
+  busy: boolean; mutations: Mutations;
+}) {
+  const [choice, setChoice] = useState<string>('');
+  const name = `pick-${entryId}-${checkKey}`;
+  return (
+    <fieldset className="space-y-1" aria-describedby={titleId}>
+      <legend className="text-xs text-gray-500">Which registration is it?</legend>
+      {candidates.map((c) => (
+        <label key={c.uei} className="flex items-start gap-2 text-sm break-words">
+          <input type="radio" name={name} value={c.uei} checked={choice === c.uei}
+            className="mt-1" disabled={busy} onChange={() => setChoice(c.uei)} />
+          <span className="min-w-0 break-words">{c.legal_name} (UEI {c.uei})</span>
+        </label>
+      ))}
+      <label className="flex items-start gap-2 text-sm">
+        <input type="radio" name={name} value="none" checked={choice === 'none'}
+          className="mt-1" disabled={busy} onChange={() => setChoice('none')} />
+        None of these
+      </label>
+      <Button type="button" size="sm" disabled={busy || !choice} aria-describedby={titleId}
+        onClick={() => mutations.setDecision.mutate({
+          entryId, check: checkKey, body: { kind: 'sam_pick', uei: choice === 'none' ? null : choice },
+        })}>
+        Save choice
+      </Button>
+    </fieldset>
+  );
 }
