@@ -1,0 +1,140 @@
+"""Sourcing check endpoints (FAR Part 8 and SAM)."""
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+
+from app.api.routes.intake import _intake_response
+from app.config import Settings, get_settings
+from app.models import IntakeResponse
+from app.models.sourcing import (
+    CheckResult,
+    Decision,
+    DecisionRequest,
+    Sourcing,
+    SourcingResponse,
+    SourcingRunRequest,
+)
+from app.sourcing import rules, sam, service, store, suggest
+
+router = APIRouter()
+
+
+def _intake(output_dir: Path, intake_id: str) -> dict:
+    data = service.read_intake(output_dir, intake_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+    return data
+
+
+def _respond(output_dir: Path, intake_id: str, sourcing: Sourcing) -> SourcingResponse:
+    return SourcingResponse(
+        **sourcing.model_dump(),
+        warnings=rules.warnings(_intake(output_dir, intake_id), sourcing),
+        sam_configured=sam.get_client() is not None,
+    )
+
+
+def _schedule(background_tasks, output_dir, intake_id, **kwargs) -> Sourcing:
+    try:
+        return service.schedule(background_tasks, output_dir, intake_id, **kwargs)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}") from None
+
+
+@router.get("/intake/{intake_id}/sourcing", response_model=SourcingResponse)
+def get_sourcing(
+    intake_id: str, background_tasks: BackgroundTasks, settings: Settings = Depends(get_settings),
+) -> SourcingResponse:
+    """The intake's sourcing results. Starts any check that is due."""
+    output_dir = Path(settings.OUTPUT_DIR)
+    sourcing = _schedule(background_tasks, output_dir, intake_id)
+    return _respond(output_dir, intake_id, sourcing)
+
+
+@router.post("/intake/{intake_id}/sourcing/run", response_model=SourcingResponse, status_code=202)
+def run_sourcing(
+    intake_id: str,
+    request: SourcingRunRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+) -> SourcingResponse:
+    """Check again: all checks with ``force``, or only the given entries."""
+    output_dir = Path(settings.OUTPUT_DIR)
+    sourcing = _schedule(
+        background_tasks, output_dir, intake_id, force=request.force, entry_ids=request.entry_ids
+    )
+    return _respond(output_dir, intake_id, sourcing)
+
+
+def _find(sourcing: Sourcing | None, entry_id: str, check: str) -> CheckResult:
+    entry = next((e for e in sourcing.entries if e.id == entry_id), None) if sourcing else None
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Sourcing entry not found: {entry_id}")
+    if check not in entry.checks:
+        raise HTTPException(status_code=404, detail=f"No {check} check on {entry_id}")
+    return entry.checks[check]
+
+
+MAX_COMMENT = 500
+
+
+def _validate(result: CheckResult, request: DecisionRequest) -> None:
+    if result.status != "done" or result.sam is None:
+        raise HTTPException(status_code=422, detail="Only a finished check can take a decision.")
+    if request.kind == "sam_pick":
+        if result.sam.match != "ambiguous":
+            raise HTTPException(status_code=422, detail="A pick is only for several possible registrations.")
+        if request.uei is not None and request.uei not in {c.uei for c in result.sam.candidates}:
+            raise HTTPException(status_code=422, detail="That registration is not one of the candidates.")
+    if request.kind == "noted" and result.sam.match != "not_found":
+        raise HTTPException(status_code=422, detail="Noted is for a company SAM did not find.")
+
+
+@router.put("/intake/{intake_id}/sourcing/{entry_id}/{check}/decision", response_model=SourcingResponse)
+def set_decision(
+    intake_id: str, entry_id: str, check: str, request: DecisionRequest,
+    settings: Settings = Depends(get_settings),
+) -> SourcingResponse:
+    output_dir = Path(settings.OUTPUT_DIR)
+    _intake(output_dir, intake_id)
+    comment = (request.comment or "").strip() or None
+    if comment is not None and len(comment) > MAX_COMMENT:
+        raise HTTPException(status_code=422, detail=f"The comment is limited to {MAX_COMMENT} characters.")
+
+    def apply(current: Sourcing | None) -> Sourcing:
+        result = _find(current, entry_id, check)
+        _validate(result, request)
+        result.decision = Decision(
+            kind=request.kind, uei=request.uei,
+            comment=comment,
+            decided_at=datetime.now(UTC).isoformat(),
+        )
+        return current
+
+    return _respond(output_dir, intake_id, store.mutate(output_dir, intake_id, apply))
+
+
+@router.delete("/intake/{intake_id}/sourcing/{entry_id}/{check}/decision", response_model=SourcingResponse)
+def clear_decision(
+    intake_id: str, entry_id: str, check: str, settings: Settings = Depends(get_settings),
+) -> SourcingResponse:
+    output_dir = Path(settings.OUTPUT_DIR)
+    _intake(output_dir, intake_id)
+
+    def apply(current: Sourcing | None) -> Sourcing:
+        _find(current, entry_id, check).decision = None
+        return current
+
+    return _respond(output_dir, intake_id, store.mutate(output_dir, intake_id, apply))
+
+
+@router.post("/intake/{intake_id}/sourcing/suggest-fields", response_model=IntakeResponse)
+async def suggest_fields(intake_id: str, settings: Settings = Depends(get_settings)) -> IntakeResponse:
+    """Suggest PSC, NAICS and salient characteristics now (an intake without a quote)."""
+    output_dir = Path(settings.OUTPUT_DIR)
+    _intake(output_dir, intake_id)
+    if suggest.get_provider() is None:
+        raise HTTPException(status_code=503, detail="No language model is available to suggest codes.")
+    await service.suggest_and_store(output_dir, intake_id)
+    return _intake_response(_intake(output_dir, intake_id), output_dir)

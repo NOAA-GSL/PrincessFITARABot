@@ -21,7 +21,7 @@ def _intake_path(output_dir: Path, intake_id: str) -> Path:
     return Path(output_dir) / "sessions" / f"intake-{intake_id}.json"
 
 
-def _read_intake(output_dir: Path, intake_id: str) -> dict | None:
+def read_intake(output_dir: Path, intake_id: str) -> dict | None:
     try:
         data = json.loads(_intake_path(output_dir, intake_id).read_text())
     except (OSError, ValueError):
@@ -42,7 +42,7 @@ def refresh(
     Writes only when something changed. Raises FileNotFoundError when the
     intake does not exist.
     """
-    intake = _read_intake(output_dir, intake_id)
+    intake = read_intake(output_dir, intake_id)
     if intake is None:
         raise FileNotFoundError(intake_id)
     try:
@@ -94,7 +94,7 @@ def schedule(
 async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     """Suggest the sourcing fields and write them into the intake. True when it changed."""
     provider = suggest.get_provider()
-    intake = _read_intake(output_dir, intake_id)
+    intake = read_intake(output_dir, intake_id)
     if provider is None or intake is None:
         return False
     try:
@@ -110,7 +110,7 @@ async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     if suggestion is None:
         return False
     # Read again: the person may have edited the intake during the call.
-    latest = _read_intake(output_dir, intake_id)
+    latest = read_intake(output_dir, intake_id)
     if latest is None or not suggest.apply_suggestion(latest, suggestion):
         return False
     latest["updated_at"] = datetime.now(UTC).isoformat()
