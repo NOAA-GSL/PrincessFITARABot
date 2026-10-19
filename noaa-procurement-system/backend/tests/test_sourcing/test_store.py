@@ -89,3 +89,45 @@ def test_an_unparseable_started_at_counts_as_stale():
 def test_a_running_check_without_started_at_counts_as_stale():
     assert CheckResult(status="running").is_stale()
     assert not CheckResult(status="idle").is_stale()
+
+
+def test_mutate_replaces_a_corrupt_file(tmp_path, caplog):
+    path = tmp_path / "sourcing" / "sourcing-PR-1.json"
+    path.parent.mkdir()
+    path.write_text('{"secret-token": not json')
+    seen = []
+
+    def fn(current):
+        seen.append(current)
+        return _new()
+
+    store.mutate(tmp_path, "PR-1", fn)
+    assert seen == [None]
+    assert store.load(tmp_path, "PR-1").intake_id == "PR-1"
+    assert "PR-1" in caplog.text and "secret-token" not in caplog.text
+
+
+def test_mutate_replaces_a_file_that_is_not_utf8(tmp_path):
+    path = tmp_path / "sourcing" / "sourcing-PR-1.json"
+    path.parent.mkdir()
+    path.write_bytes(b"\xff\xfe\x00bad")
+    store.mutate(tmp_path, "PR-1", lambda current: _new())
+    assert store.load(tmp_path, "PR-1") is not None
+
+
+@pytest.mark.parametrize("content", [None, "{broken"])
+def test_a_value_error_from_fn_leaves_the_file_untouched(tmp_path, content):
+    path = tmp_path / "sourcing" / "sourcing-PR-1.json"
+    if content is None:
+        store.mutate(tmp_path, "PR-1", lambda current: _new())
+        content = path.read_text()
+    else:
+        path.parent.mkdir()
+        path.write_text(content)
+
+    def boom(current):
+        raise ValueError("bug")
+
+    with pytest.raises(ValueError):
+        store.mutate(tmp_path, "PR-1", boom)
+    assert path.read_text() == content

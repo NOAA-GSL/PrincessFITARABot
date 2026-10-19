@@ -1,6 +1,7 @@
 """Sourcing as the routes use it: load the inputs, reconcile, start runs."""
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -47,7 +48,9 @@ def refresh(
     try:
         estimate = estimate_store.load(output_dir, intake_id)
     except ValueError as e:
-        logger.warning("Unreadable estimate for intake %s, sourcing ignores it: %s", intake_id, e)
+        logger.warning(
+            "Unreadable estimate for intake %s, sourcing ignores it (%s)", intake_id, type(e).__name__
+        )
         estimate = None
     vendor = _vendor(output_dir, intake)
     run_id = uuid4().hex[:12]
@@ -70,15 +73,6 @@ def refresh(
         sourcing = store.mutate(output_dir, intake_id, apply)
     except _NoChange:
         sourcing = unchanged[0]
-    except ValueError as e:
-        # The stored sourcing file is unreadable: start fresh from the intake.
-        logger.warning(
-            "Unreadable sourcing file for intake %s (%s), rebuilding it", intake_id, type(e).__name__
-        )
-        targets.clear()
-        unchanged.clear()
-        store.delete(output_dir, intake_id)
-        sourcing = store.mutate(output_dir, intake_id, apply)
     return sourcing, targets, run_id
 
 
@@ -120,5 +114,8 @@ async def suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     if latest is None or not suggest.apply_suggestion(latest, suggestion):
         return False
     latest["updated_at"] = datetime.now(UTC).isoformat()
-    _intake_path(output_dir, intake_id).write_text(json.dumps(latest, indent=2))
+    path = _intake_path(output_dir, intake_id)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(latest, indent=2))
+    os.replace(tmp, path)
     return True

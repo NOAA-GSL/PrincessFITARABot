@@ -1,6 +1,7 @@
 """Loading inputs, reconciling and starting sourcing runs."""
 import json
 
+import pytest
 from fastapi import BackgroundTasks
 
 from app.estimates import store as estimate_store
@@ -35,8 +36,9 @@ def test_refresh_writes_nothing_when_nothing_changed(tmp_path):
     _intake(tmp_path)
     service.refresh(tmp_path, "PR-1")
     first = store.load(tmp_path, "PR-1")
-    service.refresh(tmp_path, "PR-1")
-    assert store.load(tmp_path, "PR-1").revision == first.revision
+    again, targets, _ = service.refresh(tmp_path, "PR-1")
+    assert store.load(tmp_path, "PR-1").revision == first.revision == again.revision
+    assert targets == []
 
 
 def test_refresh_reads_the_vendor_of_the_intakes_quote(tmp_path):
@@ -86,13 +88,6 @@ async def test_suggest_and_store_of_a_deleted_intake_does_nothing(tmp_path, monk
     assert await service.suggest_and_store(tmp_path, "PR-404") is False
 
 
-def test_refresh_returns_the_stored_sourcing_when_nothing_changed(tmp_path):
-    _intake(tmp_path)
-    first, _, _ = service.refresh(tmp_path, "PR-1")
-    again, targets, _ = service.refresh(tmp_path, "PR-1")
-    assert targets == [] and again.revision == first.revision == 1
-
-
 def test_refresh_of_a_missing_intake_raises(tmp_path):
     import pytest
 
@@ -100,7 +95,7 @@ def test_refresh_of_a_missing_intake_raises(tmp_path):
         service.refresh(tmp_path, "PR-404")
 
 
-def test_refresh_replaces_an_unreadable_sourcing_file(tmp_path):
+def test_refresh_replaces_an_unreadable_sourcing_file(tmp_path, caplog):
     _intake(tmp_path)
     _estimate(tmp_path, EstimateLine(id="a", description="UPS", manufacturer="APC"))
     (tmp_path / "sourcing").mkdir()
@@ -108,6 +103,7 @@ def test_refresh_replaces_an_unreadable_sourcing_file(tmp_path):
     sourcing, targets, _ = service.refresh(tmp_path, "PR-1")
     assert targets == [("line-a", "sam_manufacturer")]
     assert store.load(tmp_path, "PR-1").entries[0].id == sourcing.entries[0].id
+    assert "Unreadable sourcing file" in caplog.text and "not json" not in caplog.text
 
 
 def test_refresh_ignores_an_unreadable_estimate(tmp_path):
@@ -117,3 +113,55 @@ def test_refresh_ignores_an_unreadable_estimate(tmp_path):
     path.write_text('{"intake_id": 5, "lines": "x"}')
     _, targets, _ = service.refresh(tmp_path, "PR-1")
     assert targets == []
+
+
+def test_a_bug_in_reconcile_propagates_and_changes_nothing(tmp_path, monkeypatch):
+    _intake(tmp_path)
+    service.refresh(tmp_path, "PR-1")
+    path = tmp_path / "sourcing" / "sourcing-PR-1.json"
+    before = path.read_text()
+
+    def boom(*args, **kwargs):
+        raise ValueError("bug")
+
+    monkeypatch.setattr("app.sourcing.service.reconcile", boom)
+    with pytest.raises(ValueError):
+        service.refresh(tmp_path, "PR-1")
+    assert path.read_text() == before
+
+
+def test_refresh_marks_a_stale_running_check_again(tmp_path):
+    _intake(tmp_path)
+    _estimate(tmp_path, EstimateLine(id="a", description="UPS", manufacturer="APC"))
+    service.refresh(tmp_path, "PR-1")
+
+    def age(current):
+        current.entries[0].checks["sam_manufacturer"].started_at = "2020-01-01T00:00:00+00:00"
+        return current
+
+    store.mutate(tmp_path, "PR-1", age)
+    sourcing, targets, run_id = service.refresh(tmp_path, "PR-1")
+    assert targets == [("line-a", "sam_manufacturer")]
+    assert sourcing.entries[0].checks["sam_manufacturer"].run_id == run_id
+
+
+async def test_suggest_and_store_keeps_edits_made_during_the_call(tmp_path, monkeypatch):
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    _intake(tmp_path, procurement_name="Old title")
+    path = tmp_path / "sessions" / "intake-PR-1.json"
+    before = json.loads(path.read_text())
+
+    class Editing(FakeProvider):
+        async def generate_content(self, template, context, max_tokens=1000):
+            data = json.loads(path.read_text())
+            data["procurement_name"] = "Edited during call"
+            path.write_text(json.dumps(data))
+            return await super().generate_content(template, context, max_tokens)
+
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: Editing())
+    assert await service.suggest_and_store(tmp_path, "PR-1") is True
+    stored = json.loads(path.read_text())
+    assert stored["procurement_name"] == "Edited during call"
+    assert stored["naics_code"] == "335999" and stored["updated_at"] != before["updated_at"]
+    assert not path.with_suffix(".json.tmp").exists()

@@ -8,15 +8,20 @@ be enough.
 """
 import fcntl
 import json
+import logging
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from app.models.sourcing import STALE_SECONDS, Sourcing
 
 __all__ = ["STALE_SECONDS", "delete", "load", "mutate"]
+
+logger = logging.getLogger(__name__)
 
 
 def _dir(output_dir: Path) -> Path:
@@ -61,10 +66,20 @@ def mutate(
 ) -> Sourcing:
     """Apply ``fn`` to the current results (None if absent) and persist them.
 
-    ``fn`` may raise to abort; nothing is written in that case.
+    ``fn`` may raise to abort; nothing is written in that case. An unreadable
+    stored file is logged (exception type only) and treated as absent, so
+    ``fn`` rebuilds it and the write replaces it.
     """
     with _locked(output_dir, intake_id):
-        current = load(output_dir, intake_id)
+        try:
+            current = load(output_dir, intake_id)
+        except (ValidationError, json.JSONDecodeError, UnicodeDecodeError) as e:
+            logger.warning(
+                "Unreadable sourcing file for intake %s (%s), rebuilding it",
+                intake_id,
+                type(e).__name__,
+            )
+            current = None
         # Read before fn runs: fn may change ``current`` in place or replace it.
         revision = current.revision if current else 0
         updated = fn(current)
