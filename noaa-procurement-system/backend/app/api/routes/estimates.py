@@ -212,10 +212,11 @@ def seed_estimate(
         )
 
     estimate = store.mutate(output_dir, intake_id, apply)
-    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
     # Sourcing works from the lines, so start it now rather than when the
     # Compliance step is first shown. It is secondary to the estimate: nothing
-    # here may fail the seed.
+    # here may fail the seed. Background tasks run one after another, so the
+    # short ones (SAM lookups, one suggestion call) go before price research,
+    # which can take minutes in agent mode.
     try:
         sourcing_service.schedule(background_tasks, output_dir, intake_id)
     except FileNotFoundError:
@@ -228,6 +229,7 @@ def seed_estimate(
         except Exception as exc:
             logger.warning("Could not mark suggestion pending for %s: %s", intake_id, type(exc).__name__)
         background_tasks.add_task(sourcing_service.suggest_and_store, output_dir, intake_id)
+    _schedule_research(background_tasks, output_dir, estimate, started, run_id)
     return _respond(estimate, output_dir)
 
 

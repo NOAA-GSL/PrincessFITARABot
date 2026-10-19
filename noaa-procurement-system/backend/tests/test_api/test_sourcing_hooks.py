@@ -86,3 +86,27 @@ def test_seeding_from_a_quote_shows_the_suggestion_as_pending_until_it_lands(cli
     done = client.get("/api/intake/PR-P/sourcing").json()
     assert done["suggestion_pending"] is False
     assert done["intake_updated_at"] != pending["intake_updated_at"]
+
+
+def test_seeding_runs_sourcing_and_the_suggestion_before_price_research(
+    client, temp_output_dir, monkeypatch, agent_mode
+):
+    calls: list[str] = []
+
+    async def research(*args, **kwargs):
+        calls.append("research")
+
+    async def sourcing(*args, **kwargs):
+        calls.append("sourcing")
+
+    async def suggestion(*args, **kwargs):
+        calls.append("suggestion")
+        return False
+
+    monkeypatch.setattr("app.research.runner.run", research)
+    monkeypatch.setattr("app.sourcing.runner.run", sourcing)
+    monkeypatch.setattr("app.sourcing.service.suggest_and_store", suggestion)
+    client.post("/api/intake", json={"requisition_number": "PR-O", "procurement_name": "UPS"})
+    _quote(temp_output_dir, "PR-O")
+    assert client.post("/api/estimates/PR-O/seed", json={"quote_id": "q-h"}).status_code == 200
+    assert calls == ["sourcing", "suggestion", "research"]

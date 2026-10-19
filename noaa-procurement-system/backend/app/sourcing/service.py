@@ -166,6 +166,10 @@ async def _suggest_and_store(output_dir: Path, intake_id: str) -> bool:
     intake = read_intake(output_dir, intake_id)
     if provider is None or intake is None:
         return False
+    # Stamp the marker again now the call starts: it may have waited behind
+    # other background tasks, and the timeout is for the call.
+    intake[SUGGESTION_PENDING_FIELD] = datetime.now(UTC).isoformat()
+    _write_intake(output_dir, intake_id, intake)
     try:
         estimate = estimate_store.load(output_dir, intake_id)
     except ValueError:

@@ -265,3 +265,24 @@ async def test_suggest_and_store_clears_the_marker_on_a_provider_error(tmp_path,
     except RuntimeError:
         pass
     assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
+
+
+async def test_suggest_and_store_restamps_the_pending_marker_when_it_starts(tmp_path, monkeypatch):
+    """The marker's clock measures the call, not the time spent queued behind other tasks."""
+    from datetime import UTC, datetime, timedelta
+
+    from tests.test_sourcing.test_suggest import FakeProvider
+
+    queued_at = (datetime.now(UTC) - timedelta(seconds=service.SUGGESTION_TIMEOUT_SECONDS + 60)).isoformat()
+    _intake(tmp_path, **{service.SUGGESTION_PENDING_FIELD: queued_at})
+    seen: list[bool] = []
+
+    class Watching(FakeProvider):
+        async def generate_content(self, template, context, max_tokens=1000):
+            seen.append(service.suggestion_pending(_stored(tmp_path)))
+            return await super().generate_content(template, context, max_tokens)
+
+    monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: Watching())
+    assert await service.suggest_and_store(tmp_path, "PR-1") is True
+    assert seen == [True]
+    assert service.SUGGESTION_PENDING_FIELD not in _stored(tmp_path)
