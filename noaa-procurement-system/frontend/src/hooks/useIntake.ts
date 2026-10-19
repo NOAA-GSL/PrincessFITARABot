@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { intakeApi, CreateIntakeRequest, UpdateIntakeRequest } from '@/api/intake';
+import type { IntakeResponse } from '@/types';
 import { estimateKey } from './estimateKey';
 import { sourcingKey } from './sourcingKey';
 import { intakesKey } from './useIntakes';
@@ -7,12 +8,20 @@ import { packagesKey } from './usePackages';
 
 export const intakeKey = (id: string) => ['intake', id] as const;
 
+export const intakeQueryOptions = (id: string | undefined) => queryOptions({
+  queryKey: intakeKey(id ?? ''),
+  queryFn: async ({ client }) => {
+    const fetched = await intakeApi.getById(id!);
+    // A read answered before a later save must not put the older intake back.
+    // updated_at is a UTC ISO string, so strings order like times.
+    const cached = client.getQueryData<IntakeResponse>(intakeKey(id!));
+    return cached && cached.updated_at > fetched.updated_at ? cached : fetched;
+  },
+  enabled: !!id,
+});
+
 export function useIntake(id: string | undefined) {
-  return useQuery({
-    queryKey: intakeKey(id ?? ''),
-    queryFn: () => intakeApi.getById(id!),
-    enabled: !!id,
-  });
+  return useQuery(intakeQueryOptions(id));
 }
 
 export function useCreateIntake() {

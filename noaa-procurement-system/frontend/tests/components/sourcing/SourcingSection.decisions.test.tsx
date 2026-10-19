@@ -102,3 +102,10 @@ describe('SourcingSection decisions and layout', () => {
     expect(save).toHaveAccessibleDescription('UPS');
   });
 });
+
+describe('SourcingSection with a pending suggestion', () => {
+  it('still allows Check again', async () => {
+    renderSection({ ...ambiguous, suggestion_pending: true });
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeEnabled();
+  });
+});

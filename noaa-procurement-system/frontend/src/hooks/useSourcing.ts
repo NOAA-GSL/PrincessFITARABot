@@ -1,10 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { intakeApi } from '@/api/intake';
 import { sourcingApi } from '@/api/sourcing';
 import { isSourcingRunning } from '@/lib/sourcing';
-import { intakeKey } from './useIntake';
-import type { IntakeResponse } from '@/types';
+import { intakeKey, intakeQueryOptions } from './useIntake';
 import { sourcingKey } from './sourcingKey';
 import type { SourcingCheckKey, SourcingDecisionRequest, SourcingResponse } from '@/types';
 
@@ -29,15 +27,15 @@ export function useSourcing(intakeId: string | undefined, options: { pollMs?: nu
     },
     enabled: !!intakeId,
     refetchInterval: (query) => {
-      if (!isSourcingRunning(query.state.data)) return false;
+      const data = query.state.data;
+      // A pending suggestion keeps the poll going, but is not a running check.
+      if (!isSourcingRunning(data) && !data?.suggestion_pending) return false;
       return query.state.status === 'error' ? ERROR_POLL_MS : pollMs;
     },
   });
 
   // Watch the cached intake (never fetching it here) to learn when it is behind the server.
-  const intake = useQuery<IntakeResponse>({
-    queryKey: intakeKey(intakeId ?? ''), queryFn: () => intakeApi.getById(intakeId!), enabled: false,
-  });
+  const intake = useQuery({ ...intakeQueryOptions(intakeId), enabled: false });
   const serverStamp = query.data?.intake_updated_at ?? null;
   const cachedStamp = intake.data?.updated_at;
   const reloaded = useRef<string | null>(null);
@@ -45,7 +43,7 @@ export function useSourcing(intakeId: string | undefined, options: { pollMs?: nu
     // Codes can be suggested, or the intake edited, on the server. Reload the intake
     // once per stamp: reloading also refetches sourcing, and a stamp the intake never
     // reaches must not loop.
-    if (!intakeId || !serverStamp || !cachedStamp || serverStamp === cachedStamp) return;
+    if (!intakeId || !serverStamp || !cachedStamp || serverStamp <= cachedStamp) return;
     if (reloaded.current === serverStamp) return;
     reloaded.current = serverStamp;
     qc.invalidateQueries({ queryKey: intakeKey(intakeId) });

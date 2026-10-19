@@ -123,3 +123,17 @@ describe('suggest-fields 503', () => {
     spy.mockRestore();
   });
 });
+
+describe('suggestions arriving while focused', () => {
+  it('adopts them on blur without saving', async () => {
+    const bodies = capture();
+    const user = userEvent.setup();
+    const { again } = setup();
+    await user.click(screen.getByLabelText('PSC'));
+    again({ ...INTAKE, psc_code: '7025' });
+    expect(screen.getByLabelText('PSC')).toHaveValue('');
+    await user.tab();
+    await waitFor(() => expect(screen.getByLabelText('PSC')).toHaveValue('7025'));
+    expect(bodies).toEqual([]);
+  });
+});

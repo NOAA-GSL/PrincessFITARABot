@@ -106,3 +106,38 @@ describe('useSourcing intake signals', () => {
     expect(intakeCalls).toBeLessThanOrEqual(2);
   });
 });
+
+describe('useSourcing stamps', () => {
+  it('does not reload the intake for an older stamp', async () => {
+    let intakeCalls = 0;
+    server.use(
+      http.get('*/api/intake/PR-1/sourcing', () => HttpResponse.json({
+        ...body('done', 1), suggestion_pending: false, intake_updated_at: '2026-10-18T10:00:00+00:00' })),
+      http.get('*/api/intake/PR-1', () => {
+        intakeCalls += 1;
+        return HttpResponse.json({ id: 'PR-1', requisition_number: 'PR-1', procurement_name: 'x', status: 'draft',
+          created_at: '', updated_at: '2026-10-18T11:00:00+00:00', data: {} });
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const w = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>);
+    renderHook(() => { useIntake('PR-1'); return useSourcing('PR-1', { pollMs: 10 }); }, { wrapper: w });
+    await waitFor(() => expect(qc.getQueryData(intakeKey('PR-1'))).toBeDefined());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(intakeCalls).toBe(1);
+  });
+
+  it('keeps a newer cached intake when an older read arrives', async () => {
+    server.use(http.get('*/api/intake/PR-1', () => HttpResponse.json({ id: 'PR-1', requisition_number: 'PR-1',
+      procurement_name: 'x', status: 'draft', created_at: '', updated_at: '2026-10-18T10:00:00+00:00', data: {} })));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(intakeKey('PR-1'), { id: 'PR-1', updated_at: '2026-10-18T12:00:00+00:00', data: {} });
+    const w = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>);
+    const { result } = renderHook(() => useIntake('PR-1'), { wrapper: w });
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(result.current.data?.updated_at).toBe('2026-10-18T12:00:00+00:00');
+  });
+});

@@ -4,6 +4,7 @@ import type { SourcingCheck, SourcingResponse } from '@/types';
 
 const response = (status: SourcingCheck['status']): SourcingResponse => ({
   intake_id: 'PR-1', revision: 1, created_at: '', updated_at: '', warnings: [], sam_configured: true,
+  suggestion_pending: false, intake_updated_at: null,
   entries: [{ id: 'line-a', subject: 'line', line_id: 'a', item: ['UPS', '', 'APC'],
     checks: { sam_manufacturer: { status } } }],
 });
@@ -37,5 +38,11 @@ describe('smallForNaics', () => {
     expect(smallForNaics(entity, '335999')).toBe(true);
     expect(smallForNaics(entity, '334111')).toBe(false);
     expect(smallForNaics(entity, null)).toBeNull();
+  });
+});
+
+describe('isSourcingRunning and suggestions', () => {
+  it('looks at the checks only, not a pending suggestion', () => {
+    expect(isSourcingRunning({ ...response('done'), suggestion_pending: true })).toBe(false);
   });
 });

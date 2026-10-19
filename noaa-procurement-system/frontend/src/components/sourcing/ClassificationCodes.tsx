@@ -47,8 +47,8 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
   const savedSalient = useRef<string[]>(intake.salient_characteristics ?? []);
   // The last intake values seen, so only a change in the intake is adopted.
   const seen = useRef({ ...saved.current, salient: savedSalient.current });
-  const pscInput = useRef<HTMLInputElement>(null);
-  const naicsInput = useRef<HTMLInputElement>(null);
+  // State, so leaving a field re-runs the adopt effect.
+  const [focused, setFocused] = useState<'psc' | 'naics' | null>(null);
   const updating = useIsMutating({ mutationKey: intakeUpdateKey(intakeId) }) > 0;
 
   // Codes can arrive from the server (suggested in the background). Adopt them
@@ -56,7 +56,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
   useEffect(() => {
     if (updating) return;
     const nextPsc = intake.psc_code ?? '';
-    if (nextPsc !== seen.current.psc_code && document.activeElement !== pscInput.current) {
+    if (nextPsc !== seen.current.psc_code && focused !== 'psc') {
       seen.current.psc_code = nextPsc;
       if (psc === saved.current.psc_code) {
         saved.current.psc_code = nextPsc;
@@ -64,7 +64,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
       }
     }
     const nextNaics = intake.naics_code ?? '';
-    if (nextNaics !== seen.current.naics_code && document.activeElement !== naicsInput.current) {
+    if (nextNaics !== seen.current.naics_code && focused !== 'naics') {
       seen.current.naics_code = nextNaics;
       if (naics === saved.current.naics_code) {
         saved.current.naics_code = nextNaics;
@@ -79,7 +79,7 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
         setSalient(nextSalient);
       }
     }
-  }, [updating, intake.psc_code, intake.naics_code, intake.salient_characteristics, psc, naics, salient]);
+  }, [updating, focused, intake.psc_code, intake.naics_code, intake.salient_characteristics, psc, naics, salient]);
 
   /** Whether the update was saved. A failure is reported by the global toast. */
   async function save(update: Partial<IntakeData>): Promise<boolean> {
@@ -175,17 +175,19 @@ export function ClassificationCodes({ intakeId, intake, disabled }: Props) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-4">
         <FormField label="PSC" htmlFor="psc_code" error={errors.psc}>
-          <Input id="psc_code" ref={pscInput} value={psc} disabled={disabled} hasError={!!errors.psc}
+          <Input id="psc_code" value={psc} disabled={disabled} hasError={!!errors.psc}
             aria-invalid={!!errors.psc}
             aria-describedby={pscReason ? 'psc_code_reason' : undefined}
-            onChange={(e) => setPsc(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => saveCode('psc_code', psc)} />
+            onChange={(e) => setPsc(e.target.value)} onKeyDown={blurOnEnter} onFocus={() => setFocused('psc')}
+            onBlur={() => { setFocused(null); saveCode('psc_code', psc); }} />
           {pscReason && <p id="psc_code_reason" className="text-xs text-gray-500">{pscReason}</p>}
         </FormField>
         <FormField label="NAICS" htmlFor="naics_code" error={errors.naics}>
-          <Input id="naics_code" ref={naicsInput} value={naics} disabled={disabled} hasError={!!errors.naics}
+          <Input id="naics_code" value={naics} disabled={disabled} hasError={!!errors.naics}
             aria-invalid={!!errors.naics}
             aria-describedby={naicsReason ? 'naics_code_reason' : undefined}
-            onChange={(e) => setNaics(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => saveCode('naics_code', naics)} />
+            onChange={(e) => setNaics(e.target.value)} onKeyDown={blurOnEnter} onFocus={() => setFocused('naics')}
+            onBlur={() => { setFocused(null); saveCode('naics_code', naics); }} />
           {naicsReason && <p id="naics_code_reason" className="text-xs text-gray-500">{naicsReason}</p>}
         </FormField>
       </div>
