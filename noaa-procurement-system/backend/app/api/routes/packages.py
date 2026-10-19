@@ -44,7 +44,7 @@ def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
         return sourcing_rules.warnings(intake_data, sourcing)
     except Exception as e:
         # Type only: nothing request-derived may reach the log.
-        logger.warning("Sourcing warnings unavailable for %s: %s", intake_data.get("id"), type(e).__name__)
+        logger.error("Sourcing warnings unavailable for %s: %s", intake_data.get("id"), type(e).__name__)
         return []
 
 router = APIRouter()

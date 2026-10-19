@@ -127,3 +127,19 @@ def test_a_failing_suggestion_does_not_stop_price_research(client, temp_output_d
     _quote(temp_output_dir, "PR-B")
     assert client.post("/api/estimates/PR-B/seed", json={"quote_id": "q-h"}).status_code == 200
     assert calls == ["research"]
+
+
+def test_a_bug_in_sourcing_warnings_logs_an_error_and_never_fails_generation(monkeypatch, caplog):
+    import logging
+    from pathlib import Path
+
+    from app.api.routes import packages
+
+    def boom(*args):
+        raise RuntimeError("secret quote text")
+
+    monkeypatch.setattr("app.sourcing.service.current_state", boom)
+    with caplog.at_level(logging.WARNING):
+        assert packages._sourcing_warnings(Path("."), {"id": "PR-1"}) == []
+    record = next(r for r in caplog.records if "Sourcing warnings unavailable" in r.getMessage())
+    assert record.levelname == "ERROR" and "secret quote text" not in caplog.text
