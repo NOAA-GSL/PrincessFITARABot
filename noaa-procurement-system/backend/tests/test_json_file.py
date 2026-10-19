@@ -17,14 +17,18 @@ def test_an_existing_file_keeps_its_mode(tmp_path):
     assert _mode(path) == 0o640
 
 
-def test_a_new_file_gets_the_umask_mode(tmp_path):
+def test_a_new_file_gets_the_umask_mode(tmp_path, monkeypatch):
     path = tmp_path / "a.json"
-    old = os.umask(0o027)
-    try:
-        json_file.write_atomic(path, {"a": 1})
-    finally:
-        os.umask(old)
+    monkeypatch.setattr(json_file, "_UMASK", 0o027)
+    json_file.write_atomic(path, {"a": 1})
     assert _mode(path) == 0o640
+
+
+def test_writing_never_changes_the_process_umask(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(os, "umask", lambda mask: calls.append(mask) or 0o022)
+    json_file.write_atomic(tmp_path / "a.json", {"a": 1})
+    assert calls == []
 
 
 def test_writes_utf8_whatever_the_locale(tmp_path, monkeypatch):

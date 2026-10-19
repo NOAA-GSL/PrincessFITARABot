@@ -3,19 +3,12 @@ import json
 import os
 import stat
 import tempfile
-import threading
 from pathlib import Path
 
-_umask_lock = threading.Lock()
-
-
-def _umask() -> int:
-    """The process umask. It can only be read by setting it, so for that
-    instant it is set to the strictest value, never a looser one."""
-    with _umask_lock:
-        mask = os.umask(0o077)
-        os.umask(mask)
-    return mask
+# The umask can only be read by setting it, which changes it for every thread.
+# Read it once at import, before request threads exist.
+_UMASK = os.umask(0o077)
+os.umask(_UMASK)
 
 
 def _mode_for(path: Path) -> int:
@@ -23,7 +16,7 @@ def _mode_for(path: Path) -> int:
     try:
         return stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
-        return 0o666 & ~_umask()
+        return 0o666 & ~_UMASK
 
 
 def write_atomic(path: Path, data: object) -> None:
