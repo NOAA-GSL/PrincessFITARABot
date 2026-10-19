@@ -1,13 +1,13 @@
 """Sourcing as the routes use it: load the inputs, reconcile, start runs."""
 import json
 import logging
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import BackgroundTasks
 
+from app import json_file
 from app.estimates import store as estimate_store
 from app.estimates.quote_data import load_quote_extracted
 from app.models.sourcing import Sourcing
@@ -132,10 +132,7 @@ SUGGESTION_TIMEOUT_SECONDS = 120
 
 
 def _write_intake(output_dir: Path, intake_id: str, data: dict) -> None:
-    path = _intake_path(output_dir, intake_id)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    os.replace(tmp, path)
+    json_file.write_atomic(_intake_path(output_dir, intake_id), data)
 
 
 def mark_suggestion_pending(output_dir: Path, intake_id: str) -> None:

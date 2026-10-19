@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from app import defaults, package_rules
+from app import defaults, json_file, package_rules
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import basis
@@ -56,10 +56,8 @@ def load_intake(intake_id: str, sessions_dir: Path) -> dict:
 
 
 def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
-    """Save intake data to file."""
-    intake_file = sessions_dir / f"intake-{intake_id}.json"
-    with open(intake_file, "w") as f:
-        json.dump(data, f, indent=2)
+    """Save intake data to file, whole or not at all."""
+    json_file.write_atomic(sessions_dir / f"intake-{intake_id}.json", data)
 
 
 def _intake_response(data: dict, output_dir: Path) -> IntakeResponse:
