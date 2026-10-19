@@ -174,11 +174,14 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
     await route.fulfill({ status: 200, json: CHECKLIST_PREVIEW });
   });
 
-  // The Sourcing section's checks; nothing to look up, and SAM is not set up.
+  // The Sourcing section's checks. SAM is not set up; the page shows that only
+  // through the backend's warning, as it does when the SAM checks were skipped.
   await page.route(`**/api/intake/${INTAKE_ID}/sourcing`, (route) => route.fulfill({
     status: 200,
     json: { intake_id: INTAKE_ID, entries: [], created_at: '', updated_at: '', revision: 1,
-            warnings: ['Agency inventory has not been confirmed as checked (FAR 8.002).'], sam_configured: false, suggestion_pending: false, intake_updated_at: null },
+            warnings: ['Agency inventory has not been confirmed as checked (FAR 8.002).',
+                       'SAM lookups are not set up; check manufacturers and vendors at sam.gov.'],
+            sam_configured: false, suggestion_pending: false, intake_updated_at: null },
   }));
 
   await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
