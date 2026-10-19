@@ -62,6 +62,15 @@ export interface IntakeData {
   is_it_purchase?: boolean | null;
   /** Outside checklist items marked provided, by item key. Managed by PATCH /intake/{id}/checklist/{key}. */
   checklist_provided?: Record<string, ProvidedMark>;
+  // Sourcing (FAR Part 8). A reason says why the value was suggested; null once the person set it.
+  psc_code?: string | null;
+  psc_code_reason?: string | null;
+  naics_code?: string | null;
+  naics_code_reason?: string | null;
+  salient_characteristics?: string[] | null;
+  salient_characteristics_reason?: string | null;
+  checked_agency_inventory?: boolean;
+  checked_excess_property?: boolean;
   section_508_applicable?: boolean | null;
   // "1" = component/internal replacement part; "2" = no controls under 508 standards.
   section_508_not_applicable_reason?: string | null;
@@ -431,4 +440,66 @@ export interface HealthResponse {
   llm_provider: string;
   /** 'agent' when the backend can research prices itself. */
   research_mode: 'agent' | 'manual';
+}
+
+export type SourcingCheckKey = 'sam_manufacturer' | 'sam_vendor';
+export type SourcingCheckStatus = 'idle' | 'running' | 'done' | 'failed' | 'skipped';
+
+export interface SamEntity {
+  legal_name: string;
+  dba_name?: string | null;
+  uei: string;
+  registration_status?: string | null;
+  expiration_date?: string | null;
+  /** NAICS codes for which SAM marks the company a small business. */
+  small_naics: string[];
+}
+
+export interface SamFinding {
+  match: 'registered' | 'ambiguous' | 'not_found';
+  candidates: SamEntity[];
+}
+
+export interface SourcingDecision {
+  kind: 'sam_pick' | 'noted';
+  /** For sam_pick: the chosen registration; null for "none of these". */
+  uei?: string | null;
+  comment?: string | null;
+  decided_at: string;
+}
+
+export interface SourcingCheck {
+  status: SourcingCheckStatus;
+  run_id?: string | null;
+  started_at?: string | null;
+  checked_at?: string | null;
+  note?: string | null;
+  sam?: SamFinding | null;
+  decision?: SourcingDecision | null;
+}
+
+export interface SourcingEntry {
+  id: string;
+  subject: 'line' | 'vendor';
+  line_id?: string | null;
+  vendor_name?: string | null;
+  /** [description, part number, manufacturer]; [vendor, '', ''] for a vendor. */
+  item: [string, string, string] | string[];
+  checks: Partial<Record<SourcingCheckKey, SourcingCheck>>;
+}
+
+export interface SourcingResponse {
+  intake_id: string;
+  entries: SourcingEntry[];
+  created_at: string;
+  updated_at: string;
+  revision: number;
+  warnings: string[];
+  sam_configured: boolean;
+}
+
+export interface SourcingDecisionRequest {
+  kind: SourcingDecision['kind'];
+  uei?: string | null;
+  comment?: string | null;
 }

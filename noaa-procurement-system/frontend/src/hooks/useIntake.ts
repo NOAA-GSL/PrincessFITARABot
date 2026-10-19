@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { intakeApi, CreateIntakeRequest, UpdateIntakeRequest } from '@/api/intake';
 import { estimateKey } from './estimateKey';
+import { sourcingKey } from './sourcingKey';
 import { intakesKey } from './useIntakes';
 import { packagesKey } from './usePackages';
 
@@ -39,6 +40,8 @@ export function useUpdateIntake(id: string) {
       qc.invalidateQueries({ queryKey: intakesKey });
       // Which checklist items apply follows the saved intake.
       qc.invalidateQueries({ queryKey: checklistPreviewKey(id) });
+      // Warnings and checks follow the saved intake (codes, person-checks, kind).
+      qc.invalidateQueries({ queryKey: sourcingKey(id) });
     },
   });
 }
@@ -52,6 +55,7 @@ export function useDeleteIntake() {
       qc.removeQueries({ queryKey: intakeKey(id) });
       // The backend deletes the estimate with its intake.
       qc.removeQueries({ queryKey: estimateKey(id) });
+      qc.removeQueries({ queryKey: sourcingKey(id) });
     },
   });
 }

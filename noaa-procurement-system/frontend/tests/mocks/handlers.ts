@@ -48,6 +48,13 @@ const settingsHandlers = [
 ];
 
 export const handlers = [
+  // By default an intake has no sourcing entries. Tests that need some override this.
+  http.get(`${API}/intake/:intakeId/sourcing`, ({ params }) =>
+    HttpResponse.json({
+      intake_id: params.intakeId, entries: [], created_at: '', updated_at: '', revision: 1,
+      warnings: [], sam_configured: false,
+    })
+  ),
   // By default an intake has no estimate. Tests that need one override this.
   http.get(`${API}/estimates/:intakeId`, () =>
     HttpResponse.json({ detail: 'Estimate not found' }, { status: 404 })
