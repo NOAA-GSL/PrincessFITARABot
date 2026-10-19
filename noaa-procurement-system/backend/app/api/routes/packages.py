@@ -25,8 +25,20 @@ from app.models import (
     SuccessResponse,
 )
 from app.models.checklist import ChecklistEntry
+from app.sourcing import rules as sourcing_rules
+from app.sourcing import store as sourcing_store
 
 logger = logging.getLogger(__name__)
+
+
+def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
+    """Sourcing warnings as they stand at generation. Never fails generation."""
+    try:
+        sourcing = sourcing_store.load(base_dir, str(intake_data.get("id", "")))
+    except ValueError as e:  # includes pydantic, JSON and Unicode decode errors
+        logger.warning("Unreadable sourcing results for %s: %s", intake_data.get("id"), type(e).__name__)
+        sourcing = None
+    return sourcing_rules.warnings(intake_data, sourcing)
 
 router = APIRouter()
 
@@ -196,7 +208,9 @@ def generate_package_documents(
         issues = [f"{e.title} was not generated." for e in checklist if e.status == "missing"]
         package_data["validation_issues"] = issues
         package_data["validation_warnings"] = (
-            package_rules.validation_warnings(intake_data) + basis.quote_priced_warnings(intake_data)
+            package_rules.validation_warnings(intake_data)
+            + basis.quote_priced_warnings(intake_data)
+            + _sourcing_warnings(Path(settings.OUTPUT_DIR), intake_data)
         )
         package_data["validation_passed"] = not issues
         package_data["completed_at"] = datetime.now(UTC).isoformat()
@@ -450,6 +464,7 @@ async def delete_package(
         intake_file = base / "sessions" / f"intake-{intake_id}.json"
         intake_file.unlink(missing_ok=True)
         estimate_store.delete(base, intake_id)
+        sourcing_store.delete(base, intake_id)
 
     # Remove linked quote metadata + the uploaded PDF.
     if quote_id:

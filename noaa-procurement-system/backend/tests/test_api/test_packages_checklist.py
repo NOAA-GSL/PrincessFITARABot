@@ -19,7 +19,9 @@ def _write_intake(output_dir: Path, **fields: Any) -> Path:
         "created_at": "2026-10-01T00:00:00", "updated_at": "2026-10-01T00:00:00",
         "requisition_number": "PR-1", "procurement_name": "Rack servers", "contract_type": "FFP",
         "requirement_kind": "supply", "is_sole_source": False, "is_it_purchase": True,
-        "delivery_schedule": "2026-07-01", "checklist_provided": {}, **fields,
+        "delivery_schedule": "2026-07-01", "checklist_provided": {},
+        "psc_code": "7025", "naics_code": "334111",
+        "checked_agency_inventory": True, "checked_excess_property": True, **fields,
     }))
     return path
 
@@ -166,6 +168,23 @@ def test_missing_document_is_an_issue(client: TestClient, temp_output_dir: Path,
     assert _by_key(pkg)["fitara"]["status"] == "missing"
     assert pkg["validation_passed"] is False
     assert pkg["validation_issues"] == ["FITARA was not generated."]
+
+
+def test_generation_reports_sourcing_warnings(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, checked_agency_inventory=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "Agency inventory has not been confirmed as checked (FAR 8.002)." in pkg["validation_warnings"]
+
+
+def test_corrupt_sourcing_file_does_not_fail_generation(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    from app.sourcing import store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    store._path(temp_output_dir, "PR-1").write_text("{not json")
+    pkg = _generate(client)
+    assert pkg["validation_warnings"] == []
 
 
 def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:

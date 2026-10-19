@@ -1,4 +1,5 @@
 """Independent cost estimate API endpoints."""
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,7 +27,9 @@ from app.models.estimate import (
     ResearchRequest,
 )
 from app.research import mode, runner
+from app.sourcing import service as sourcing_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -210,6 +213,17 @@ def seed_estimate(
 
     estimate = store.mutate(output_dir, intake_id, apply)
     _schedule_research(background_tasks, output_dir, estimate, started, run_id)
+    # Sourcing works from the lines, so start it now rather than when the
+    # Compliance step is first shown. It is secondary to the estimate: nothing
+    # here may fail the seed.
+    try:
+        sourcing_service.schedule(background_tasks, output_dir, intake_id)
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logger.warning("Could not start sourcing for %s: %s", intake_id, type(exc).__name__)
+    if request.quote_id:
+        background_tasks.add_task(sourcing_service.suggest_and_store, output_dir, intake_id)
     return _respond(estimate, output_dir)
 
 

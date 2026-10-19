@@ -26,6 +26,7 @@ from app.models import (
 )
 from app.models.intake import CLEARABLE_FIELDS
 from app.research import mode
+from app.sourcing import store as sourcing_store
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ async def create_intake(
     # The ID is the requisition number, so this may replace an earlier intake.
     # A new intake starts with no estimate rather than inheriting the old one.
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
+    sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return IntakeResponse(
         id=intake_id,
@@ -327,5 +329,6 @@ async def delete_intake(
 
     intake_file.unlink()
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
+    sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return SuccessResponse(message=f"Intake session {intake_id} deleted")
