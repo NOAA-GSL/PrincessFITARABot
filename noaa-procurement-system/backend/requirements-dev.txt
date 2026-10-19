@@ -10,7 +10,7 @@ anyio==4.15.1
     #   httpx
     #   starlette
     #   watchfiles
-ast-serialize==0.12.1
+ast-serialize==0.13.0
     # via mypy
 boto3==1.43.111
     # via noaa-procurement-backend (pyproject.toml)
@@ -102,7 +102,7 @@ pillow==12.3.0
     #   fillpdf
     #   pdf2image
     #   reportlab
-pluggy==1.6.0
+pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
@@ -155,7 +155,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.17.0
+ruff==0.17.1
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.2
     # via boto3
