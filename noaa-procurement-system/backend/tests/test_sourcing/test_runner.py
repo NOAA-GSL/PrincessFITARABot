@@ -98,7 +98,7 @@ async def test_no_client_skips(tmp_path):
 async def test_a_sam_error_fails_the_check_with_its_note(tmp_path):
     _seed(tmp_path, _line("a"))
     await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1",
-                     FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)}))
+                     FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED), "APC Inc.": sam.SamError(sam.LIMIT_REACHED)}))
     check = _check(tmp_path)
     assert (check.status, check.note) == ("failed", sam.LIMIT_REACHED)
 
@@ -203,7 +203,8 @@ async def test_the_log_never_carries_the_exception_text(tmp_path, caplog):
 
 async def test_names_that_normalise_alike_share_one_lookup(tmp_path):
     _seed(tmp_path, _line("a"), _line("b", manufacturer="APC Inc."), _line("c", manufacturer="Eaton"))
-    client = FakeSam({"APC": REGISTERED})
+    # Either spelling may be the one asked, so both are answered.
+    client = FakeSam({"APC": REGISTERED, "APC Inc.": REGISTERED})
     await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", client)
     assert len(client.names) == 2
     assert [_check(tmp_path, f"line-{i}").status for i in "abc"] == ["done"] * 3
@@ -216,7 +217,7 @@ def _alike(tmp_path):
 
 
 async def test_a_shared_lookup_error_fails_every_check_that_waited(tmp_path):
-    client = FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED)})
+    client = FakeSam({"APC": sam.SamError(sam.LIMIT_REACHED), "APC Inc.": sam.SamError(sam.LIMIT_REACHED)})
     await runner.run(tmp_path, "PR-1", _alike(tmp_path), "run-1", client)
     assert len(client.names) == 1
     for i in "ab":
