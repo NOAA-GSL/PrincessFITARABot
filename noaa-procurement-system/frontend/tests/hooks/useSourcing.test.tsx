@@ -3,7 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
-import { useSourcing } from '@/hooks/useSourcing';
+import { sourcingKey, useSourcing } from '@/hooks/useSourcing';
 
 function wrapper({ children }: { children: React.ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -28,5 +28,34 @@ describe('useSourcing', () => {
     const settled = calls;
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toBe(settled);
+  });
+});
+
+describe('useSourcing revision guard', () => {
+  const seeded = (createdAt: string, revision: number) => ({
+    ...body('done', revision), created_at: createdAt,
+  });
+
+  async function readWithCache(cachedCreated: string, fetchedCreated: string) {
+    server.use(http.get('*/api/intake/PR-1/sourcing', () =>
+      HttpResponse.json(seeded(fetchedCreated, 1))));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(sourcingKey('PR-1'), seeded(cachedCreated, 5));
+    const w = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>);
+    const { result } = renderHook(() => useSourcing('PR-1', { pollMs: 10 }), { wrapper: w });
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    await waitFor(() => expect(result.current.data?.created_at).toBeDefined());
+    return result.current.data;
+  }
+
+  it('shows the fetched data when the file was rebuilt (new created_at)', async () => {
+    const data = await readWithCache('t1', 't2');
+    await waitFor(() => expect(data?.revision).toBe(1));
+  });
+
+  it('keeps the cached data when an older revision of the same file arrives', async () => {
+    const data = await readWithCache('t1', 't1');
+    expect(data?.revision).toBe(5);
   });
 });

@@ -18,8 +18,11 @@ export function useSourcing(intakeId: string | undefined, options: { pollMs?: nu
     queryFn: async () => {
       const fetched = await sourcingApi.get(intakeId!);
       // A read answered before a later write must not put the older state back.
+      // Revisions only order responses within one file: the backend rebuilds a
+      // corrupt file with a new created_at and revision 1, which must win.
       const cached = qc.getQueryData<SourcingResponse>(sourcingKey(intakeId!));
-      return cached && cached.revision > fetched.revision ? cached : fetched;
+      return cached && cached.created_at === fetched.created_at && cached.revision > fetched.revision
+        ? cached : fetched;
     },
     enabled: !!intakeId,
     refetchInterval: (query) => {
@@ -33,7 +36,9 @@ export function useSourcingMutations(intakeId: string) {
   const qc = useQueryClient();
   const onSuccess = (sourcing: SourcingResponse) => {
     qc.setQueryData<SourcingResponse>(sourcingKey(intakeId), (current) =>
-      current && current.revision > sourcing.revision ? current : sourcing);
+      // Revision orders responses within one file only (a rebuilt file has a new created_at).
+      current && current.created_at === sourcing.created_at && current.revision > sourcing.revision
+        ? current : sourcing);
   };
   return {
     run: useMutation({
