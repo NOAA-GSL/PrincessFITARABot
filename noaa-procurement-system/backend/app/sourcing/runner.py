@@ -82,8 +82,8 @@ def _owned(sourcing: Sourcing | None, target: Target, run_id: str) -> SourcingEn
 
 
 def _write(output_dir: Path, intake_id: str, apply: Callable[[Sourcing | None], Sourcing]) -> None:
-    if store.load(output_dir, intake_id) is None:
-        return
+    # A missing file reaches ``apply`` as None, and _owned raises _Skip for it
+    # before anything is returned, so a deleted store is never recreated.
     try:
         store.mutate(output_dir, intake_id, apply)
     except _Skip:
@@ -123,7 +123,7 @@ def _finish(
             # Edited meanwhile, so the result is about a different item. Free
             # the check rather than leave it running until stale: the next read
             # starts it again.
-            entry.checks[target[1]] = CheckResult()
+            entry.checks[target[1]] = CheckResult()  # the next reconcile sets the right state (e.g. skipped if the manufacturer was cleared)
         else:
             entry.checks[target[1]] = result
         return current
@@ -131,12 +131,36 @@ def _finish(
     _write(output_dir, intake_id, apply)
 
 
-async def _check(entry: SourcingEntry, key: str, run_id: str, client: SamLookup | None) -> CheckResult:
+Lookups = dict[str, "asyncio.Task[SamFinding]"]
+
+
+async def _lookup(client: SamLookup, name: str) -> SamFinding:
+    return await asyncio.wait_for(client.lookup(name), SAM_TIMEOUT_SECONDS)
+
+
+def _shared_lookup(lookups: Lookups, client: SamLookup, name: str) -> "asyncio.Task[SamFinding]":
+    """One lookup per normalised name in a run; later checks await the first."""
+    key = sam.normalise(name)
+    if key not in lookups:
+        lookups[key] = asyncio.create_task(_lookup(client, name))
+    return lookups[key]
+
+
+async def _check(
+    entry: SourcingEntry, key: str, run_id: str, client: SamLookup | None, lookups: Lookups
+) -> CheckResult:
     """Run one check. Never raises: a failure is a result."""
     if client is None:
         return CheckResult(status="skipped", run_id=run_id, note=sam.NOT_CONFIGURED, checked_at=_now())
+    name = _lookup_name(entry, key)
+    if not sam.normalise(name):
+        # Nothing to look up; the client would answer not_found.
+        return CheckResult(status="done", run_id=run_id, sam=SamFinding(match="not_found"),
+                           checked_at=_now())
     try:
-        finding = await asyncio.wait_for(client.lookup(_lookup_name(entry, key)), SAM_TIMEOUT_SECONDS)
+        # shield: one waiter timing out or being cancelled must not cancel the
+        # lookup the others share.
+        finding = await asyncio.shield(_shared_lookup(lookups, client, name))
     except TimeoutError:
         return CheckResult(status="failed", run_id=run_id, note=TIMED_OUT, checked_at=_now())
     except sam.SamError as e:
@@ -160,15 +184,22 @@ async def run(
 ) -> None:
     """Run the given checks of one run, a few at a time, writing each result as it lands."""
     semaphore = asyncio.Semaphore(MAX_CONCURRENT)
+    lookups: Lookups = {}
 
     async def one(target: Target) -> None:
         async with semaphore:
-            entry = await asyncio.to_thread(_read, output_dir, intake_id, target, run_id)
-            if entry is None:
-                return
-            result = await _check(entry, target[1], run_id, client)
-            await asyncio.to_thread(
-                _finish, output_dir, intake_id, target, run_id, entry.item, result
-            )
+            try:
+                entry = await asyncio.to_thread(_read, output_dir, intake_id, target, run_id)
+                if entry is None:
+                    return
+                result = await _check(entry, target[1], run_id, client, lookups)
+                await asyncio.to_thread(
+                    _finish, output_dir, intake_id, target, run_id, entry.item, result
+                )
+            except Exception as e:
+                # A failed store write must not stop the run's other checks. Type
+                # only, no exc_info: nothing request-derived may reach the log.
+                logger.error("Sourcing check %s for entry %s could not be stored: %s",
+                             target[1], target[0], type(e).__name__, exc_info=False)
 
-    await asyncio.gather(*(one(t) for t in targets))
+    await asyncio.gather(*(one(t) for t in targets), return_exceptions=True)

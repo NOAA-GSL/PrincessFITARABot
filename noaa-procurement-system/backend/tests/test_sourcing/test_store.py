@@ -84,3 +84,8 @@ def test_a_naive_started_at_is_read_as_utc():
 
 def test_an_unparseable_started_at_counts_as_stale():
     assert CheckResult(status="running", started_at="garbage").is_stale()
+
+
+def test_a_running_check_without_started_at_counts_as_stale():
+    assert CheckResult(status="running").is_stale()
+    assert not CheckResult(status="idle").is_stale()

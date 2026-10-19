@@ -1,5 +1,6 @@
 """Background SAM lookups for sourcing checks."""
 import asyncio
+import logging
 from datetime import UTC, datetime
 
 from app.models.sourcing import CheckResult, SamEntity, SamFinding, Sourcing, SourcingEntry
@@ -171,3 +172,38 @@ async def test_a_deleted_store_is_left_alone(tmp_path):
     store.delete(tmp_path, "PR-1")
     await runner.run(tmp_path, "PR-1", targets, "run-1", FakeSam())
     assert store.load(tmp_path, "PR-1") is None
+
+
+async def test_a_failing_store_write_does_not_stop_the_other_checks(tmp_path, monkeypatch):
+    _seed(tmp_path, _line("a"), _line("b", manufacturer="Eaton"))
+    targets = _start(tmp_path)
+    real_mutate = store.mutate
+
+    def flaky(output_dir, intake_id, fn):
+        if "line-a" in repr(fn.__closure__ and [c.cell_contents for c in fn.__closure__]):
+            raise OSError("disk full")
+        return real_mutate(output_dir, intake_id, fn)
+
+    monkeypatch.setattr(store, "mutate", flaky)
+    await runner.run(tmp_path, "PR-1", targets, "run-1", FakeSam())
+    monkeypatch.setattr(store, "mutate", real_mutate)
+    assert _check(tmp_path, "line-b").status == "done"
+
+
+async def test_the_log_never_carries_the_exception_text(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    _seed(tmp_path, _line("a"))
+    error = RuntimeError("https://api.sam.gov/?api_key=SECRET")
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", FakeSam({"APC": error}))
+    assert caplog.records
+    assert "SECRET" not in caplog.text and "api_key" not in caplog.text
+    assert all(not r.exc_info for r in caplog.records)
+
+
+async def test_names_that_normalise_alike_share_one_lookup(tmp_path):
+    _seed(tmp_path, _line("a"), _line("b", manufacturer="APC Inc."), _line("c", manufacturer="Eaton"))
+    client = FakeSam({"APC": REGISTERED})
+    await runner.run(tmp_path, "PR-1", _start(tmp_path), "run-1", client)
+    assert len(client.names) == 2
+    assert [_check(tmp_path, f"line-{i}").status for i in "abc"] == ["done"] * 3
+    assert _check(tmp_path, "line-b").sam.match == "registered"

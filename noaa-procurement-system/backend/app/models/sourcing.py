@@ -55,8 +55,11 @@ class CheckResult(BaseModel):
     decision: Decision | None = None
 
     def is_stale(self) -> bool:
-        if self.status != "running" or not self.started_at:
+        if self.status != "running":
             return False
+        if not self.started_at:
+            # A running check we cannot time may be started again.
+            return True
         try:
             started = datetime.fromisoformat(self.started_at)
         except ValueError:
