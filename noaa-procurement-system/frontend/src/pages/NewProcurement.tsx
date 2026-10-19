@@ -21,6 +21,7 @@ import { Spinner } from '@/components/ui/Spinner';
 import { Button } from '@/components/ui/Button';
 import { packagesApi } from '@/api/packages';
 import { intakeApi } from '@/api/intake';
+import { SourcingSection } from '@/components/sourcing/SourcingSection';
 import { toast } from '@/lib/toast';
 import { currentStepToUrl } from '@/lib/resume';
 
@@ -238,13 +239,16 @@ export default function NewProcurement() {
           isSubmitting={updateIntake.isPending}
         />
       )}
-      {step === 4 && (
-        <ComplianceForm
-          onSubmit={handleComplianceSubmit}
-          onBack={() => navigate(currentStepToUrl(intakeId!, 3))}
-          initial={intake?.data}
-          isSubmitting={updateIntake.isPending}
-        />
+      {step === 4 && intake && (
+        <div className="space-y-6">
+          <SourcingSection intakeId={intakeId!} intake={intake.data} />
+          <ComplianceForm
+            onSubmit={handleComplianceSubmit}
+            onBack={() => navigate(currentStepToUrl(intakeId!, 3))}
+            initial={intake.data}
+            isSubmitting={updateIntake.isPending}
+          />
+        </div>
       )}
       {step === 5 && intake && (
         <GenerateStep

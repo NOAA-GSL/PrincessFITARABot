@@ -414,6 +414,9 @@ describe('QuickStart page — generate', () => {
           is_renewal: false,
           option_years: 0,
           current_step: 3,
+          psc_code: '7025',
+          naics_code: '334111',
+          checked_agency_inventory: true,
         },
       })),
       ...estimateHandlers(true),
@@ -462,6 +465,12 @@ describe('QuickStart page — generate', () => {
     });
     // The estimated value is derived by the backend and never sent by the client.
     expect(putIntakeBody).not.toHaveProperty('estimated_value');
+    // The Sourcing section saves these itself; the review's snapshot must not overwrite them.
+    for (const field of ['psc_code', 'psc_code_reason', 'naics_code', 'naics_code_reason',
+      'salient_characteristics', 'salient_characteristics_reason',
+      'checked_agency_inventory', 'checked_excess_property']) {
+      expect(putIntakeBody).not.toHaveProperty(field);
+    }
     expect(await screen.findByText(/package details/i)).toBeVisible();
   });
 

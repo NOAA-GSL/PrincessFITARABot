@@ -101,6 +101,14 @@ describe('NewProcurement routing', () => {
     await waitFor(() => expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument());
   });
 
+  it('shows the Sourcing section on the Compliance step', async () => {
+    server.use(intakeHandler({ current_step: 4 }), estimateHandler());
+    renderRoute('/new/PR-1/compliance');
+    expect(await screen.findByText('Sourcing (FAR Part 8)')).toBeInTheDocument();
+    expect(screen.getByLabelText('I checked agency inventory')).toBeInTheDocument();
+    expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument();
+  });
+
   it.each(['estimate', 'compliance', 'generate'])(
     'sends /%s back to Items when the intake has no estimate',
     async (path) => {

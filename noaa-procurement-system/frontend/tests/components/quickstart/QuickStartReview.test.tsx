@@ -783,3 +783,18 @@ describe('QuickStartReview — ITIA auto-fill', () => {
     expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
   });
 });
+
+describe('QuickStartReview sourcing', () => {
+  it('shows the sourcing section in compact form', async () => {
+    renderReview();
+    expect(await screen.findByText('Sourcing (FAR Part 8)')).toBeInTheDocument();
+  });
+
+  it('reads the live intake, so codes saved in the background show up', async () => {
+    server.use(http.get(`${API}/intake/PR-1`, () =>
+      HttpResponse.json(intakeResponse({ ...intakeFull, psc_code: '7025', checked_agency_inventory: true }))));
+    renderReview();
+    await screen.findByLabelText('I checked agency inventory');
+    await waitFor(() => expect(screen.getByLabelText('I checked agency inventory')).toBeChecked());
+  });
+});

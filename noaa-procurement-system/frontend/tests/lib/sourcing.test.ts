@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSourcingRunning, samSummary, smallForNaics } from '@/lib/sourcing';
+import { isSourcingRunning, samSummary, smallForNaics, withoutSourcingFields } from '@/lib/sourcing';
 import type { SourcingCheck, SourcingResponse } from '@/types';
 
 const response = (status: SourcingCheck['status']): SourcingResponse => ({
@@ -44,5 +44,18 @@ describe('smallForNaics', () => {
 describe('isSourcingRunning and suggestions', () => {
   it('looks at the checks only, not a pending suggestion', () => {
     expect(isSourcingRunning({ ...response('done'), suggestion_pending: true })).toBe(false);
+  });
+});
+
+describe('withoutSourcingFields', () => {
+  it('drops the codes, reasons and person-checks and keeps the rest', () => {
+    const intake = {
+      procurement_name: 'X', current_step: 3,
+      psc_code: '7025', psc_code_reason: 'r', naics_code: '334111', naics_code_reason: 'r',
+      salient_characteristics: 's', salient_characteristics_reason: 'r',
+      checked_agency_inventory: true, checked_excess_property: false,
+    };
+    expect(withoutSourcingFields(intake)).toEqual({ procurement_name: 'X', current_step: 3 });
+    expect(intake.psc_code).toBe('7025');
   });
 });

@@ -174,6 +174,13 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
     await route.fulfill({ status: 200, json: CHECKLIST_PREVIEW });
   });
 
+  // The Sourcing section's checks; nothing to look up, and SAM is not set up.
+  await page.route(`**/api/intake/${INTAKE_ID}/sourcing`, (route) => route.fulfill({
+    status: 200,
+    json: { intake_id: INTAKE_ID, entries: [], created_at: '', updated_at: '', revision: 1,
+            warnings: ['Agency inventory has not been confirmed as checked (FAR 8.002).'], sam_configured: false, suggestion_pending: false, intake_updated_at: null },
+  }));
+
   await page.route(`**/api/estimates/${INTAKE_ID}`, async (route) => {
     if (estimate) await route.fulfill({ status: 200, json: estimate });
     else await route.fulfill({ status: 404, json: { detail: 'Estimate not found' } });
@@ -247,6 +254,8 @@ test('full wizard flow lands on PackageDetails', async ({ page }) => {
 
   // Step 4 (Compliance) — defaults are valid; just continue.
   await expect(page).toHaveURL(new RegExp(`/new/${INTAKE_ID}/compliance`));
+  await expect(page.getByText('Sourcing (FAR Part 8)')).toBeVisible();
+  await expect(page.getByText(/SAM lookups are not set up/)).toBeVisible();
   await page.getByRole('button', { name: /^next$/i }).click();
 
   // Step 5 (Generate) — the checklist preview says what the package will hold.

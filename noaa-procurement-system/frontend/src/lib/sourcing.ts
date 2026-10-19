@@ -1,5 +1,18 @@
 import type { SamEntity, SourcingCheck, SourcingResponse } from '@/types';
 
+export const SOURCING_INTAKE_FIELDS = [
+  'psc_code', 'psc_code_reason', 'naics_code', 'naics_code_reason',
+  'salient_characteristics', 'salient_characteristics_reason',
+  'checked_agency_inventory', 'checked_excess_property',
+] as const;
+
+/** An intake without the fields the Sourcing section saves itself, for saves from a stale snapshot. */
+export function withoutSourcingFields<T extends object>(intake: T): Partial<T> {
+  const copy = { ...intake } as Record<string, unknown>;
+  for (const field of SOURCING_INTAKE_FIELDS) delete copy[field];
+  return copy as Partial<T>;
+}
+
 export type Tone = 'ok' | 'warn' | 'error' | 'muted' | 'busy';
 
 export function isSourcingRunning(sourcing: SourcingResponse | null | undefined): boolean {

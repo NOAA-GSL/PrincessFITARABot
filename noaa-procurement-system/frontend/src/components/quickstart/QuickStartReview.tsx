@@ -11,9 +11,10 @@ import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { ChecklistPreview } from '@/components/packages/ChecklistPreview';
+import { SourcingSection } from '@/components/sourcing/SourcingSection';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
-import { intakeUpdateKey, useChecklistPreview, useUpdateIntake } from '@/hooks/useIntake';
+import { intakeUpdateKey, useChecklistPreview, useIntake, useUpdateIntake } from '@/hooks/useIntake';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { strictIsoDate, toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
@@ -66,6 +67,8 @@ export function QuickStartReview({
   // intake is opted out of the independent estimate; Generate waits for one.
   const estimateQuery = useEstimate(intakeId);
   const preview = useChecklistPreview(intakeId);
+  // Codes suggested in the background arrive after the review mounts, so Sourcing reads the cached intake.
+  const live = useIntake(intakeId).data?.data ?? intake;
   const optedOut = useEffectivePriceBasis(intake) === 'vendor_quote';
   const estimateTotal = optedOut
     ? quoteTotal(quoteState)
@@ -525,6 +528,8 @@ export function QuickStartReview({
           </p>
         </CardBody>
       </Card>
+
+      <SourcingSection intakeId={intakeId} intake={live} compact disabled={isGenerating} />
 
       {/* Sticky footer */}
       <div className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-6 py-3 flex items-center justify-end gap-3 z-10">
