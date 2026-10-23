@@ -100,7 +100,7 @@ pydantic-core==2.50.1
     # via pydantic
 pydantic-settings==2.16.0
     # via noaa-procurement-backend (pyproject.toml)
-pymupdf==1.28.2
+pymupdf==2.0
     # via fillpdf
 pypdf==6.21.1
     # via noaa-procurement-backend (pyproject.toml)
