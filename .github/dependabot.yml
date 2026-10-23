@@ -74,6 +74,11 @@ updates:
     ignore:
       # pydantic pins pydantic-core exactly; it only moves when pydantic does
       - dependency-name: "pydantic-core"
+      # google-genai caps tenacity (<9.2.0), so every tenacity 9.2.x bump breaks
+      # the backend-runtime group (#119, #124). Lift this
+      # once google-genai raises its cap.
+      - dependency-name: "tenacity"
+        versions: [">=9.2.0"]
 
   # ---- Container base images ----
   # Covers node:22-alpine and nginx:1.27-alpine (frontend) and python:3.11-slim
