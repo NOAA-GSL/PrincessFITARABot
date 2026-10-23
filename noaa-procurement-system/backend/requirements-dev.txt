@@ -10,7 +10,7 @@ anyio==4.15.1
     #   httpx
     #   starlette
     #   watchfiles
-ast-serialize==0.13.0
+ast-serialize==0.13.1
     # via mypy
 boto3==1.43.115
     # via noaa-procurement-backend (pyproject.toml)
