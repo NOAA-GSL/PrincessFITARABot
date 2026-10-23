@@ -399,7 +399,7 @@ def test_fill_noaalink_uses_per_team_defaults(filler_factory) -> None:
 
 def _noaalink_category_states(path) -> dict:
     """Map NOAALink category labels -> checked(bool) by reading the worksheet."""
-    import fitz
+    import pymupdf
     field_to_label = {
         "Check Box15": "Software",
         "Check Box16": "Hardware",
@@ -407,7 +407,7 @@ def _noaalink_category_states(path) -> dict:
         "Check Box18": "SMS",
     }
     states = {label: False for label in field_to_label.values()}
-    doc = fitz.open(str(path))
+    doc = pymupdf.open(str(path))
     try:
         for page in doc:
             for w in page.widgets() or []:
@@ -543,7 +543,7 @@ def test_fill_fitara_leaves_signature_fields_blank(filler_factory) -> None:
     The template ships with a /TU "Click to sign" tooltip and an /AP stream;
     fill_fitara must strip those (along with /V) post-fill.
     """
-    import fitz  # PyMuPDF
+    import pymupdf
 
     intake = {
         "requisition_number": "PR-AOML-FITARA-SIG",
@@ -555,7 +555,7 @@ def test_fill_fitara_leaves_signature_fields_blank(filler_factory) -> None:
     out = filler.fill_fitara()
     assert out is not None and out.exists()
 
-    doc = fitz.open(str(out))
+    doc = pymupdf.open(str(out))
     sig_xrefs = []
     try:
         for page in doc:
@@ -587,7 +587,7 @@ def test_fill_fitara_yesno_dropdown_index_matches_value(filler_factory) -> None:
     fields, so the dropdown displays/locks to "No". fill_fitara must rewrite
     /I to match /V (and drop the spurious /AS fillpdf adds to /Ch fields).
     """
-    import fitz  # PyMuPDF
+    import pymupdf
 
     intake = {
         "requisition_number": "PR-AOML-FITARA-YN",
@@ -599,7 +599,7 @@ def test_fill_fitara_yesno_dropdown_index_matches_value(filler_factory) -> None:
     out = filler.fill_fitara()
     assert out is not None and out.exists()
 
-    doc = fitz.open(str(out))
+    doc = pymupdf.open(str(out))
     try:
         checked = 0
         for xref in range(1, doc.xref_length()):

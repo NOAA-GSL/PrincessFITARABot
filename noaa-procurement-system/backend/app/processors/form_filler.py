@@ -1684,13 +1684,13 @@ class NOAAFormFiller:
         /AS that fillpdf writes onto choice fields (valid only on buttons).
         """
         try:
-            import fitz  # PyMuPDF
+            import pymupdf
         except ImportError:
             logger.warning("PyMuPDF unavailable; choice indices not synced")
             return
 
         try:
-            doc = fitz.open(str(pdf_path))
+            doc = pymupdf.open(str(pdf_path))
             synced = 0
             for xref in range(1, doc.xref_length()):
                 ft = doc.xref_get_key(xref, "FT")
@@ -1728,13 +1728,13 @@ class NOAAFormFiller:
         actual approver signature.
         """
         try:
-            import fitz  # PyMuPDF
+            import pymupdf
         except ImportError:
             logger.warning("PyMuPDF unavailable; signature fields not cleared")
             return
 
         try:
-            doc = fitz.open(str(pdf_path))
+            doc = pymupdf.open(str(pdf_path))
             cleared = 0
             for page in doc:
                 for w in page.widgets() or []:
@@ -1865,13 +1865,13 @@ class NOAAFormFiller:
         value is "Off" is fully cleared (parent /V removed, all kids /Off).
         """
         try:
-            import fitz  # PyMuPDF
+            import pymupdf
         except ImportError:
             logger.warning("PyMuPDF unavailable; radio buttons not set")
             return
 
         try:
-            doc = fitz.open(str(pdf_path))
+            doc = pymupdf.open(str(pdf_path))
             # Per field, capture each widget's xref + its non-/Off export
             # value (read from /AP/N keys), and the parent xref (/Parent).
             field_widgets: dict[str, list] = {}
@@ -1993,9 +1993,9 @@ class NOAAFormFiller:
         interactive PDF form fields for signature and date entry.
         """
         try:
-            import fitz  # PyMuPDF
+            import pymupdf
 
-            doc = fitz.open(str(pdf_path))
+            doc = pymupdf.open(str(pdf_path))
 
             # Search each page for the signature/date line markers
             for page_num in range(len(doc)):
@@ -2031,13 +2031,13 @@ class NOAAFormFiller:
                     section = section_labels[i] if i < len(section_labels) else f"Sig{i+1}"
 
                     # Digital signature field (certificate-based) over the underscore line
-                    sig_rect = fitz.Rect(
+                    sig_rect = pymupdf.Rect(
                         sig_bbox[0], sig_bbox[1] - 2,
                         sig_bbox[2], sig_bbox[3] + 2,
                     )
-                    sig_widget = fitz.Widget()
+                    sig_widget = pymupdf.Widget()
                     sig_widget.field_name = f"{section}_Signature"
-                    sig_widget.field_type = fitz.PDF_WIDGET_TYPE_SIGNATURE
+                    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
                     sig_widget.rect = sig_rect
                     sig_widget.border_width = 0.5
                     sig_widget.border_color = (0.8, 0.8, 0.8)
@@ -2047,13 +2047,13 @@ class NOAAFormFiller:
                     # Date field: fillable text over the corresponding date underscore
                     if i < len(date_lines):
                         date_bbox = date_lines[i]
-                        date_rect = fitz.Rect(
+                        date_rect = pymupdf.Rect(
                             date_bbox[0], date_bbox[1] - 2,
                             date_bbox[2], date_bbox[3] + 2,
                         )
-                        date_widget = fitz.Widget()
+                        date_widget = pymupdf.Widget()
                         date_widget.field_name = f"{section}_Date"
-                        date_widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+                        date_widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
                         date_widget.field_value = ""
                         date_widget.rect = date_rect
                         date_widget.text_fontsize = 10
