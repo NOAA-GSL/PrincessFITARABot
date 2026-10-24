@@ -45,7 +45,7 @@ email-validator==2.3.0
     # via noaa-procurement-backend (pyproject.toml)
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.150.0
+fastapi==0.156.0
     # via noaa-procurement-backend (pyproject.toml)
 fillpdf==0.7.3
     # via noaa-procurement-backend (pyproject.toml)
@@ -120,7 +120,7 @@ pydantic==2.14.1
     #   pydantic-settings
 pydantic-core==2.50.1
     # via pydantic
-pydantic-settings==2.16.0
+pydantic-settings==2.16.1
     # via noaa-procurement-backend (pyproject.toml)
 pygments==2.21.0
     # via pytest
