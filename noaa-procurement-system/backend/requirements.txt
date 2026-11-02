@@ -124,7 +124,7 @@ pymupdf4llm==2.0
     # via pymupdf
 pypdf==6.21.4
     # via noaa-procurement-backend (pyproject.toml)
-python-dateutil==2.9.0.post0
+python-dateutil==3.0.0
     # via botocore
 python-docx==1.2.0
     # via noaa-procurement-backend (pyproject.toml)
