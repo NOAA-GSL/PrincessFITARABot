@@ -33,7 +33,7 @@ click==8.5.0
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-coverage==7.16.2
+coverage==7.17.2
     # via pytest-cov
 cryptography==50.0.2
     # via google-auth
@@ -83,9 +83,9 @@ librt==0.16.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 lxml==6.1.3
     # via python-docx
-mypy==2.4.0
+mypy==2.4.1
     # via noaa-procurement-backend (pyproject.toml)
-mypy-extensions==1.1.0
+mypy-extensions==1.2.0
     # via mypy
 networkx==3.7
     # via pymupdf
@@ -148,12 +148,12 @@ pymupdf4llm==2.0
     # via pymupdf
 pypdf==6.21.4
     # via noaa-procurement-backend (pyproject.toml)
-pytest==9.1.1
+pytest==9.2.0
     # via
     #   noaa-procurement-backend (pyproject.toml)
     #   pytest-asyncio
     #   pytest-cov
-pytest-asyncio==1.4.0
+pytest-asyncio==1.4.1.post1
     # via noaa-procurement-backend (pyproject.toml)
 pytest-cov==7.1.0
     # via noaa-procurement-backend (pyproject.toml)
@@ -177,7 +177,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.17.1
+ruff==0.17.4
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.3
     # via boto3
