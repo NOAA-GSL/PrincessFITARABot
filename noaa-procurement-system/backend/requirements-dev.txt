@@ -39,7 +39,7 @@ cryptography==50.0.2
     # via google-auth
 distro==1.9.0
     # via google-genai
-dnspython==2.9.0
+dnspython==2.9.2
     # via email-validator
 email-validator==2.3.0
     # via noaa-procurement-backend (pyproject.toml)
@@ -97,7 +97,7 @@ onnxruntime==1.31.1
     # via pymupdf
 openpyxl==3.1.5
     # via noaa-procurement-backend (pyproject.toml)
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
     # via fastapi
 packaging==26.3
     # via
@@ -122,7 +122,7 @@ protobuf==7.36.2
     # via onnxruntime
 psutil==7.2.2
     # via pymupdf
-pyasn1==0.6.4
+pyasn1==0.6.5
     # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
