@@ -25,10 +25,13 @@ def test_rows_are_one_per_site_priced_for_the_whole_purchase() -> None:
     lines = [PRINTER, ROLLS]
     rows = vendor.build_rows(lines, [])
     assert [vendor.answer_row(r, lines) for r in rows] == [
-        {"source": "GSA Advantage (gsaadvantage.gov)", "type": "GSA", "price": "389.00",
-         "link": "https://gsaadvantage.gov/", "chosen": ""},
+        # It priced the printer and not the rolls: the row says what its price covers.
+        {"source": "GSA Advantage (gsaadvantage.gov): price for 1 of the 2 items only", "type": "GSA",
+         "price": "389.00", "link": "https://gsaadvantage.gov/", "chosen": ""},
         {"source": "CDW-G (cdwg.com)", "type": "Open market", "price": "442.50", "link": "https://cdwg.com/", "chosen": ""},
     ]
+    # The workflow app refuses a row with a column it does not know.
+    assert all(set(vendor.answer_row(r, lines)) == {"source", "type", "price", "link", "chosen"} for r in rows)
 
 
 def test_mandatory_findings_are_rows_of_their_own_type() -> None:
@@ -408,3 +411,28 @@ def test_a_source_without_a_website_is_never_suggested() -> None:
     assert rows[0].complete([line]) and rows[0].site is None
     assert vendor.choose(rows, [line]) is rows[1]
     assert vendor.choose(rows[:1], [line]) is None and not rows[0].chosen
+
+
+def test_the_sources_that_priced_only_some_items_are_named_for_a_note() -> None:
+    lines = [PRINTER, ROLLS]
+    rows = vendor.build_rows(lines, [ABILITYONE])
+    assert [(r.source, r.priced(lines)) for r in rows] == [
+        ("GSA Advantage (gsaadvantage.gov)", 1), ("CDW-G (cdwg.com)", 2), ("AbilityOne (abilityone.gov)", 1)]
+    assert vendor.partial_note(rows, lines) == (
+        "2 sources priced only some of the items, so their prices cover part of the purchase and were not "
+        "compared with the others: GSA Advantage (gsaadvantage.gov), 1 of the 2 items; "
+        "AbilityOne (abilityone.gov), 1 of the 2 items.")
+    assert vendor.partial_note(rows[:2], lines) == (
+        "One source priced only some of the items, so its price covers part of the purchase and was not "
+        "compared with the others: GSA Advantage (gsaadvantage.gov), 1 of the 2 items.")
+    assert vendor.partial_note(rows[1:2], lines) is None
+    assert vendor.partial_note(rows, [PRINTER]) is None
+
+
+def test_a_long_list_of_partial_sources_is_counted_past_the_tenth() -> None:
+    first = EstimateLine(id="l1", description="x", sources=[
+        _src("s", f"https://s{n}.example.com/", 5.0) for n in range(12)])
+    lines = [first, EstimateLine(id="l2", description="y")]
+    note = vendor.partial_note(vendor.build_rows(lines, []), lines)
+    assert note.startswith("12 sources priced only some of the items")
+    assert note.endswith("s9.example.com, 1 of the 2 items; and 2 more.") and "s10.example.com" not in note

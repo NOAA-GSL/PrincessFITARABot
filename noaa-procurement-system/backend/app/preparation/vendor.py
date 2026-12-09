@@ -48,6 +48,8 @@ _MIN_NAME = 3
 _NO_WEBSITE = " (no website)"
 # How many sites a note names before it counts the rest.
 _MAX_NAMED = 3
+# How many sources a note lists before it counts the rest.
+_MAX_LISTED = 10
 _LEAST = Decimal(str(MIN_UNIT_PRICE))
 _CENT = Decimal("0.01")
 # A host that is a name and nothing else: labels of letters, digits and
@@ -216,9 +218,17 @@ class PriceRow:
                 total += price * line.quantity
         return total
 
+    def priced(self, lines: list[EstimateLine]) -> int:
+        """How many of the items this source gave a price for."""
+        return sum(_amount(self.unit_prices.get(line.id)) is not None for line in lines)
+
     def complete(self, lines: list[EstimateLine]) -> bool:
         """Whether this source gave a price for every item."""
-        return bool(lines) and all(_amount(self.unit_prices.get(line.id)) is not None for line in lines)
+        return bool(lines) and self.priced(lines) == len(lines)
+
+    def partial(self, lines: list[EstimateLine]) -> bool:
+        """Whether this source priced some of the items and not all: its price is not the purchase's."""
+        return 0 < self.priced(lines) < len(lines)
 
 
 def _kept_findings(
@@ -348,9 +358,33 @@ def choose(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
 
 
 def answer_row(row: PriceRow, lines: list[EstimateLine]) -> dict[str, str]:
-    """A row of the workflow app's ``price_sources``."""
-    return {"source": row.source, "type": row.type, "price": money(row.total(lines)),
+    """A row of the workflow app's ``price_sources``.
+
+    A source that priced only some of the items says so beside its name:
+    its price is not a price for the purchase. It is said there because the
+    app refuses a row with a column it does not know.
+    """
+    source = row.source
+    if row.partial(lines):
+        source += f": price for {row.priced(lines)} of the {len(lines)} items only"
+    return {"source": source, "type": row.type, "price": money(row.total(lines)),
             "link": row.link, "chosen": "Yes" if row.chosen else ""}
+
+
+def partial_note(rows: list[PriceRow], lines: list[EstimateLine]) -> str | None:
+    """One sentence for a note flag naming the sources that priced only some of the items, or None."""
+    partial = [row for row in rows if row.partial(lines)]
+    if not partial:
+        return None
+    said = [f"{row.source}, {row.priced(lines)} of the {len(lines)} items" for row in partial[:_MAX_LISTED]]
+    if len(partial) > _MAX_LISTED:
+        said.append(f"and {len(partial) - _MAX_LISTED} more")
+    if len(partial) == 1:
+        start = "One source priced only some of the items, so its price covers part of the purchase and was"
+    else:
+        start = (f"{len(partial)} sources priced only some of the items, so their prices cover part of the "
+                 "purchase and were")
+    return f"{start} not compared with the others: {'; '.join(said)}."
 
 
 def website(link: object) -> str | None:
