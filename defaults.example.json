@@ -64,6 +64,14 @@
     "threshold_usd": 150000
   },
 
+  "forms_by_path": {
+    "_comment": "Only used when the workflow app sets a purchase path on an intake. A path listed here gets just these documents: `always` for every request, plus `it` when it is an IT purchase. A path not listed gets the full package. Names: IGCE, Statement of Need, IAA Attachment B, Brand/Sole Source, Section 508, NOAALink, FITARA Checklist, IT Compliance Checklist, Package Summary.",
+    "micropurchase": {
+      "always": ["Statement of Need", "Package Summary", "IT Compliance Checklist"],
+      "it": ["Section 508"]
+    }
+  },
+
   "deployment": {
     "_comment": "Optional. Used by k8s/ingress.yaml if you deploy to Kubernetes.",
     "ingress_host": "procurement.example.noaa.gov"

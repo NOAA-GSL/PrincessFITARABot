@@ -114,6 +114,31 @@ def get_itia() -> dict[str, Any]:
     return {**_ITIA_FALLBACK, **load_defaults().get("itia", {})}
 
 
+_FORMS_BY_PATH_FALLBACK: dict[str, Any] = {
+    # The purchase card set (design 2026-12-07-prepare-purchase-design.md):
+    # never an IGCE or a FITARA Checklist; Section 508 only for IT.
+    # Keep ``forms_by_path`` in defaults.example.json in step with this.
+    "micropurchase": {
+        "always": ["Statement of Need", "Package Summary", "IT Compliance Checklist"],
+        "it": ["Section 508"],
+    },
+}
+
+
+def forms_by_path() -> dict[str, Any]:
+    """Which documents a purchase path gets. A path with no entry gets everything the rules allow.
+
+    ``always`` lists document names for every request on the path; ``it`` adds
+    more when the intake is an IT purchase. Names are the ones the generator
+    records (see ``create_document_record`` calls in the packages route).
+
+    A path named in ``defaults.json`` replaces the built-in entry for that path
+    whole. A ``forms_by_path`` that is not an object is ignored.
+    """
+    configured = load_defaults().get("forms_by_path")
+    return {**_FORMS_BY_PATH_FALLBACK, **(configured if isinstance(configured, dict) else {})}
+
+
 def defaults_path() -> Path:
     """Path the writer targets (always defaults.json, never .example)."""
     return _repo_root() / "defaults.json"

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app import defaults
 from app.models.checklist import ChecklistEntry
 
 Intake = dict[str, Any]
@@ -76,6 +77,36 @@ ITEMS: tuple[ChecklistItem, ...] = (
 KEYS: frozenset[str] = frozenset(item.key for item in ITEMS)
 _BY_KEY = {item.key: item for item in ITEMS}
 
+NOT_ON_PATH = "Not required for a micropurchase"
+
+
+def wanted_documents(intake: Intake) -> frozenset[str] | None:
+    """Document names this intake's purchase path is limited to; None = no limit.
+
+    An intake with no purchase path is never limited, whatever the defaults say.
+    """
+    path = intake.get("purchase_path")
+    if not path or not isinstance(path, str):
+        return None
+    block = defaults.forms_by_path().get(path)
+    if not isinstance(block, dict):
+        return None
+    names = _names(block.get("always"))
+    if intake.get("is_it_purchase"):
+        names |= _names(block.get("it"))
+    return frozenset(names)
+
+
+def _names(value: Any) -> set[str]:
+    # Hand-edited settings: only a list of names counts.
+    return {name for name in value if isinstance(name, str)} if isinstance(value, list) else set()
+
+
+def wants(intake: Intake, document_name: str) -> bool:
+    """Whether the intake's purchase path allows this document at all."""
+    wanted = wanted_documents(intake)
+    return wanted is None or document_name in wanted
+
 
 def _external_status(entry: ChecklistEntry, intake: Intake) -> None:
     # Stored data may be malformed; only a dict under the key is a tick.
@@ -95,11 +126,19 @@ def _external_status(entry: ChecklistEntry, intake: Intake) -> None:
 def build_checklist(intake: Intake) -> list[ChecklistEntry]:
     """Applicability of every item before generation."""
     entries: list[ChecklistEntry] = []
+    wanted = wanted_documents(intake)
     for item in ITEMS:
         does_apply, reason = item.applies(intake)
+        source, document_name = item.source(intake), item.document_name(intake)
+        if wanted is not None:
+            # On a limited path the requirements document is always the generated Statement of Need.
+            if item.key == "requirements_document":
+                source, document_name, does_apply, reason = "generated", "Statement of Need", True, None
+            if source != "generated" or document_name not in wanted:
+                does_apply, reason = False, NOT_ON_PATH
         entry = ChecklistEntry(
-            key=item.key, title=item.title, source=item.source(intake), applies=does_apply,
-            reason=reason, status="not_applicable", document_name=item.document_name(intake),
+            key=item.key, title=item.title, source=source, applies=does_apply,
+            reason=reason, status="not_applicable", document_name=document_name,
         )
         if does_apply:
             if entry.source == "generated":

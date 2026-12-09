@@ -105,6 +105,8 @@ def generate_package(
         # Later edits to the estimate must not relabel an existing package.
         "total_amount": intake_data["total_amount"],
         "price_basis": basis.package_price_basis(intake_data),
+        # The purchase path these documents are generated for (None = no limit).
+        "purchase_path": intake_data.get("purchase_path"),
         # Which checklist items apply, decided now so later intake edits do not
         # change what this package says about itself. Statuses are filled in
         # by the background task.
@@ -154,49 +156,60 @@ def generate_package_documents(
 
         documents = []
 
+        def wants(name: str) -> bool:
+            # A purchase path may limit the package to some of the documents.
+            return package_rules.wants(intake_data, name)
+
         # Generate IGCE
-        igce_path = filler.fill_igce()
-        if igce_path:
-            documents.append(create_document_record(igce_path, "IGCE", settings))
+        if wants("IGCE"):
+            igce_path = filler.fill_igce()
+            if igce_path:
+                documents.append(create_document_record(igce_path, "IGCE", settings))
 
         # Generate Statement of Need (Word source kept for editing + PDF)
-        son_path = filler.fill_statement_of_need()
-        add_document_with_word_source(documents, son_path, "Statement of Need", settings)
+        if wants("Statement of Need"):
+            son_path = filler.fill_statement_of_need()
+            add_document_with_word_source(documents, son_path, "Statement of Need", settings)
 
         # Generate IAA Attachment B (Word source kept for editing + PDF)
-        iaa_path = filler.fill_iaa_attachment_b()
-        add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
+        if wants("IAA Attachment B"):
+            iaa_path = filler.fill_iaa_attachment_b()
+            add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
 
         # Generate Brand/Sole Source (when the checklist rules say so; Word source kept for editing + PDF)
-        if package_rules.applies(intake_data, "sole_source"):
+        if wants("Brand/Sole Source") and package_rules.applies(intake_data, "sole_source"):
             bss_path = filler.fill_brand_sole_source()
             add_document_with_word_source(documents, bss_path, "Brand/Sole Source", settings)
 
         # Generate Section 508 Checklist (IT purchases only, per the checklist rules)
-        if package_rules.applies(intake_data, "section_508"):
+        if wants("Section 508") and package_rules.applies(intake_data, "section_508"):
             s508_path = filler.fill_section_508()
             if s508_path:
                 documents.append(create_document_record(s508_path, "Section 508", settings))
 
         # Generate NOAALink Worksheet
-        noaalink_path = filler.fill_noaalink()
-        if noaalink_path:
-            documents.append(create_document_record(noaalink_path, "NOAALink", settings))
+        if wants("NOAALink"):
+            noaalink_path = filler.fill_noaalink()
+            if noaalink_path:
+                documents.append(create_document_record(noaalink_path, "NOAALink", settings))
 
         # Generate FITARA Checklist
-        fitara_path = filler.fill_fitara()
-        if fitara_path:
-            documents.append(create_document_record(fitara_path, "FITARA Checklist", settings))
+        if wants("FITARA Checklist"):
+            fitara_path = filler.fill_fitara()
+            if fitara_path:
+                documents.append(create_document_record(fitara_path, "FITARA Checklist", settings))
 
         # Generate IT Compliance in Acquisition Checklist
-        it_compliance_path = filler.fill_it_compliance_checklist()
-        if it_compliance_path:
-            documents.append(create_document_record(it_compliance_path, "IT Compliance Checklist", settings))
+        if wants("IT Compliance Checklist"):
+            it_compliance_path = filler.fill_it_compliance_checklist()
+            if it_compliance_path:
+                documents.append(create_document_record(it_compliance_path, "IT Compliance Checklist", settings))
 
         # Create package summary
-        summary_path = filler.create_package_summary()
-        if summary_path:
-            documents.append(create_document_record(summary_path, "Package Summary", settings))
+        if wants("Package Summary"):
+            summary_path = filler.create_package_summary()
+            if summary_path:
+                documents.append(create_document_record(summary_path, "Package Summary", settings))
 
         # Create ZIP file — final-submission set only. Editable .docx originals
         # are downloadable individually but excluded here (see documents_for_zip).

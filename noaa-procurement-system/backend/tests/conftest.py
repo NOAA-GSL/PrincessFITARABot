@@ -27,6 +27,26 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def example_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
+    """Point the defaults loader at a temporary copy of ``defaults.example.json``.
+
+    For tests whose expectations depend on a defaults value: the developer's own
+    ``defaults.json`` is neither read nor written. Yields the temporary ``defaults.json``.
+    """
+    from app import defaults as defaults_module
+
+    src = Path(__file__).resolve().parents[3] / "defaults.example.json"
+    repo = tmp_path / "defaults-repo"
+    repo.mkdir()
+    shutil.copy(src, repo / "defaults.example.json")
+    shutil.copy(src, repo / "defaults.json")
+    monkeypatch.setattr(defaults_module, "_repo_root", lambda: repo)
+    defaults_module.invalidate_cache()
+    yield repo / "defaults.json"
+    defaults_module.invalidate_cache()
+
+
+@pytest.fixture
 def temp_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
     """Override the OUTPUT_DIR and UPLOAD_DIR settings to temp dirs for the duration of one test."""
     output_dir = tmp_path / "output"

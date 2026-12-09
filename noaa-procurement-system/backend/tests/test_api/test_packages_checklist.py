@@ -439,3 +439,99 @@ def test_generate_request_no_longer_takes_include_sole_source(client: TestClient
     r = client.post("/api/packages/generate", json={"intake_id": "PR-1", "include_sole_source": False})
     assert r.status_code == 200
     assert "fill_brand_sole_source" in fake_filler.calls   # the flag is ignored; the rule decides
+
+
+# --- purchase path -------------------------------------------------------------------------------
+
+
+def test_micropurchase_generates_only_its_forms(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert sorted(fake_filler.calls) == [
+        "create_package_summary", "fill_it_compliance_checklist", "fill_statement_of_need"]
+    assert {d["name"] for d in pkg["documents"]} == {
+        "Statement of Need", "Package Summary", "IT Compliance Checklist"}
+    assert pkg["validation_issues"] == []
+
+
+def test_it_micropurchase_adds_the_it_forms(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert sorted(fake_filler.calls) == [
+        "create_package_summary", "fill_it_compliance_checklist", "fill_section_508", "fill_statement_of_need"]
+
+
+def test_a_sole_source_micropurchase_generates_no_sole_source_form(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False, is_sole_source=True)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "fill_brand_sole_source" not in fake_filler.calls
+    assert _by_key(pkg)["sole_source"]["status"] == "not_applicable"
+    assert pkg["validation_issues"] == []
+
+
+def test_package_records_the_path_it_was_generated_for(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    intake = _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    stored = json.loads(_package_file(temp_output_dir, pkg).read_text())
+    assert stored["purchase_path"] == "micropurchase"
+    # Changing the intake afterwards does not relabel the package that already exists.
+    data = json.loads(intake.read_text())
+    data["purchase_path"] = "over_micropurchase"
+    intake.write_text(json.dumps(data))
+    assert client.get(f"/api/packages/{pkg['id']}").status_code == 200
+    assert json.loads(_package_file(temp_output_dir, pkg).read_text())["purchase_path"] == "micropurchase"
+
+
+def test_a_package_with_no_path_records_none(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    stored = json.loads(_package_file(temp_output_dir, pkg).read_text())
+    assert "purchase_path" in stored and stored["purchase_path"] is None
+
+
+@pytest.mark.parametrize("is_it", [False, True])
+def test_a_card_package_never_has_a_fitara_checklist(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path, is_it: bool
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=is_it)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "fill_fitara" not in fake_filler.calls
+    assert "FITARA Checklist" not in {d["name"] for d in pkg["documents"]}
+    assert _by_key(pkg)["fitara"]["status"] == "not_applicable"
+
+
+FULL_SET = [
+    "create_package_summary", "fill_fitara", "fill_iaa_attachment_b", "fill_igce",
+    "fill_it_compliance_checklist", "fill_noaalink", "fill_section_508", "fill_statement_of_need",
+]
+
+
+def test_an_over_micropurchase_package_is_the_full_set(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="over_micropurchase", is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert "fill_fitara" in fake_filler.calls and "fill_igce" in fake_filler.calls
+    assert sorted(fake_filler.calls) == FULL_SET
+
+
+def test_a_package_with_no_path_is_the_full_set(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert sorted(fake_filler.calls) == FULL_SET

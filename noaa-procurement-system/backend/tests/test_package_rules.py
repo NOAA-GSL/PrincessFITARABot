@@ -1,6 +1,10 @@
 """Which of Darrin's eight checklist items apply to an intake, and why."""
+import json
+from pathlib import Path
+
 import pytest
 
+from app import defaults
 from app import package_rules as rules
 
 BASE = {"requisition_number": "PR-1", "procurement_name": "Rack servers", "requirement_kind": "supply",
@@ -158,3 +162,112 @@ def test_section_508_reason_when_the_it_question_is_unanswered() -> None:
         e = _by_key(rules.build_checklist(intake))["section_508"]
         assert (e.applies, e.status) == (False, "not_applicable")
         assert e.reason == "The IT purchase question has not been answered"
+
+
+# --- purchase path -------------------------------------------------------------------------------
+
+MICRO = {"purchase_path": "micropurchase", "requirement_kind": "supply"}
+CARD_ALWAYS = ["Statement of Need", "Package Summary", "IT Compliance Checklist"]
+
+
+def _set_forms_by_path(defaults_file: Path, value: object) -> None:
+    """Rewrite the temporary defaults.json: ``value`` as its forms_by_path, or no such key for None."""
+    data = json.loads(defaults_file.read_text())
+    data.pop("forms_by_path", None)
+    if value is not None:
+        data["forms_by_path"] = value
+    defaults_file.write_text(json.dumps(data))
+    defaults.invalidate_cache()
+
+
+def test_no_path_means_no_restriction(example_defaults: Path) -> None:
+    assert rules.wanted_documents({"requirement_kind": "supply"}) is None
+    assert rules.wants({"requirement_kind": "supply"}, "IGCE") is True
+    assert rules.wanted_documents({"purchase_path": "over_micropurchase"}) is None
+    assert rules.wants({"purchase_path": "over_micropurchase"}, "FITARA Checklist") is True
+
+
+def test_no_path_does_not_read_the_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_reading() -> dict:
+        raise AssertionError("an intake with no purchase path must not consult forms_by_path")
+
+    monkeypatch.setattr(defaults, "forms_by_path", no_reading)
+    for intake in (BASE, {**BASE, "purchase_path": None}, {**BASE, "purchase_path": ""}):
+        assert rules.wanted_documents(intake) is None
+        assert rules.wants(intake, "IGCE") is True
+
+
+@pytest.mark.parametrize("kind", ["supply", "service"])
+@pytest.mark.parametrize("is_it", [False, True, None])
+def test_over_micropurchase_checklist_is_the_same_as_no_path(example_defaults: Path, kind: str, is_it: bool | None) -> None:
+    intake = {**BASE, "requirement_kind": kind, "is_it_purchase": is_it, "is_sole_source": True}
+    assert rules.build_checklist({**intake, "purchase_path": "over_micropurchase"}) == rules.build_checklist(intake)
+
+
+def test_micropurchase_gets_the_card_set(example_defaults: Path) -> None:
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": False}) == {
+        "Statement of Need", "Package Summary", "IT Compliance Checklist"}
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": True}) == {
+        "Statement of Need", "Package Summary", "IT Compliance Checklist", "Section 508"}
+    assert rules.wants({**MICRO, "is_it_purchase": False}, "IGCE") is False
+    for is_it in (False, True):
+        assert rules.wants({**MICRO, "is_it_purchase": is_it}, "FITARA Checklist") is False
+
+
+def test_micropurchase_checklist_drops_what_is_not_wanted(example_defaults: Path) -> None:
+    by = _by_key(rules.build_checklist({**MICRO, "is_it_purchase": False}))
+    assert by["requirements_document"].status == "will_generate"
+    assert by["requirements_document"].document_name == "Statement of Need"
+    assert by["it_checklist"].status == "will_generate"
+    for key in ("igce", "fitara", "section_508", "eo_14222", "other_procurement_information"):
+        assert by[key].applies is False and by[key].status == "not_applicable", key
+        assert by[key].reason == "Not required for a micropurchase"
+    it = _by_key(rules.build_checklist({**MICRO, "is_it_purchase": True}))
+    assert it["it_checklist"].status == "will_generate" and it["section_508"].status == "will_generate"
+    assert it["fitara"].status == "not_applicable"
+
+
+def test_a_micropurchase_service_still_gets_a_statement_of_need(example_defaults: Path) -> None:
+    by = _by_key(rules.build_checklist({**MICRO, "requirement_kind": "service"}))
+    assert by["requirements_document"].source == "generated"
+    assert by["requirements_document"].document_name == "Statement of Need"
+    assert by["requirements_document"].status == "will_generate"
+    assert by["requirements_document"].reason is None
+
+
+def test_a_sole_source_micropurchase_has_no_sole_source_form(example_defaults: Path) -> None:
+    by = _by_key(rules.build_checklist({**MICRO, "is_sole_source": True}))
+    assert (by["sole_source"].applies, by["sole_source"].status) == (False, "not_applicable")
+    assert by["sole_source"].reason == "Not required for a micropurchase"
+
+
+def test_the_card_set_is_built_in_when_defaults_json_has_no_block(example_defaults: Path) -> None:
+    _set_forms_by_path(example_defaults, None)
+    assert defaults.forms_by_path() == {"micropurchase": {"always": CARD_ALWAYS, "it": ["Section 508"]}}
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": True}) == {*CARD_ALWAYS, "Section 508"}
+
+
+def test_the_example_file_is_in_step_with_the_built_in_set(example_defaults: Path) -> None:
+    example = json.loads((example_defaults.parent / "defaults.example.json").read_text())["forms_by_path"]
+    assert {k: v for k, v in example.items() if k != "_comment"} == defaults._FORMS_BY_PATH_FALLBACK
+
+
+def test_defaults_json_can_change_a_paths_forms_or_add_a_path(example_defaults: Path) -> None:
+    _set_forms_by_path(example_defaults, {
+        "micropurchase": {"always": ["Package Summary"]},
+        "over_micropurchase": {"always": ["IGCE"], "it": ["FITARA Checklist"]},
+    })
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": True}) == {"Package Summary"}
+    assert rules.wanted_documents({"purchase_path": "over_micropurchase", "is_it_purchase": True}) == {
+        "IGCE", "FITARA Checklist"}
+
+
+@pytest.mark.parametrize("value", ["everything", ["Statement of Need"], 3], ids=["a-string", "a-list", "a-number"])
+def test_a_malformed_forms_by_path_falls_back_to_the_built_in_set(example_defaults: Path, value: object) -> None:
+    _set_forms_by_path(example_defaults, value)
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": False}) == set(CARD_ALWAYS)
+
+
+def test_a_path_block_with_malformed_lists_wants_only_the_names_it_can_read(example_defaults: Path) -> None:
+    _set_forms_by_path(example_defaults, {"micropurchase": {"always": "Statement of Need", "it": ["Section 508", 7]}})
+    assert rules.wanted_documents({**MICRO, "is_it_purchase": True}) == {"Section 508"}
