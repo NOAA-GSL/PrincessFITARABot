@@ -10,9 +10,11 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from statistics import median
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+
+from app.models.text import TextBody
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PriceBasis = Literal["median", "override", "unsourced", "vendor_quote"]
@@ -53,7 +55,7 @@ class SourceType(str, Enum):
     OTHER = "other"
 
 
-class PriceSourceInput(BaseModel):
+class PriceSourceInput(TextBody):
     """Request model for adding a price source to a line."""
     source_type: SourceType
     name: NonEmptyStr
@@ -68,7 +70,7 @@ class PriceSourceInput(BaseModel):
         return date.fromisoformat(v).isoformat()
 
 
-class PriceSourceUpdate(BaseModel):
+class PriceSourceUpdate(TextBody):
     """Request model for editing a price source. Unset fields are left alone."""
     source_type: SourceType | None = None
     name: str | None = None
@@ -80,11 +82,13 @@ class PriceSourceUpdate(BaseModel):
 
 class PriceSource(PriceSourceInput):
     """A cited, independent price for one line."""
+    # Read from stored estimates too, some of them older than the rule for a body's text.
+    refuse_unstorable_text: ClassVar[bool] = False
     id: str
     found_by: Literal["user", "agent"] = "user"
 
 
-class EstimateLineCreate(BaseModel):
+class EstimateLineCreate(TextBody):
     """Request model for adding a line by hand."""
     description: NonEmptyStr
     part_number: str | None = None
@@ -92,7 +96,7 @@ class EstimateLineCreate(BaseModel):
     quantity: Quantity = 1
 
 
-class EstimateLineUpdate(BaseModel):
+class EstimateLineUpdate(TextBody):
     """Request model for editing a line. Unset fields are left alone; an
     explicit null clears ``manual_unit_price`` or ``manual_note``."""
     description: str | None = None
@@ -213,13 +217,13 @@ class Estimate(BaseModel):
     revision: int = 0
 
 
-class EstimateSeedRequest(BaseModel):
+class EstimateSeedRequest(TextBody):
     """Request model for creating (or re-creating) an estimate."""
     quote_id: str | None = None
     replace: bool = False
 
 
-class ResearchRequest(BaseModel):
+class ResearchRequest(TextBody):
     """Request model for starting agent research."""
     # None means every line that qualifies.
     line_ids: list[str] | None = None
@@ -228,7 +232,7 @@ class ResearchRequest(BaseModel):
     force: bool = False
 
 
-class QuotePriceRequest(BaseModel):
+class QuotePriceRequest(TextBody):
     """Request model for pricing lines from the vendor quote."""
     # None means every line with a quote price on offer.
     line_ids: list[str] | None = None

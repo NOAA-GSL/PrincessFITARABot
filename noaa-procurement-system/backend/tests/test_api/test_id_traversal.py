@@ -90,7 +90,9 @@ def test_generate_takes_only_a_plain_intake_id(client: TestClient, out: Path, in
     before = sorted(p.name for p in (out / "packages").iterdir())
     r = client.post("/api/packages/generate", json={"intake_id": intake_id})
     assert r.status_code == 404
-    assert r.json() == {"detail": f"Intake not found: {intake_id}"}
+    # An id that could never be a record's is not repeated; one that could be, and names nothing, is.
+    named = identity.plain_name(intake_id)
+    assert r.json() == {"detail": f"Intake not found: {intake_id}" if named else "Intake not found"}
     assert sorted(p.name for p in (out / "packages").iterdir()) == before
 
 

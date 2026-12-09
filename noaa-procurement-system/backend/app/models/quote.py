@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.models.text import TextBody
+
 
 class LineItem(BaseModel):
     """Individual line item from a quote."""
@@ -64,6 +66,10 @@ class ExtractedQuoteData(BaseModel):
         return None
 
 
+class ExtractedQuoteBody(ExtractedQuoteData, TextBody):
+    """Extracted data as a person sends it after editing (PUT /quotes/{id})."""
+
+
 class QuoteUploadResponse(BaseModel):
     """Response after uploading a quote file."""
     id: str = Field(..., description="Quote ID for reference")
@@ -74,7 +80,7 @@ class QuoteUploadResponse(BaseModel):
     status: str = Field(default="uploaded", description="Status: uploaded, analyzing, analyzed, error")
 
 
-class QuoteAnalysisRequest(BaseModel):
+class QuoteAnalysisRequest(TextBody):
     """Request to analyze a quote."""
     quote_id: str
     use_llm: bool = Field(default=True, description="Use LLM for extraction (vs regex only)")

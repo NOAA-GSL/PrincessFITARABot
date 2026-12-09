@@ -20,7 +20,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
@@ -31,6 +31,7 @@ from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
 from app.models import IntakeData
 from app.models.package import PackageStatus
+from app.models.text import TextBody
 from app.preparation import store as preparation_store
 from app.sourcing import store as sourcing_store
 
@@ -129,7 +130,7 @@ class ServiceGate:
 router = APIRouter(prefix="/service", dependencies=[Depends(require_service)], include_in_schema=False)
 
 
-class ServiceIntake(BaseModel):
+class ServiceIntake(TextBody):
     external_ref: str = Field(..., description="The workflow request's reference; becomes the intake id")
     owner_email: str
     procurement_name: str = Field(..., max_length=2000)

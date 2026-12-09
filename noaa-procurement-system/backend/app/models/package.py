@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.models.checklist import ChecklistEntry
+from app.models.text import TextBody
 
 # What a package's documents were priced from. "partly_vendor_quote": some
 # lines took the quote's price because research found no independent one.
@@ -29,7 +30,7 @@ class GeneratedDocument(BaseModel):
     generated_at: str
 
 
-class PackageGenerateRequest(BaseModel):
+class PackageGenerateRequest(TextBody):
     """Request to generate a procurement package."""
     intake_id: str = Field(..., description="Intake session ID")
     convert_to_pdf: bool = Field(default=True, description="Convert Word docs to PDF")

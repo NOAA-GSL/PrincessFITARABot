@@ -142,6 +142,15 @@ def quote_record(quote_id: str, settings: Settings) -> dict | None:
     return _read(Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json")
 
 
+def without_id(detail: str, value: object) -> str:
+    """A route's "not found" with the id taken off its end, for an id that failed the rules for one.
+
+    Such an id names nothing that could exist, so repeating it tells the
+    person nothing, and it may be text that cannot be sent back at all.
+    """
+    return detail.removesuffix(f": {value}") if isinstance(value, str) else detail
+
+
 def guard_intake(intake_id: str, user: str | None, settings: Settings, detail: str) -> None:
     """Stop with the route's own "not found" unless this person may see the intake.
 
@@ -152,8 +161,10 @@ def guard_intake(intake_id: str, user: str | None, settings: Settings, detail: s
     requisition numbers are in use. Identity off: nothing is checked.
     """
     # An id that cannot be a file name is no intake's, sign-in or not: the same
-    # answer, before anything tries to open a file by it.
-    if not plain_name(intake_id) or not intake_allowed(intake_id, user, settings):
+    # answer, before anything tries to open a file by it, and without the id.
+    if not plain_name(intake_id):
+        raise HTTPException(status_code=404, detail=without_id(detail, intake_id))
+    if not intake_allowed(intake_id, user, settings):
         raise HTTPException(status_code=404, detail=detail)
 
 
@@ -212,14 +223,16 @@ def left_behind_by_another(intake_id: str, user: str, settings: Settings) -> boo
 
 def guard_package(package_id: str, user: str | None, settings: Settings, detail: str) -> None:
     """As ``guard_intake``, for a package."""
+    if not package_name(package_id):
+        raise HTTPException(status_code=404, detail=without_id(detail, package_id))
     if not package_allowed(package_id, user, settings):
         raise HTTPException(status_code=404, detail=detail)
 
 
 def guard_quote(quote_id: str, user: str | None, settings: Settings, detail: str) -> None:
     """As ``guard_intake``, for a quote: it must exist and be this person's."""
-    if not quote_id_ok(quote_id):           # no quote's id, sign-in or not
-        raise HTTPException(status_code=404, detail=detail)
+    if not quote_id_ok(quote_id):           # no quote's id, sign-in or not: not repeated either
+        raise HTTPException(status_code=404, detail=without_id(detail, quote_id))
     if user is None or is_admin(user, settings):
         return
     record = quote_record(quote_id, settings)

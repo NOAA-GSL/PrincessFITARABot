@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from app import defaults, identity, json_file, package_rules
 from app.classification import suggest_requirement_kind
@@ -134,9 +135,15 @@ async def list_intakes(
             migrate_intake(data)
             if not identity.can_access(data, user, settings):
                 continue
-            records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
-        except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
+            record = _intake_response(data, Path(settings.OUTPUT_DIR))
+            # One record that cannot be sent (text that is not valid Unicode,
+            # stored before bodies were checked for it) must not fail the list.
+            record.model_dump_json().encode()
+            records.append(record)
+        except (json.JSONDecodeError, KeyError, TypeError, ValidationError,
+                UnicodeEncodeError, PydanticSerializationError) as e:
             # Type only: a validation error's text repeats what the intake holds.
+            # The file's name is the intake's id; nothing else of it is logged.
             logger.warning("Skipping unreadable intake %s (%s)", intake_file.name, type(e).__name__)
             continue
 

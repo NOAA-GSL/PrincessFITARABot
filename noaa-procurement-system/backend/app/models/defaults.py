@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.models.text import TextBody
+
 _PHONE_RE = re.compile(r"^\d{3}-\d{3}-\d{4}$")
 YesNo = Literal["Yes", "No"]
 SolicitationProcedures = Literal["SIMPLIFIED ACQUISITION", "FAR PART 12", "FAR PART 15"]
@@ -53,7 +55,7 @@ class ItiaDefaults(BaseModel):
     threshold_usd: int = Field(..., ge=0)
 
 
-class Defaults(BaseModel):
+class Defaults(TextBody):
     """Editable subset of defaults.json. Unknown top-level keys (e.g. `deployment`)
     are preserved by the writer in the route layer — they are not part of this model."""
     model_config = ConfigDict(extra="ignore")

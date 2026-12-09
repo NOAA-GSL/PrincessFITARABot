@@ -134,7 +134,7 @@ def start_package(
     """
     # The id becomes a file name and a directory name: one plain name or nothing.
     if not identity.plain_name(request.intake_id):
-        raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
+        raise HTTPException(status_code=404, detail="Intake not found")
     # Load intake data
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{request.intake_id}.json"
@@ -594,7 +594,9 @@ async def delete_package(
     base = Path(settings.OUTPUT_DIR)
     package_dir = base / "packages" / package_id
 
-    # Everything below removes files.
+    # Everything below removes files. An id that could be no package's is not repeated.
+    if not identity.package_name(package_id):
+        raise HTTPException(status_code=404, detail="Package not found")
     if not _is_package_dir(base, package_id):
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
     identity.guard_package(package_id, user, settings, f"Package not found: {package_id}")

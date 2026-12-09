@@ -1,11 +1,12 @@
 """Intake data models."""
 import re
 from enum import Enum
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.checklist import ProvidedMark
+from app.models.text import TextBody
 
 
 class ContractType(str, Enum):
@@ -66,7 +67,7 @@ def normalize_salient(value: object) -> list[str] | None:
     return items or None
 
 
-class IntakeCreate(BaseModel):
+class IntakeCreate(TextBody):
     """Request model for creating a new intake session."""
     requisition_number: str = Field(..., description="PR/Requisition number")
     procurement_name: str = Field(..., description="Name/title of the procurement")
@@ -75,7 +76,7 @@ class IntakeCreate(BaseModel):
     requirement_kind: RequirementKind | None = None
 
 
-class IntakeUpdate(BaseModel):
+class IntakeUpdate(TextBody):
     """Request model for updating intake data."""
     procurement_name: str | None = None
     contract_type: ContractType | None = None
@@ -204,6 +205,8 @@ class IntakeUpdate(BaseModel):
 
 class IntakeData(IntakeUpdate):
     """Complete intake data model."""
+    # Built from stored records too, some of them older than the rule for a body's text.
+    refuse_unstorable_text: ClassVar[bool] = False
     requisition_number: str
     procurement_name: str
     contract_type: ContractType = ContractType.FFP

@@ -16,6 +16,7 @@ from app import identity
 from app.config import Settings, get_settings
 from app.llm import get_llm_provider
 from app.models import (
+    ExtractedQuoteBody,
     ExtractedQuoteData,
     QuoteAnalysisRequest,
     QuoteAnalysisResponse,
@@ -222,7 +223,7 @@ async def get_quote(
 @router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
 async def update_quote(
     quote_id: str,
-    extracted_data: ExtractedQuoteData,
+    extracted_data: ExtractedQuoteBody,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:

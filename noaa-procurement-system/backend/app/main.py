@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import errors
 from app.api.routes import defaults, estimates, files, health, intake, packages, quotes, service, sourcing
 from app.config import get_settings
 from app.research import mode
@@ -69,6 +70,9 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
         lifespan=lifespan,
     )
+
+    # Text that cannot be written down never turns a refusal or an answer into a server error.
+    errors.install(app)
 
     # CORS middleware
     app.add_middleware(

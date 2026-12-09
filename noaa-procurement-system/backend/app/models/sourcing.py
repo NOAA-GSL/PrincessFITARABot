@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.text import TextBody
+
 SamMatch = Literal["registered", "ambiguous", "not_found"]
 
 
@@ -98,12 +100,12 @@ class SourcingResponse(Sourcing):
     intake_updated_at: str | None = None
 
 
-class SourcingRunRequest(BaseModel):
+class SourcingRunRequest(TextBody):
     entry_ids: list[str] | None = None
     force: bool = False
 
 
-class DecisionRequest(BaseModel):
+class DecisionRequest(TextBody):
     kind: DecisionKind
     uei: str | None = None
     comment: str | None = None
