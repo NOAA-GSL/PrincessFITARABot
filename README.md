@@ -286,6 +286,16 @@ in them:
   no retention rule yet: an administrator reviews the folder and cleans it by
   hand.
 
+A package that is ready stays the package while it is generated again. Its
+record (`package.json`) and documents are not touched until the new ones are
+all made; a note beside the record (`.pending.json`) says which generation the
+package is waiting for and since when. Meanwhile the wizard and the service
+API keep answering with the earlier documents and add `regenerating: true`.
+When the new generation fails, or its process dies (nothing is heard from it
+for an hour), the earlier package is still the package and
+`last_attempt_failed` is true; a first generation that ends that way is
+`failed`. Neither file is served as a document.
+
 The service API trusts its token alone. Keep it off the public internet: route
 it only between the two apps, and exclude `/api/service` from anything a
 browser can reach if your proxy allows it.

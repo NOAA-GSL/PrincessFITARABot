@@ -9,6 +9,14 @@ place, for the wizard and for the workflow app, and says that the last
 attempt failed.
 P3: a regeneration that succeeds removes the files that are no longer part
 of the package.
+R1: the record and the files change together: the completed record is the
+last thing moved in, and a failure after the first file has moved never
+leaves the earlier record over the new files.
+R2: a ready package stays the package while it is generated again, for the
+wizard and for the workflow app; a generation whose process died is, after
+STALE_BUILD_SECONDS, a failed last attempt.
+R3, R4: who the number belongs to is decided under the package's lock.
+R7: every use of the lock is shown to be one, by holding it.
 
 The interleavings are real ones: the first generation's background task is
 held inside the form filler while other requests are made, then let go.
@@ -17,14 +25,21 @@ Everything here happens inside pytest's temporary directory: the ``out``
 fixture checks where OUTPUT_DIR points before any test sends anything.
 """
 import hashlib
+import inspect
 import json
+import logging
+import os
+import shutil
 import threading
 import zipfile
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.routes import packages
 from app.config import get_settings
 from app.main import app
 
@@ -142,11 +157,61 @@ class _Held:
         # A client of its own: the call returns only when the background task has finished.
         self.answer = _generate(TestClient(app), who, intake_id)
 
+    def let_go(self) -> None:
+        self._let_go.set()
+
+    def waiting(self, seconds: float = 0.5) -> bool:
+        """Whether it has still not ended after that long."""
+        self._thread.join(seconds)
+        return self._thread.is_alive()
+
     def finish(self) -> None:
         self._let_go.set()
         self._thread.join(WAIT)
         assert not self._thread.is_alive()
         assert self.answer is not None and self.answer.status_code == 200, self.answer
+
+
+class _Call:
+    """Something done on a thread of its own, so that the test can act while it is under way."""
+
+    def __init__(self, make: Callable[[TestClient], object]) -> None:
+        self._answer: object = None
+        self._thread = threading.Thread(target=self._run, args=(make,), daemon=True)
+        self._thread.start()
+
+    def _run(self, make: Callable[[TestClient], object]) -> None:
+        self._answer = make(TestClient(app))
+
+    def waiting(self, seconds: float = 0.5) -> bool:
+        self._thread.join(seconds)
+        return self._thread.is_alive()
+
+    def result(self):
+        self._thread.join(WAIT)
+        assert not self._thread.is_alive(), "it never ended"
+        return self._answer
+
+
+def _pause_after(monkeypatch: pytest.MonkeyPatch, target: str) -> tuple[threading.Event, threading.Event]:
+    """Make the named function wait, the first time it is called and once it has its answer, until it is let go."""
+    module, name = target.rsplit(".", 1)
+    real = getattr(__import__(module, fromlist=[name]), name)
+    reached, let_go = threading.Event(), threading.Event()
+    lock, calls = threading.Lock(), [0]
+
+    def paused(*args: object, **kwargs: object) -> object:
+        result = real(*args, **kwargs)
+        with lock:
+            calls[0] += 1
+            first = calls[0] == 1
+        if first:
+            reached.set()
+            assert let_go.wait(WAIT), "the test never let it go"
+        return result
+
+    monkeypatch.setattr(target, paused)
+    return reached, let_go
 
 
 def _pkg(out: Path, intake_id: str = "PR-9") -> Path:
@@ -164,7 +229,7 @@ def _names(pkg: Path) -> list[str]:
 def _made_by(pkg: Path, number: int, owner: str, intake_id: str = "PR-9") -> bool:
     """Whether every document in the folder, the ZIP's included, is that generation's."""
     mark = f": generation {number} for {owner}".encode()
-    files = [p for p in pkg.iterdir() if p.name != "package.json" and p.suffix != ".zip"]
+    files = [p for p in pkg.iterdir() if p.name not in ("package.json", ".pending.json") and p.suffix != ".zip"]
     with zipfile.ZipFile(pkg / f"pkg-{intake_id}.zip") as zf:
         zipped = [zf.read(name) for name in zf.namelist()]
     return bool(files) and bool(zipped) and all(p.read_bytes().endswith(mark) for p in files) and all(
@@ -177,6 +242,72 @@ def _nothing_half_built(out: Path) -> bool:
 
 
 COMPLETE = ["IGCE-PR-9.xlsx", "PACKAGE_SUMMARY.md", "package.json", "pkg-PR-9.zip"]
+# A first generation under way: its record, and beside it the note of the generation the package waits for.
+UNDER_WAY = [".pending.json", "package.json"]
+
+
+def _pending(pkg: Path) -> dict:
+    return json.loads((pkg / ".pending.json").read_text())
+
+
+def _snapshot(pkg: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in pkg.iterdir()}
+
+
+def _service_intake(client: TestClient, ref: str = "PROC-1", owner: str = "ann@noaa.gov") -> None:
+    made = client.post("/api/service/intakes", headers=TOKEN, json={
+        "external_ref": ref, "owner_email": owner, "procurement_name": "Laptops"})
+    assert made.status_code == 200, made.text
+    _estimate(client, ref, {"X-User": owner})
+
+
+def _service_package(client: TestClient, ref: str = "PROC-1") -> dict:
+    return client.get(f"/api/service/intakes/{ref}", headers=TOKEN).json()["package"]
+
+
+def _killed_during(out: Path, who: dict, intake_id: str = "PR-9", *, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Leave on disk what a process that died during a generation would leave.
+
+    A real generation is held at its last document; what is on disk then is
+    kept, and put back once the generation has ended. With ``monkeypatch`` the
+    process dies later: during the publish, just after the first file has been
+    moved into the package's folder.
+    """
+    kept = out.parent / "as-it-died"
+    packages_dir = out / "packages"
+
+    def keep() -> None:
+        shutil.copytree(packages_dir, kept, symlinks=True)
+
+    running = _Held(who, intake_id)
+    if monkeypatch is None:
+        keep()
+    else:
+        real = os.replace
+
+        def replace(src: object, dst: object, **kwargs: object) -> None:
+            real(src, dst, **kwargs)
+            if not kept.exists() and Path(str(dst)).parent == _pkg(out, intake_id) and ".building" in Path(str(src)).parts:
+                keep()
+
+        monkeypatch.setattr(os, "replace", replace)
+    running.finish()
+    if monkeypatch is not None:
+        monkeypatch.setattr(os, "replace", real)
+    assert kept.is_dir(), "nothing was kept"
+    shutil.rmtree(packages_dir)
+    shutil.copytree(kept, packages_dir, symlinks=True)
+    shutil.rmtree(kept)
+
+
+def _age(pkg: Path, seconds: float) -> None:
+    """Make the generation the package waits for look as if it had been started that long ago."""
+    pending = _pending(pkg)
+    pending["started_at"] = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+    (pkg / ".pending.json").write_text(json.dumps(pending))
+
+
+LONG_AGO = packages.STALE_BUILD_SECONDS + 60
 
 
 def _is_bobs_and_complete(client: TestClient, out: Path, number: int) -> None:
@@ -257,11 +388,41 @@ def test_of_two_generations_for_one_person_the_one_asked_for_last_stands(
     assert _nothing_half_built(out)
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["finishes", "fails"])
+def test_a_generation_that_ends_while_a_later_one_is_still_running_changes_nothing(
+    client: TestClient, out: Path, fails: bool
+) -> None:
+    """Both are under way at once: only the token tells the first that the package no longer waits for it."""
+    _intake(client, ANN)
+    first = _Held(ANN, fails=fails)
+    second = _Held(ANN)
+    before = _snapshot(_pkg(out))
+    first.finish()
+    assert _snapshot(_pkg(out)) == before and _names(_pkg(out)) == UNDER_WAY
+    assert _record(_pkg(out))["status"] == "generating"
+    second.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _made_by(_pkg(out), 2, "ann@noaa.gov")
+    assert _names(_pkg(out)) == COMPLETE and _nothing_half_built(out)
+
+
+def test_a_generation_does_not_publish_into_a_package_that_waits_for_another_owner(client: TestClient, out: Path) -> None:
+    """The note beside the record says for whom the package waits; a generation for anyone else is not it."""
+    _intake(client, ANN)
+    anns = _Held(ANN)
+    note = _pkg(out) / ".pending.json"
+    note.write_text(json.dumps({**_pending(_pkg(out)), "owner_email": "bob@noaa.gov"}))
+    before = _snapshot(_pkg(out))
+    anns.finish()
+    assert _snapshot(_pkg(out)) == before and _nothing_half_built(out)
+
+
 def test_a_generation_that_is_still_the_latest_is_published_as_before(client: TestClient, out: Path) -> None:
     """Held and let go with nothing in between: the hold itself changes nothing."""
     _intake(client, ANN)
     anns = _Held(ANN)
-    assert _record(_pkg(out))["status"] == "generating" and _names(_pkg(out)) == ["package.json"]
+    assert _record(_pkg(out))["status"] == "generating" and _names(_pkg(out)) == UNDER_WAY
+    assert "generation" not in _record(_pkg(out)) and len(_pending(_pkg(out))["generation"]) >= 32
+    assert _pending(_pkg(out))["owner_email"] == "ann@noaa.gov"
     anns.finish()
     assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
     assert _made_by(_pkg(out), 1, "ann@noaa.gov")
@@ -329,12 +490,16 @@ def test_while_a_regeneration_runs_and_after_it_fails_the_earlier_documents_are_
 ) -> None:
     _intake(client, ANN)
     assert _generate(client, ANN).status_code == 200
+    good = client.get("/api/packages/pkg-PR-9", headers=ANN).json()
+    record = (_pkg(out) / "package.json").read_bytes()
     running = _Held(ANN, fails=True)
     during = client.get("/api/packages/pkg-PR-9", headers=ANN).json()
-    assert during["status"] == "generating"
+    assert during == {**good, "regenerating": True}         # the package is still the earlier one
+    assert (_pkg(out) / "package.json").read_bytes() == record
     assert _made_by(_pkg(out), 1, "ann@noaa.gov")           # nothing on disk has changed yet
     running.finish()
-    assert client.get("/api/packages/pkg-PR-9", headers=ANN).json()["status"] == "completed"
+    after = client.get("/api/packages/pkg-PR-9", headers=ANN).json()
+    assert after["status"] == "completed" and after["regenerating"] is False and after["last_attempt_failed"] is True
     assert _made_by(_pkg(out), 1, "ann@noaa.gov")
 
 
@@ -410,3 +575,489 @@ def test_a_form_the_package_no_longer_has_stays_when_the_next_generation_fails(c
     assert client.get("/api/files/packages/pkg-PR-9/Section_508-PR-9.pdf", headers=ANN).status_code == 200
     names = [d["filename"] for d in client.get("/api/packages/pkg-PR-9", headers=ANN).json()["documents"]]
     assert "Section_508-PR-9.pdf" in names
+
+
+# ── R2: a ready package stays the package while it is generated again ───────
+
+def test_the_workflow_app_keeps_the_earlier_documents_while_a_regeneration_runs(client: TestClient, out: Path) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    good = _service_package(client)
+    assert good["ready"] is True and good["regenerating"] is False and len(good["documents"]) == 2
+
+    running = _Held(ANN, "PROC-1")
+    during = _service_package(client)
+    assert during == {**good, "regenerating": True}
+    for doc in during["documents"]:
+        got = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert got.status_code == 200 and hashlib.sha256(got.content).hexdigest() == doc["sha256"]
+        assert got.content.endswith(b": generation 1 for ann@noaa.gov")
+    listed = client.get("/api/packages", headers=ANN).json()["packages"]
+    assert [(p["status"], p["regenerating"], len(p["documents"])) for p in listed] == [("completed", True, 2)]
+
+    running.finish()
+    after = _service_package(client)
+    assert after["ready"] is True and after["regenerating"] is False and after["last_attempt_failed"] is False
+    assert after["documents"] != good["documents"]
+    assert _made_by(_pkg(out, "PROC-1"), 2, "ann@noaa.gov", "PROC-1")
+    assert ".pending.json" not in _names(_pkg(out, "PROC-1"))
+
+
+def test_a_second_regeneration_that_fails_while_the_first_still_runs_keeps_the_earlier_package(
+    client: TestClient, out: Path
+) -> None:
+    """The last one asked for stands: it failed, so the earlier package is kept and the first one's work is not used."""
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    good = client.get("/api/packages/pkg-PR-9", headers=ANN).json()
+    first = _Held(ANN)
+    PLAN.fail.add(3)
+    assert _generate(client, ANN).status_code == 200
+    after = client.get("/api/packages/pkg-PR-9", headers=ANN).json()
+    assert after["status"] == "completed" and after["last_attempt_failed"] is True and after["regenerating"] is False
+    assert after["documents"] == good["documents"] and _made_by(_pkg(out), 1, "ann@noaa.gov")
+    before = _snapshot(_pkg(out))
+    first.finish()
+    assert _snapshot(_pkg(out)) == before and _names(_pkg(out)) == COMPLETE
+    assert _nothing_half_built(out)
+
+
+def test_a_failed_generation_over_another_persons_package_shows_nothing_of_theirs(client: TestClient, out: Path) -> None:
+    """Ann's package was moved aside for Bob's generation; when that fails there is no earlier package of Bob's."""
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    intake = out / "sessions" / "intake-PR-9.json"
+    intake.write_text(json.dumps({**json.loads(intake.read_text()), "owner_email": "bob@noaa.gov"}))
+    PLAN.fail.add(2)
+    assert _generate(client, BOB).status_code == 200
+    shown = client.get("/api/packages/pkg-PR-9", headers=BOB).json()
+    assert shown["status"] == "failed" and shown["documents"] == [] and shown["last_attempt_failed"] is False
+    assert _names(_pkg(out)) == ["package.json"] and _record(_pkg(out))["owner_email"] == "bob@noaa.gov"
+    kept = list((out / "packages" / ".replaced").iterdir())
+    assert len(kept) == 1 and _made_by(kept[0], 1, "ann@noaa.gov")
+
+
+def test_a_process_that_died_during_a_regeneration_leaves_the_earlier_package_ready(client: TestClient, out: Path) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    good, shown_good = _service_package(client), client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    _killed_during(out, ANN, "PROC-1")
+
+    # No longer than a generation may take: it may be running in another replica.
+    assert _service_package(client) == {**good, "regenerating": True}
+    _age(pkg, packages.STALE_BUILD_SECONDS - 60)
+    assert _service_package(client) == {**good, "regenerating": True}
+
+    _age(pkg, LONG_AGO)
+    on_disk = _snapshot(pkg)
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown == {**shown_good, "last_attempt_failed": True, "last_attempt_at": _pending(pkg)["started_at"]}
+    listed = client.get("/api/packages", headers=ANN).json()["packages"]
+    assert [(p["status"], p["regenerating"], p["last_attempt_failed"]) for p in listed] == [("completed", False, True)]
+    for doc in good["documents"]:
+        got = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert got.status_code == 200 and got.content.endswith(b": generation 1 for ann@noaa.gov")
+    assert _snapshot(pkg) == on_disk                        # reading writes nothing
+
+    # The next generation that works is the package, with nothing said about the one that died.
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    again = _service_package(client)
+    assert again["ready"] is True and again["last_attempt_failed"] is False and again["regenerating"] is False
+    assert _made_by(pkg, 3, "ann@noaa.gov", "PROC-1") and ".pending.json" not in _names(pkg)
+
+
+def test_a_process_that_died_during_a_first_generation_reads_as_failed(client: TestClient, out: Path) -> None:
+    _service_intake(client)
+    pkg = _pkg(out, "PROC-1")
+    _killed_during(out, ANN, "PROC-1")
+    assert client.get("/api/packages/pkg-PROC-1", headers=ANN).json()["status"] == "generating"
+    assert _service_package(client)["status"] == "generating"
+
+    _age(pkg, LONG_AGO)
+    on_disk = _snapshot(pkg)
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown["status"] == "failed" and shown["documents"] == [] and shown["last_attempt_failed"] is False
+    assert shown["regenerating"] is False
+    assert all(c["status"] != "pending" for c in shown["checklist"])
+    assert [p["status"] for p in client.get("/api/packages", headers=ANN).json()["packages"]] == ["failed"]
+    served = _service_package(client)
+    assert served["status"] == "failed" and served["ready"] is False and served["documents"] == []
+    assert served["regenerating"] is False
+    assert _snapshot(pkg) == on_disk
+
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert _service_package(client)["ready"] is True and _made_by(pkg, 2, "ann@noaa.gov", "PROC-1")
+
+
+def test_a_generating_record_with_nothing_beside_it_is_failed_once_it_is_old(client: TestClient, out: Path) -> None:
+    """Left by a version that kept no note beside the record, or by a start that died between its two writes."""
+    _intake(client, ANN)
+    _killed_during(out, ANN)
+    (_pkg(out) / ".pending.json").unlink()
+    assert client.get("/api/packages/pkg-PR-9", headers=ANN).json()["status"] == "generating"
+    for created_at in ((datetime.now(UTC) - timedelta(seconds=LONG_AGO)).isoformat(), "2026-12-01T00:00:00", "not a time"):
+        (_pkg(out) / "package.json").write_text(json.dumps({**_record(_pkg(out)), "created_at": created_at}))
+        assert client.get("/api/packages/pkg-PR-9", headers=ANN).json()["status"] == "failed", created_at
+
+
+def test_startup_settles_what_generations_that_died_left_in_the_records(
+    client: TestClient, out: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for number in ("PR-9", "PR-8", "PR-7"):
+        _intake(client, ANN, number)
+    assert _generate(client, ANN, "PR-9").status_code == 200            # generation 1
+    _killed_during(out, ANN, "PR-9")                                    # 2: died regenerating, long ago
+    _killed_during(out, ANN, "PR-8")                                    # 3: died on its first, long ago
+    assert _generate(client, ANN, "PR-7").status_code == 200            # 4
+    _killed_during(out, ANN, "PR-7")                                    # 5: under way now, for all anyone knows
+    for number in ("PR-9", "PR-8"):
+        _age(_pkg(out, number), LONG_AGO)
+    started = _pending(_pkg(out, "PR-9"))["started_at"]
+    untouched = _snapshot(_pkg(out, "PR-7"))
+    good = {p.name: p.read_bytes() for p in _pkg(out, "PR-9").iterdir() if p.name not in ("package.json", ".pending.json")}
+    earlier = _record(_pkg(out, "PR-9"))
+
+    with caplog.at_level(logging.INFO), TestClient(app):
+        pass
+
+    record = _record(_pkg(out, "PR-9"))
+    assert record.pop("last_attempt_failed") is True and record.pop("last_attempt_at") == started
+    assert record.pop("last_attempt_error")
+    assert record == earlier and record["status"] == "completed"
+    assert {p.name: p.read_bytes() for p in _pkg(out, "PR-9").iterdir() if p.name != "package.json"} == good
+    first = _record(_pkg(out, "PR-8"))
+    assert first["status"] == "failed" and first["error"] and first["documents"] == []
+    assert _names(_pkg(out, "PR-8")) == ["package.json"]
+    assert _snapshot(_pkg(out, "PR-7")) == untouched
+    said = [r.getMessage() for r in caplog.records if "never finished" in r.getMessage()]
+    assert len(said) == 1 and "2" in said[0] and "PR-" not in said[0] and "ann@" not in said[0]
+
+
+# ── R1: the record and the files change together ────────────────────────────
+
+def test_a_completed_record_that_cannot_be_written_leaves_the_earlier_package_whole(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    good = _service_package(client)
+    files = {name: content for name, content in _snapshot(pkg).items() if name != "package.json"}
+    real = packages.json_file.write_atomic
+
+    def fails_for_a_completed_record(path: Path, data: object) -> None:
+        if isinstance(data, dict) and data.get("status") == "completed" and not data.get("last_attempt_failed"):
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(packages.json_file, "write_atomic", fails_for_a_completed_record)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    monkeypatch.setattr(packages.json_file, "write_atomic", real)
+
+    # Nothing had been moved in: the package is the earlier one, record and files, and says the attempt failed.
+    assert {name: content for name, content in _snapshot(pkg).items() if name != "package.json"} == files
+    assert _made_by(pkg, 1, "ann@noaa.gov", "PROC-1")
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+    assert _nothing_half_built(out)
+
+
+def test_a_publish_that_fails_part_way_never_leaves_the_earlier_record_over_new_files(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    real, moved = os.replace, []
+
+    def fails_at_the_second_file(src: object, dst: object, **kwargs: object) -> None:
+        if Path(str(dst)).parent == pkg and ".building" in Path(str(src)).parts:
+            moved.append(Path(str(dst)).name)
+            if len(moved) == 2:
+                raise OSError(5, "Input/output error")
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fails_at_the_second_file)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    monkeypatch.setattr(os, "replace", real)
+    assert len(moved) == 2 and "package.json" not in moved          # the record goes in last
+
+    # One file is the new generation's, the rest are the earlier one's: nothing here is a package to hand on.
+    assert (pkg / moved[0]).read_bytes().endswith(b": generation 2 for ann@noaa.gov") or moved[0].endswith(".zip")
+    record = _record(pkg)
+    assert record["status"] == "failed" and record["documents"] == [] and record["error"]
+    assert "last_attempt_failed" not in record and ".pending.json" not in _names(pkg)
+    served = _service_package(client)
+    assert served["ready"] is False and served["documents"] == [] and served["status"] == "failed"
+    assert served["last_attempt_failed"] is False
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown["status"] == "failed" and shown["documents"] == []
+    assert _nothing_half_built(out)
+
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert _service_package(client)["ready"] is True and _made_by(pkg, 3, "ann@noaa.gov", "PROC-1")
+    assert _names(pkg) == ["IGCE-PROC-1.xlsx", "PACKAGE_SUMMARY.md", "package.json", "pkg-PROC-1.zip"]
+
+
+def test_a_file_that_cannot_be_cleared_after_publishing_is_logged_and_the_generation_stands(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _service_intake(client)
+    assert client.put("/api/intake/PROC-1", json={"is_it_purchase": True}, headers=ANN).status_code == 200
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    assert "Section_508-PROC-1.pdf" in _names(pkg)
+    assert client.put("/api/intake/PROC-1", json={"is_it_purchase": False}, headers=ANN).status_code == 200
+    real = Path.unlink
+
+    def cannot_remove_the_old_form(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith("Section_508"):
+            raise PermissionError(13, "Permission denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", cannot_remove_the_old_form)
+    with caplog.at_level(logging.WARNING, logger="app.api.routes.packages"):
+        assert _generate(client, ANN, "PROC-1").status_code == 200
+    monkeypatch.setattr(Path, "unlink", real)
+
+    record = _record(pkg)
+    assert record["status"] == "completed" and "last_attempt_failed" not in record
+    assert sorted(d["filename"] for d in record["documents"]) == ["IGCE-PROC-1.xlsx", "PACKAGE_SUMMARY.md"]
+    served = _service_package(client)
+    assert served["ready"] is True and served["last_attempt_failed"] is False and served["regenerating"] is False
+    for doc in served["documents"]:
+        got = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert got.content.endswith(b": generation 2 for ann@noaa.gov")
+        assert hashlib.sha256(got.content).hexdigest() == doc["sha256"]
+    assert "Section_508-PROC-1.pdf" in _names(pkg)                  # still there; an earlier form, in no record
+    said = [r.getMessage() for r in caplog.records if "pkg-PROC-1" in r.getMessage()]
+    assert len(said) == 1 and "PermissionError" in said[0] and "ann@" not in said[0]
+    assert _nothing_half_built(out)
+
+
+def test_a_note_that_cannot_be_removed_after_publishing_does_not_keep_the_package_waiting(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service_intake(client)
+    pkg = _pkg(out, "PROC-1")
+    real = Path.unlink
+
+    def cannot_remove_the_note(self: Path, missing_ok: bool = False) -> None:
+        if self.name == ".pending.json":
+            raise PermissionError(13, "Permission denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", cannot_remove_the_note)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    monkeypatch.setattr(Path, "unlink", real)
+    assert ".pending.json" in _names(pkg) and _pending(pkg)["generation"] == _record(pkg)["generation"]
+    served = _service_package(client)
+    assert served["ready"] is True and served["regenerating"] is False and served["last_attempt_failed"] is False
+    _age(pkg, LONG_AGO)
+    served = _service_package(client)
+    assert served["ready"] is True and served["regenerating"] is False and served["last_attempt_failed"] is False
+    with TestClient(app):                                   # startup removes it, and changes nothing else
+        pass
+    assert ".pending.json" not in _names(pkg) and "last_attempt_failed" not in _record(pkg)
+
+
+def test_a_process_that_died_part_way_through_publishing_leaves_nothing_that_reads_as_ready(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    _killed_during(out, ANN, "PROC-1", monkeypatch=monkeypatch)
+    assert _record(pkg)["status"] == "completed"            # the earlier record, over files that are not all its own
+    assert not _made_by(pkg, 1, "ann@noaa.gov", "PROC-1") and not _made_by(pkg, 2, "ann@noaa.gov", "PROC-1")
+
+    served = _service_package(client)
+    assert served["ready"] is False and served["documents"] == [] and served["status"] == "generating"
+    assert client.get("/api/packages/pkg-PROC-1", headers=ANN).json()["documents"] == []
+    name = _record(pkg)["documents"][0]["filename"]
+    assert client.get(f"/api/service/intakes/PROC-1/documents/{name}", headers=TOKEN).status_code == 404
+
+    _age(pkg, LONG_AGO)
+    served = _service_package(client)
+    assert served["ready"] is False and served["documents"] == [] and served["status"] == "failed"
+    assert served["last_attempt_failed"] is False
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown["status"] == "failed" and shown["documents"] == []
+
+    with TestClient(app):
+        pass
+    assert _record(pkg)["status"] == "failed" and _record(pkg)["documents"] == []
+    assert ".pending.json" not in _names(pkg)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert _service_package(client)["ready"] is True and _made_by(pkg, 3, "ann@noaa.gov", "PROC-1")
+
+
+def test_a_generation_asked_for_after_one_died_publishing_does_not_keep_the_record_it_left(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked for before any restart has settled it. It fails: there is no earlier package to fall back on."""
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    _killed_during(out, ANN, "PROC-1", monkeypatch=monkeypatch)
+    PLAN.fail.add(3)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    record = _record(pkg)
+    assert record["status"] == "failed" and record["documents"] == [] and "last_attempt_failed" not in record
+    assert _service_package(client)["ready"] is False and _service_package(client)["documents"] == []
+
+
+# ── R3, R4: whose the number is, is decided under the lock ──────────────────
+
+def test_a_start_that_was_overtaken_does_not_move_the_new_owners_package_aside(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ann asks for PR-9; before her request gets the lock the number is Bob's and he has generated."""
+    _intake(client, ANN)
+    reached, let_go = _pause_after(monkeypatch, "app.api.routes.packages.build_generation_data")
+    anns = _Call(lambda c: _generate(c, ANN))
+    assert reached.wait(WAIT)
+
+    intake = out / "sessions" / "intake-PR-9.json"
+    intake.write_text(json.dumps({**json.loads(intake.read_text()), "owner_email": "bob@noaa.gov"}))
+    assert _generate(client, BOB).status_code == 200
+    _is_bobs_and_complete(client, out, 1)
+    before = _snapshot(_pkg(out))
+
+    let_go.set()
+    answer, missing = anns.result(), _generate(client, ANN, "PR-0")
+    assert answer.status_code == missing.status_code == 404
+    assert answer.json()["detail"].replace("PR-9", "PR-0") == missing.json()["detail"]
+    assert _snapshot(_pkg(out)) == before and not (out / "packages" / ".replaced").exists()
+    _is_bobs_and_complete(client, out, 1)
+    assert PLAN.started == 1 and _nothing_half_built(out)
+
+
+@pytest.mark.parametrize("who", [ANN, None], ids=["signed in", "sign-in off"])
+def test_a_start_whose_intake_went_away_makes_nothing(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, who: dict | None
+) -> None:
+    if who is None:
+        monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", None)
+    _intake(client, who)
+    reached, let_go = _pause_after(monkeypatch, "app.api.routes.packages.build_generation_data")
+    asked = _Call(lambda c: _generate(c, who))
+    assert reached.wait(WAIT)
+    assert client.delete("/api/intake/PR-9", headers=who).status_code == 200
+    let_go.set()
+    assert asked.result().status_code == 404
+    assert not _pkg(out).exists() and PLAN.started == 0
+
+
+def test_a_delete_that_was_overtaken_does_not_remove_the_new_owners_package(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ann asks to delete her package; before her request gets the lock the number is Bob's and he has generated."""
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    reached, let_go = _pause_after(monkeypatch, "app.identity.guard_package")
+    anns = _Call(lambda c: c.delete("/api/packages/pkg-PR-9", headers=ANN))
+    assert reached.wait(WAIT)
+
+    intake = out / "sessions" / "intake-PR-9.json"
+    intake.write_text(json.dumps({**json.loads(intake.read_text()), "owner_email": "bob@noaa.gov"}))
+    assert _generate(client, BOB).status_code == 200
+    _is_bobs_and_complete(client, out, 2)
+    before = _snapshot(_pkg(out))
+
+    let_go.set()
+    answer, missing = anns.result(), client.delete("/api/packages/pkg-PR-0", headers=ANN)
+    assert answer.status_code == missing.status_code == 404
+    assert answer.json()["detail"].replace("PR-9", "PR-0") == missing.json()["detail"]
+    assert _snapshot(_pkg(out)) == before
+    _is_bobs_and_complete(client, out, 2)
+    assert intake.exists() and client.get("/api/estimates/PR-9", headers=BOB).status_code == 200
+
+
+def test_deleting_a_package_does_not_hold_the_event_loop() -> None:
+    """It waits for a file lock: a plain function, which the framework runs on a worker thread."""
+    assert not inspect.iscoroutinefunction(packages.delete_package)
+
+
+def test_the_workflow_app_does_not_clear_a_leftover_that_has_become_someone_elses(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert client.delete("/api/intake/PROC-1", headers=ANN).status_code == 200      # the package is left behind
+    pkg = _pkg(out, "PROC-1")
+    reached, let_go = _pause_after(monkeypatch, "app.identity.left_behind_by_another")
+    again = _Call(lambda c: c.post("/api/service/intakes", headers=TOKEN, json={
+        "external_ref": "PROC-1", "owner_email": "ann@noaa.gov", "procurement_name": "Laptops"}))
+    assert reached.wait(WAIT)
+    (pkg / "package.json").write_text(json.dumps({**_record(pkg), "owner_email": "bob@noaa.gov"}))
+    before = _snapshot(pkg)
+    let_go.set()
+    assert again.result().status_code == 409
+    assert _snapshot(pkg) == before
+    assert not (out / "sessions" / "intake-PROC-1.json").exists()
+
+
+# ── R7: each use of the package's lock is one ───────────────────────────────
+
+def test_starting_a_generation_waits_for_the_packages_lock(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: None)
+    _intake(client, ANN)
+    with packages.package_lock(out, "pkg-PR-9"):
+        start = _Call(lambda c: _generate(c, ANN))
+        assert start.waiting() and not _pkg(out).exists()
+    assert start.result().status_code == 200 and _names(_pkg(out)) == UNDER_WAY
+
+
+def test_publishing_waits_for_the_packages_lock(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    running = _Held(ANN)
+    with packages.package_lock(out, "pkg-PR-9"):
+        running.let_go()
+        assert running.waiting() and _names(_pkg(out)) == UNDER_WAY
+    running.finish()
+    assert _names(_pkg(out)) == COMPLETE and _record(_pkg(out))["status"] == "completed"
+
+
+def test_recording_a_failure_waits_for_the_packages_lock(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    running = _Held(ANN, fails=True)
+    with packages.package_lock(out, "pkg-PR-9"):
+        running.let_go()
+        assert running.waiting() and _names(_pkg(out)) == UNDER_WAY and _record(_pkg(out))["status"] == "generating"
+    running.finish()
+    assert _names(_pkg(out)) == ["package.json"] and _record(_pkg(out))["status"] == "failed"
+
+
+def test_deleting_a_package_waits_for_the_packages_lock(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    with packages.package_lock(out, "pkg-PR-9"):
+        gone = _Call(lambda c: c.delete("/api/packages/pkg-PR-9", headers=ANN))
+        assert gone.waiting() and _names(_pkg(out)) == COMPLETE
+    assert gone.result().status_code == 200 and not _pkg(out).exists()
+
+
+def test_the_workflow_app_clearing_a_leftover_waits_for_the_packages_lock(client: TestClient, out: Path) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert client.delete("/api/intake/PROC-1", headers=ANN).status_code == 200
+    with packages.package_lock(out, "pkg-PROC-1"):
+        again = _Call(lambda c: c.post("/api/service/intakes", headers=TOKEN, json={
+            "external_ref": "PROC-1", "owner_email": "ann@noaa.gov", "procurement_name": "Laptops"}))
+        assert again.waiting() and _pkg(out, "PROC-1").is_dir()
+        assert not (out / "sessions" / "intake-PROC-1.json").exists()
+    assert again.result().status_code == 200 and not _pkg(out, "PROC-1").exists()
+
+
+def test_settling_a_dead_generation_at_startup_waits_for_the_packages_lock(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    _killed_during(out, ANN)
+    _age(_pkg(out), LONG_AGO)
+    with packages.package_lock(out, "pkg-PR-9"):
+        settle = _Call(lambda c: packages.settle_unfinished(out))
+        assert settle.waiting() and _names(_pkg(out)) == UNDER_WAY and _record(_pkg(out))["status"] == "generating"
+    assert settle.result() == 1 and _record(_pkg(out))["status"] == "failed"

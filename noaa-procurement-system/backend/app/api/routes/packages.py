@@ -62,12 +62,22 @@ router = APIRouter()
 # administrator can reach them.
 BUILDING = ".building"
 REPLACED = ".replaced"
-# A package that can be used as it is: its record is worth keeping while it is generated again.
+# Kept in a package's folder, beside its record, from the moment a generation
+# is asked for until it has ended: which generation the package is waiting for
+# (a token), for whom, and since when. The record itself is not touched while
+# a package that is ready is generated again, so it stays ready until then.
+PENDING = ".pending.json"
+# A package that can be used as it is: it stays the package while it is generated again.
 READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
-# What a record holds about how it came to be, not about the package: never carried into the next record.
-ATTEMPT_KEYS = ("generation", "earlier", "last_attempt_failed", "last_attempt_at", "last_attempt_error")
-# Nothing takes this long to build: a folder under .building this old was left by a process that died.
+# Nothing takes this long to build: a generation asked for this long ago and
+# still not ended, and a folder under .building this old, were left by a process that died.
 STALE_BUILD_SECONDS = 60 * 60
+DID_NOT_FINISH = "The generation did not finish."
+# What a record that failed still says about the package: what it is, not what was made.
+KEPT_WHEN_FAILED = (
+    "id", "intake_id", "requisition_number", "procurement_name", "created_at", "total_amount", "price_basis",
+    "purchase_path", "checklist", "owner_email",
+)
 
 
 @contextmanager
@@ -165,65 +175,194 @@ def _move_aside(base: Path, package_id: str) -> None:
 
 
 def _publish(staging: Path, package_dir: Path) -> None:
-    """Make the package's folder hold what was built, and nothing else beside its record.
+    """Make the package's folder hold what was built, and nothing else.
 
-    Called once every document has been made, by the generation that is still
-    the package's latest. The new files are moved in first; what an earlier
-    generation left that this one did not make (a form the package no longer
-    has, files with no owner on them) is removed after.
+    Called once every document has been made and the completed record has
+    been written beside them, by the generation that is still the package's
+    latest. The documents are moved in first and the record last: until that
+    last move the record in the folder is not this generation's, and once it
+    has happened the package is this generation's whatever follows. What an
+    earlier generation left that this one did not make (a form the package no
+    longer has, the note of this generation) is then removed; a file that
+    cannot be removed is in no record, and is only logged.
     """
     made = {"package.json"}
     for entry in staging.iterdir():
+        if entry.name == "package.json":
+            continue
         os.replace(entry, package_dir / entry.name)
         made.add(entry.name)
-    for entry in package_dir.iterdir():
-        if entry.name in made:
-            continue
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
+    os.replace(staging / "package.json", package_dir / "package.json")
+    try:
+        leftovers = [entry for entry in package_dir.iterdir() if entry.name not in made]
+    except OSError as e:
+        logger.warning("Package %s: could not look for files to clear (%s)", package_dir.name, type(e).__name__)
+        return
+    for entry in leftovers:
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+        except OSError as e:
+            logger.warning("Package %s: could not clear a file an earlier generation left (%s)",
+                           package_dir.name, type(e).__name__)
+
+
+def _read(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _record_of(package_dir: Path) -> dict | None:
     """The record in the folder as it is now, or None when there is none that can be read."""
+    return _read(package_dir / "package.json")
+
+
+def _pending_of(package_dir: Path) -> dict | None:
+    """The note of the generation the package is waiting for, or None when it is waiting for none."""
+    pending = _read(package_dir / PENDING)
+    return pending if pending is not None and isinstance(pending.get("generation"), str) else None
+
+
+def _is_ready(record: dict) -> bool:
+    status = record.get("status")
+    return isinstance(status, str) and status in READY
+
+
+def _is_stale(stamp: object) -> bool:
+    """Whether a time is longer ago than any generation takes. One that cannot be read is: nothing vouches for it."""
     try:
-        record = json.loads((package_dir / "package.json").read_text())
-    except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) else None
+        then = datetime.fromisoformat(stamp) if isinstance(stamp, str) else None
+    except ValueError:
+        then = None
+    if then is None:
+        return True
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - then).total_seconds() > STALE_BUILD_SECONDS
+
+
+def _as_failed(record: dict, error: str) -> dict:
+    """The record of a package whose generation failed with nothing ready to fall back on: no documents."""
+    failed = {key: record[key] for key in KEPT_WHEN_FAILED if key in record}
+    failed.update(status=PackageStatus.FAILED.value, documents=[], error=error)
+    try:  # nothing was recorded, so generated items are missing, not pending
+        stored = [ChecklistEntry(**c) for c in failed.get("checklist") or []]
+        if stored:
+            failed["checklist"] = [c.model_dump() for c in package_rules.finalize_checklist(stored, [])]
+    except (ValidationError, TypeError):
+        pass
+    return failed
+
+
+def _as_it_stands(record: dict, pending: dict | None) -> dict:
+    """What the package is now, from its record and the note of the generation it is waiting for.
+
+    - No note: the record. (A record still ``generating`` long after it was
+      made, with no note beside it, was left by a process that died: failed.)
+    - A ready record and a generation under way: the record, ``regenerating``.
+    - A ready record and a generation that should long have ended (its
+      process died): the record, with ``last_attempt_failed``.
+    - Nothing ready: ``generating`` while the generation may be running,
+      ``failed`` once it cannot be.
+    A generation that had begun to move its files in when it died leaves a
+    ready record over files that are not all that record's: nothing ready.
+    Never written from here except by ``settle_unfinished``.
+    """
+    ready = _is_ready(record)
+    if pending is not None and ready and record.get("generation") == pending["generation"]:
+        pending = None      # the generation that made this record; its note could not be removed
+    if pending is None:
+        if record.get("status") == PackageStatus.GENERATING.value and _is_stale(record.get("created_at")):
+            return _as_failed(record, DID_NOT_FINISH)
+        return record
+    started = pending.get("started_at")
+    stale = _is_stale(started)
+    if ready and pending.get("publishing") is not True:
+        if not stale:
+            return {**record, "regenerating": True}
+        return {**record, "last_attempt_failed": True, "last_attempt_at": started if isinstance(started, str) else None,
+                "last_attempt_error": DID_NOT_FINISH}
+    if stale:
+        return _as_failed(record, DID_NOT_FINISH)
+    if record.get("status") == PackageStatus.GENERATING.value:
+        return record
+    under_way = {key: record[key] for key in KEPT_WHEN_FAILED if key in record}
+    under_way.update(status=PackageStatus.GENERATING.value, documents=[])
+    return under_way
+
+
+def current_record(package_dir: Path) -> dict | None:
+    """The package as it stands for anyone who asks (the wizard, the workflow app), or None without a record.
+
+    Reads only. The note is read before the record: a generation that ends
+    in between has then either left the record this note was waiting on, or
+    put its own in place, which names the note as done.
+    """
+    pending = _pending_of(package_dir)
+    record = _record_of(package_dir)
+    return None if record is None else _as_it_stands(record, pending)
 
 
 def _still_latest(package_dir: Path, generation: str, owner: str | None) -> dict | None:
-    """The package's record when this generation is still the one it is waiting for, otherwise None.
+    """The package's note when this generation is still the one it is waiting for, otherwise None.
 
     A generation takes a while. Meanwhile the package may have been removed,
     moved aside for another owner or asked for again; the number may even be
     someone else's by now, with a package of their own in this very folder.
-    The record then carries another generation's token, or another owner, or
+    The note then carries another generation's token, or another owner, or
     is gone, and what this generation built is nobody's: it is thrown away.
     Called holding the package's lock.
     """
-    record = _record_of(package_dir)
-    if record is None or record.get("generation") != generation or identity.owner_of(record) != owner:
+    pending = _pending_of(package_dir)
+    if pending is None or pending["generation"] != generation or identity.owner_of(pending) != owner:
         return None
-    return record
+    return pending
 
 
-def _earlier_to_keep(prior: dict | None) -> dict | None:
-    """The record to go back to if the generation now starting fails, or None when there is none worth keeping.
+def _to_settle(package_dir: Path) -> dict | None:
+    """The record to write for a package whose generation is over without having said so, else None."""
+    pending, record = _pending_of(package_dir), _record_of(package_dir)
+    if record is None:
+        return None
+    stands = _as_it_stands(record, pending)
+    if stands.get("regenerating") or stands.get("status") == PackageStatus.GENERATING.value:
+        return None         # may be running, here or in another replica
+    return None if pending is None and stands == record else stands
 
-    A package that is ready stays the package until another has been made. One
-    that was itself being generated again hands on the record it was keeping.
+
+def settle_unfinished(base: Path) -> int:
+    """Write down what generations whose process died left unsaid. Returns how many packages that was.
+
+    Called at startup. Reading a package already tells it as it stands (see
+    ``_as_it_stands``); here the record is made to say so and the note is
+    removed. A generation recent enough to be running in another replica is
+    left alone. Decided again under each package's lock.
     """
-    if prior is None:
-        return None
-    if prior.get("status") in READY:
-        return {k: v for k, v in prior.items() if k != "earlier"}
-    kept = prior.get("earlier")
-    if prior.get("status") == PackageStatus.GENERATING.value and isinstance(kept, dict) and kept.get("status") in READY:
-        return kept
-    return None
+    settled = 0
+    try:
+        folders = list((base / "packages").iterdir())
+    except OSError:
+        return 0
+    for package_dir in folders:
+        try:
+            if not _is_package_dir(base, package_dir.name) or _to_settle(package_dir) is None:
+                continue    # nothing to do for most: no lock file is made for them
+            with package_lock(base, package_dir.name):
+                stands = _to_settle(package_dir)
+                if stands is None:
+                    continue
+                if stands != _record_of(package_dir):
+                    json_file.write_atomic(package_dir / "package.json", stands)
+                    settled += 1
+                (package_dir / PENDING).unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("Could not settle the package %s (%s)", package_dir.name, type(e).__name__)
+    return settled
 
 
 def start_package(
@@ -268,7 +407,7 @@ def start_package(
     output_dir = base / "packages" / package_id
     owner = identity.owner_of(intake_data)
     # Told apart from every other generation of this package, before and after
-    # it: only the one whose token the record carries may publish into it.
+    # it: only the one whose token the package's note carries may publish into it.
     generation = uuid.uuid4().hex
 
     # Create initial package record
@@ -295,9 +434,17 @@ def start_package(
     # it and whoever holds the requisition number later.
     if owner:
         package_data["owner_email"] = owner
-    package_data["generation"] = generation
+    pending = {"generation": generation, "intake_id": request.intake_id, "started_at": now}
+    if owner:
+        pending["owner_email"] = owner
 
     with package_lock(base, package_id):
+        # Whose number this is, is settled now, with the lock held. The intake
+        # was read a while ago: it may have gone since, or be someone else's,
+        # who may have a package here that must not be moved aside for this.
+        current = identity.intake_record(request.intake_id, settings)
+        if current is None or identity.owner_of(current) != owner:
+            raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
         # What an earlier generation left under this id is never removed here:
         # nothing new exists yet. The files stay where they are until this
         # generation has made its own (see _publish), and if it fails.
@@ -310,12 +457,14 @@ def start_package(
             _move_aside(base, package_id)
             prior = None
         output_dir.mkdir(parents=True, exist_ok=True)
-        # The same holds for the record: an earlier package that is ready is
-        # kept inside the new record, and is the record again if this fails.
-        earlier = _earlier_to_keep(prior)
-        if earlier is not None:
-            package_data["earlier"] = earlier
-        json_file.write_atomic(output_dir / "package.json", package_data)
+        # The same holds for the record: a package that is ready stays as it
+        # is, record and all, and is served as before until this generation
+        # has put its own in place. Only when nothing here is ready does the
+        # record say "generating".
+        if prior is None or not _is_ready(_as_it_stands(prior, _pending_of(output_dir))):
+            json_file.write_atomic(output_dir / "package.json", package_data)
+        # From here the package waits for this generation and for no other.
+        json_file.write_atomic(output_dir / PENDING, pending)
 
     # Queue background generation
     background_tasks.add_task(
@@ -326,6 +475,7 @@ def start_package(
         request.convert_to_pdf,
         settings,
         generation,
+        package_data,
     )
 
     return PackageResponse(**package_data)
@@ -338,6 +488,7 @@ def generate_package_documents(
     convert_to_pdf: bool,
     settings: Settings,
     generation: str,
+    package_data: dict,
 ) -> None:
     """Background task to generate all package documents.
 
@@ -345,22 +496,25 @@ def generate_package_documents(
     conversion, file I/O) blocks, so Starlette runs it in a worker thread
     instead of on the event loop.
 
-    The documents and the ZIP are built in a folder of their own beside the
-    packages and moved into ``output_dir`` only when all of them exist. Until
-    then, and when generation fails, whatever an earlier generation left in
-    ``output_dir`` is untouched, and so is its record: a package that was
-    ready is ready still, and says that the last attempt failed.
+    The documents, the ZIP and the completed record are built in a folder of
+    their own beside the packages and moved into ``output_dir`` only when all
+    of them exist, the record last. Until then, and when generation fails,
+    whatever an earlier generation left in ``output_dir`` is untouched, and so
+    is its record: a package that was ready is ready still, and says that the
+    last attempt failed.
 
-    ``generation`` is the token ``start_package`` wrote into the record. By
-    the time the documents exist the folder may be another generation's, or
-    another person's: this one then publishes nothing and records nothing
-    (see ``_still_latest``), whether it worked or not.
+    ``generation`` is the token ``start_package`` wrote into the package's
+    note, and ``package_data`` the record it began. By the time the documents
+    exist the folder may be another generation's, or another person's: this
+    one then publishes nothing and records nothing (see ``_still_latest``),
+    whether it worked or not.
     """
     from app.processors.form_filler import NOAAFormFiller
 
     base = output_dir.parent.parent
     owner = identity.owner_of(intake_data)
     staging = output_dir.parent / BUILDING / f"{package_id}-{uuid.uuid4().hex}"
+    publishing = False
     try:
         staging.mkdir(parents=True)
         # Initialize form filler
@@ -455,26 +609,31 @@ def generate_package_documents(
         # and only if it is still waiting for this generation. Asked and done
         # under the package's lock, so nothing can start in between.
         with package_lock(base, package_id):
-            package_data = _still_latest(output_dir, generation, owner)
-            if package_data is None:
+            pending = _still_latest(output_dir, generation, owner)
+            if pending is None:
                 logger.info("Package %s: a generation that was overtaken is discarded", package_id)
                 return
+            # The completed record is made beside the documents and goes in with
+            # them, last. If it cannot be written, nothing has been moved.
+            record = dict(package_data)
+            record["status"] = PackageStatus.COMPLETED.value
+            record["documents"] = documents
+            record["checklist"] = [e.model_dump() for e in checklist]
+            record["validation_issues"] = issues
+            record["validation_warnings"] = warnings
+            record["validation_passed"] = not issues
+            record["completed_at"] = datetime.now(UTC).isoformat()
+            record["download_url"] = f"/api/packages/{package_id}/download"
+            record["generation"] = generation
+            json_file.write_atomic(staging / "package.json", record)
+            # Said before the first file moves: should this process die half-way,
+            # the earlier record is known to be sitting over files that are not its own.
+            json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True})
+            publishing = True
             _publish(staging, output_dir)
 
-            # Update package metadata. The record kept in case of failure is no longer needed.
-            package_data.pop("earlier", None)
-            package_data["status"] = PackageStatus.COMPLETED.value
-            package_data["documents"] = documents
-            package_data["checklist"] = [e.model_dump() for e in checklist]
-            package_data["validation_issues"] = issues
-            package_data["validation_warnings"] = warnings
-            package_data["validation_passed"] = not issues
-            package_data["completed_at"] = datetime.now(UTC).isoformat()
-            package_data["download_url"] = f"/api/packages/{package_id}/download"
-            json_file.write_atomic(output_dir / "package.json", package_data)
-
     except Exception as e:
-        _record_failure(base, package_id, output_dir, generation, owner, e)
+        _record_failure(base, package_id, output_dir, generation, owner, e, package_data, publishing)
     finally:
         # Whatever was built and not moved in. The folder it was built under stays:
         # another generation may be about to make its own there.
@@ -482,36 +641,34 @@ def generate_package_documents(
 
 
 def _record_failure(
-    base: Path, package_id: str, output_dir: Path, generation: str, owner: str | None, error: Exception
+    base: Path, package_id: str, output_dir: Path, generation: str, owner: str | None, error: Exception,
+    package_data: dict, publishing: bool,
 ) -> None:
-    """Record that a generation failed, in the record that is still waiting for it and in no other.
+    """Record that a generation failed, for the package that is still waiting for it and for no other.
 
-    A package that was ready before stays the package: its record comes back
-    as it was, with a note that the last attempt failed. Only when there was
-    nothing to keep does the record say ``failed``.
+    A package that was ready before stays the package: its record, which was
+    never touched, gains a note that the last attempt failed. When there was
+    nothing ready the record says ``failed``. So it does when the failure came
+    after this generation had begun to move its files in (``publishing``):
+    the earlier record no longer describes what is in the folder, and is
+    never put back over it.
     """
     with package_lock(base, package_id):
-        package_data = _still_latest(output_dir, generation, owner)
-        if package_data is None:
+        if _still_latest(output_dir, generation, owner) is None:
             logger.info("Package %s: a generation that was overtaken failed; nothing is recorded", package_id)
             return
-        earlier = package_data.get("earlier")
-        if isinstance(earlier, dict):
-            package_data = {k: v for k, v in earlier.items() if k not in ATTEMPT_KEYS}
-            package_data["last_attempt_failed"] = True
-            package_data["last_attempt_at"] = datetime.now(UTC).isoformat()
-            package_data["last_attempt_error"] = str(error)
+        earlier = _record_of(output_dir)
+        if not publishing and earlier is not None and _is_ready(earlier):
+            record = {**earlier, "last_attempt_failed": True, "last_attempt_at": datetime.now(UTC).isoformat(),
+                      "last_attempt_error": str(error)}
         else:
-            package_data["status"] = PackageStatus.FAILED.value
-            package_data["error"] = str(error)
-            try:  # nothing was recorded, so generated items are missing, not pending
-                stored = [ChecklistEntry(**c) for c in package_data.get("checklist") or []]
-                if stored:
-                    settled = package_rules.finalize_checklist(stored, [])
-                    package_data["checklist"] = [c.model_dump() for c in settled]
-            except (ValidationError, TypeError):
-                pass
-        json_file.write_atomic(output_dir / "package.json", package_data)
+            record = _as_failed(package_data, str(error))
+        json_file.write_atomic(output_dir / "package.json", record)
+        try:
+            (output_dir / PENDING).unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("Package %s: could not remove the note of a failed generation (%s)",
+                           package_id, type(e).__name__)
 
 
 def create_document_record(file_path: Path, name: str, settings: Settings) -> dict:
@@ -662,7 +819,9 @@ async def list_packages(
         if not identity.package_allowed(pkg_dir.name, user, settings):
             continue
         try:
-            pkg_data = json.loads(package_file.read_text())
+            pkg_data = current_record(pkg_dir)
+            if pkg_data is None:
+                raise KeyError("no record that can be read")  # noqa: TRY301 - skipped and logged as the others are
             intake = _read_intake(pkg_data, base)
             vendor, total = _package_summary(pkg_data, intake, base)
             pkg_data["vendor_name"] = vendor
@@ -699,8 +858,9 @@ def get_package(
     if not package_file.exists():
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
-    with open(package_file, "r") as f:
-        pkg_data = json.load(f)
+    pkg_data = current_record(package_dir)
+    if pkg_data is None:
+        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
     intake = _read_intake(pkg_data, Path(settings.OUTPUT_DIR))
     vendor, total = _package_summary(pkg_data, intake, Path(settings.OUTPUT_DIR))
@@ -712,7 +872,7 @@ def get_package(
 
 
 @router.delete("/packages/{package_id}", response_model=SuccessResponse)
-async def delete_package(
+def delete_package(
     package_id: str,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
@@ -726,41 +886,52 @@ async def delete_package(
     The cleanup stops where the records stop belonging together: an intake
     that now belongs to someone other than the package's owner stays, and so
     does a quote that was uploaded for a different intake.
+
+    A plain function: it waits for the package's lock, which must not be done
+    on the event loop.
     """
     base = Path(settings.OUTPUT_DIR)
     package_dir = base / "packages" / package_id
+    not_found = f"Package not found: {package_id}"
 
     # Everything below removes files. An id that could be no package's is not repeated.
     if not identity.package_name(package_id):
         raise HTTPException(status_code=404, detail="Package not found")
     if not _is_package_dir(base, package_id):
-        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
-    identity.guard_package(package_id, user, settings, f"Package not found: {package_id}")
+        raise HTTPException(status_code=404, detail=not_found)
+    identity.guard_package(package_id, user, settings, not_found)
 
-    # Read the package's metadata first to find the linked intake (and via it, the quote).
-    pkg_data = identity.package_record(package_id, settings)
-    if pkg_data is None and (package_dir / "package.json").exists():
-        logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
-    # What a record names becomes file names too: only a plain name is followed.
-    intake_id = (pkg_data or {}).get("intake_id")
-    if not identity.plain_name(intake_id):
-        intake_id = None
-
-    quote_id: str | None = None
-    if intake_id:
-        intake_data = identity.intake_record(intake_id, settings)
-        if intake_data is not None:
-            quote_id = intake_data.get("quote_id")
-            package_owner, intake_owner = identity.owner_of(pkg_data), identity.owner_of(intake_data)
-            if package_owner and intake_owner and package_owner != intake_owner:
-                intake_id = None            # the number has changed hands: not this package's intake
-        if intake_id and user is not None and not identity.is_admin(user, settings) and (
-            intake_data is None or not identity.can_access(intake_data, user, settings)
-        ):
-            intake_id = None                # not shown to be this person's
-
-    # Remove package directory. A generation still running for it finds it gone and publishes nothing.
     with package_lock(base, package_id):
+        # Asked again now that nothing can change under it: while this request
+        # waited, the package may have been removed, or moved aside for someone
+        # else whose package is the one in this folder now.
+        if not _is_package_dir(base, package_id):
+            raise HTTPException(status_code=404, detail=not_found)
+        identity.guard_package(package_id, user, settings, not_found)
+
+        # Read the package's metadata first to find the linked intake (and via it, the quote).
+        pkg_data = identity.package_record(package_id, settings)
+        if pkg_data is None and (package_dir / "package.json").exists():
+            logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
+        # What a record names becomes file names too: only a plain name is followed.
+        intake_id = (pkg_data or {}).get("intake_id")
+        if not identity.plain_name(intake_id):
+            intake_id = None
+
+        quote_id: str | None = None
+        if intake_id:
+            intake_data = identity.intake_record(intake_id, settings)
+            if intake_data is not None:
+                quote_id = intake_data.get("quote_id")
+                package_owner, intake_owner = identity.owner_of(pkg_data), identity.owner_of(intake_data)
+                if package_owner and intake_owner and package_owner != intake_owner:
+                    intake_id = None            # the number has changed hands: not this package's intake
+            if intake_id and user is not None and not identity.is_admin(user, settings) and (
+                intake_data is None or not identity.can_access(intake_data, user, settings)
+            ):
+                intake_id = None                # not shown to be this person's
+
+        # Remove package directory. A generation still running for it finds its note gone and publishes nothing.
         shutil.rmtree(package_dir)
 
     # Remove intake JSON and its estimate.

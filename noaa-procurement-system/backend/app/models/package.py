@@ -65,6 +65,9 @@ class PackageResponse(BaseModel):
     # generation that succeeds.
     last_attempt_failed: bool = False
     last_attempt_at: str | None = None
+    # True while a package that is ready is being generated again: what is
+    # shown is still the earlier package, until the new one takes its place.
+    regenerating: bool = False
 
 
 class PackageListResponse(BaseModel):

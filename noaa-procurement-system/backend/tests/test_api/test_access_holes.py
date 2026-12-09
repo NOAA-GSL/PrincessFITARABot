@@ -176,7 +176,8 @@ def test_generating_into_a_directory_left_by_another_owner_removes_their_documen
 
     r = client.post("/api/packages/generate", json={"intake_id": "PR-9", "convert_to_pdf": False}, headers=BOB)
     assert r.status_code == 200, r.text
-    assert sorted(f.name for f in pkg.iterdir()) == ["package.json"]
+    # Bob's record, and the note of the generation it waits for: nothing of Ann's.
+    assert sorted(f.name for f in pkg.iterdir()) == [".pending.json", "package.json"]
     assert json.loads((pkg / "package.json").read_text())["owner_email"] == "bob@noaa.gov"
     assert client.get("/api/files/packages/pkg-PR-9/Statement_Of_Need-old.pdf", headers=BOB).status_code == 404
 

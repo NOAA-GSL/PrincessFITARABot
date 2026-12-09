@@ -88,8 +88,11 @@ def test_with_sign_in_off_a_record_with_a_backslash_in_its_id_can_be_generated_a
     line_id = line["lines"][0]["id"]
     assert client.post(f"/api/estimates/A%5CB/lines/{line_id}/sources", json=source).status_code == 200
     r = client.post("/api/packages/generate", json={"intake_id": "A\\B", "convert_to_pdf": False})
-    assert r.status_code == 200 and r.json()["id"] == "pkg-A\\B"
-    assert json.loads((pkg / "package.json").read_text())["status"] == "generating"
+    assert r.status_code == 200 and r.json()["id"] == "pkg-A\\B" and r.json()["status"] == "generating"
+    # The package that was there stays the package until the new one has been made.
+    assert json.loads((pkg / "package.json").read_text())["status"] == "completed"
+    assert json.loads((pkg / ".pending.json").read_text())["intake_id"] == "A\\B"
+    assert client.get("/api/packages/pkg-A%5CB").json()["regenerating"] is True
 
 
 def test_with_sign_in_off_a_record_with_a_backslash_in_its_id_can_be_deleted(client: TestClient, out: Path) -> None:

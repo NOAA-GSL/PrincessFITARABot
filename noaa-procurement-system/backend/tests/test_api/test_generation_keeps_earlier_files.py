@@ -128,7 +128,7 @@ def test_generating_over_another_persons_package_moves_theirs_aside(
     _intake(client, out, "bob@noaa.gov", ADMIN)
 
     assert _generate(client, BOB).status_code == 200
-    assert sorted(f.name for f in pkg.iterdir()) == ["package.json"]
+    assert sorted(f.name for f in pkg.iterdir()) == [".pending.json", "package.json"]
     assert _record(pkg)["owner_email"] == "bob@noaa.gov"
 
     kept = list((out / "packages" / ".replaced").iterdir())

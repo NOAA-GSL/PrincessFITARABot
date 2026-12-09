@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
-from app.api.routes.packages import _is_package_dir, documents_for_zip, package_lock
+from app.api.routes.packages import _is_package_dir, current_record, documents_for_zip, package_lock
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
@@ -252,11 +252,7 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     # (identity.left_behind_by_another): unless every one of them is stamped for
     # this owner, the reference is not handed over and nothing on disk changes.
     if created and identity.left_behind_by_another(intake_id, body.owner_email, settings):
-        logger.info("service: intake %s refused, what is left under it is not this owner's", intake_id)
-        raise HTTPException(
-            status_code=409,
-            detail="That reference still has a package or quotes under it that are not known to be this owner's.",
-        )
+        raise _left_behind(intake_id)
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
     if created:
@@ -285,7 +281,7 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
         # Before the intake exists, so that a package left by an earlier intake
         # of this id is never reported as this one's. What is removed here has
         # just been shown to be this owner's own (see above).
-        _clear_leftover_package(output_dir, intake_id)
+        _clear_leftover_package(intake_id, body.owner_email, settings)
         # The same for a leftover preparation: stopped between this and the
         # write below, a new owner's intake never sits beside an old preparation.
         preparation_store.delete(output_dir, intake_id)
@@ -321,17 +317,32 @@ def _no_intake(intake_id: str) -> HTTPException:
     return HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
 
 
-def _clear_leftover_package(output_dir: Path, intake_id: str) -> None:
-    """Remove what an earlier intake of this id left at packages/pkg-{id}.
+def _left_behind(intake_id: str) -> HTTPException:
+    logger.info("service: intake %s refused, what is left under it is not this owner's", intake_id)
+    return HTTPException(
+        status_code=409,
+        detail="That reference still has a package or quotes under it that are not known to be this owner's.",
+    )
 
-    Only for a leftover already shown to be the same owner's: the caller asks
-    ``identity.left_behind_by_another`` first and refuses the request otherwise.
+
+def _clear_leftover_package(intake_id: str, owner: str, settings: Settings) -> None:
+    """Remove what an earlier intake of this id left at packages/pkg-{id}, when it is this owner's.
+
+    The caller has asked ``identity.left_behind_by_another`` already, but that
+    was before the lock: whose the leftover is, is read again here, with
+    nothing able to change under it, and the request is refused as there when
+    it is not this owner's (any more).
     """
+    output_dir = Path(settings.OUTPUT_DIR)
     package_id = f"pkg-{intake_id}"
     leftover = output_dir / "packages" / package_id
     if not os.path.lexists(leftover):
         return
     with package_lock(output_dir, package_id):
+        if not os.path.lexists(leftover):
+            return
+        if identity.owner_of(identity.package_record(package_id, settings)) != owner:
+            raise _left_behind(intake_id)
         if _is_package_dir(output_dir, package_id):
             shutil.rmtree(leftover)
         elif os.path.lexists(leftover) and (leftover.is_symlink() or not leftover.is_dir()):
@@ -347,11 +358,11 @@ def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | N
     not be attached to this request.
     """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
-    try:
-        pkg = json.loads((package_dir / "package.json").read_text())
-    except (OSError, ValueError):
-        return None, package_dir
-    if not isinstance(pkg, dict) or pkg.get("intake_id") != intake_id:
+    # As it stands (packages.current_record): a package that is ready is still
+    # reported, with its documents, while it is generated again and after an
+    # attempt that failed or whose process died.
+    pkg = current_record(package_dir)
+    if pkg is None or pkg.get("intake_id") != intake_id:
         return None, package_dir
     if identity.owner_of(pkg) != identity.owner_of(intake):
         return None, package_dir
@@ -441,6 +452,9 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
             # True when the package was generated again and that failed: what is
             # reported here is the earlier package, kept as it was.
             "last_attempt_failed": pkg.get("last_attempt_failed") is True,
+            # True while a ready package is being generated again: status, ready
+            # and documents are still the earlier package's, and will change.
+            "regenerating": pkg.get("regenerating") is True,
             "issues": _texts(pkg.get("validation_issues")),
             "warnings": _texts(pkg.get("validation_warnings")),
             "documents": documents}

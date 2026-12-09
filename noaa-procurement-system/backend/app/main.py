@@ -57,6 +57,10 @@ async def lifespan(app: FastAPI):
     swept = packages.sweep_building(Path(settings.OUTPUT_DIR))
     if swept:
         logger.info("Removed %d unfinished generation folder(s) left under packages/.building", swept)
+    # ...and the package it was for says so: ready as it was before, or failed.
+    settled = packages.settle_unfinished(Path(settings.OUTPUT_DIR))
+    if settled:
+        logger.info("Recorded for %d package(s) that the last generation never finished", settled)
 
     yield
 
