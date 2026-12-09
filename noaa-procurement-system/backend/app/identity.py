@@ -1,5 +1,6 @@
 """Sign-in awareness for a shared deployment. With IDENTITY_HEADER unset nothing here restricts anything."""
 import json
+import re
 from pathlib import Path
 
 from fastapi import Depends, HTTPException, Request
@@ -30,6 +31,26 @@ def can_access(record: dict | None, user: str | None, settings: Settings) -> boo
     return bool(record) and record.get("owner_email") == user
 
 
+# Quote ids are made here (a short piece of a UUID); nothing else is one.
+_QUOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def plain_name(value: object) -> bool:
+    """Whether an id can safely become one file or directory name.
+
+    Ids arrive in URLs, request bodies and stored records. One that is empty,
+    is ``.`` or ``..``, or holds a path separator or a NUL would name something
+    other than the record it claims to be. Requisition numbers are free text
+    and become intake and package ids, so anything else is allowed.
+    """
+    return (isinstance(value, str) and value not in ("", ".", "..")
+            and not any(c in value for c in "/\\\x00"))
+
+
+def quote_id_ok(value: object) -> bool:
+    return isinstance(value, str) and _QUOTE_ID.fullmatch(value) is not None
+
+
 def _read(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text())
@@ -39,14 +60,20 @@ def _read(path: Path) -> dict | None:
 
 
 def intake_record(intake_id: str, settings: Settings) -> dict | None:
+    if not plain_name(intake_id):
+        return None
     return _read(Path(settings.OUTPUT_DIR) / "sessions" / f"intake-{intake_id}.json")
 
 
 def package_record(package_id: str, settings: Settings) -> dict | None:
+    if not plain_name(package_id):
+        return None
     return _read(Path(settings.OUTPUT_DIR) / "packages" / package_id / "package.json")
 
 
 def quote_record(quote_id: str, settings: Settings) -> dict | None:
+    if not quote_id_ok(quote_id):
+        return None
     return _read(Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json")
 
 
@@ -61,6 +88,8 @@ def guard_intake(intake_id: str, user: str | None = Depends(current_user),
 
 
 def package_allowed(package_id: str, user: str | None, settings: Settings) -> bool:
+    if not plain_name(package_id):
+        return False
     if user is None or is_admin(user, settings):
         return True
     pkg = package_record(package_id, settings)

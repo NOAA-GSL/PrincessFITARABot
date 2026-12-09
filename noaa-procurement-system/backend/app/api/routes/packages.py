@@ -62,6 +62,9 @@ def generate_package(
     A direct call (not through FastAPI) must pass ``user=None`` explicitly:
     left out, ``user`` is the ``Depends`` marker and the owner check answers 404.
     """
+    # The id becomes a file name and a directory name: one plain name or nothing.
+    if not identity.plain_name(request.intake_id):
+        raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
     identity.guard_intake(request.intake_id, user, settings)
     # Load intake data
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
@@ -430,6 +433,8 @@ def get_package(
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
     """Get package details."""
+    if not identity.plain_name(package_id):
+        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     package_file = package_dir / "package.json"
 
@@ -462,7 +467,15 @@ async def delete_package(
     base = Path(settings.OUTPUT_DIR)
     package_dir = base / "packages" / package_id
 
-    if not package_dir.exists() or not package_dir.is_dir():
+    # Everything below removes files. The id must be one plain name, and the
+    # directory must really sit directly under packages/ (not "..", not a link
+    # that leads somewhere else).
+    if (
+        not identity.plain_name(package_id)
+        or not package_dir.is_dir()
+        or package_dir.is_symlink()
+        or package_dir.resolve().parent != (base / "packages").resolve()
+    ):
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
     # Read the package's metadata first to find the linked intake (and via it, the quote).
@@ -473,8 +486,11 @@ async def delete_package(
         try:
             pkg_data = json.loads(package_file.read_text())
             intake_id = pkg_data.get("intake_id")
-        except (json.JSONDecodeError, KeyError):
+        except (OSError, ValueError, AttributeError):
             logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
+    # What the record names becomes file names too.
+    if not identity.plain_name(intake_id):
+        intake_id = None
 
     if intake_id:
         intake_file = base / "sessions" / f"intake-{intake_id}.json"
@@ -482,8 +498,11 @@ async def delete_package(
             try:
                 intake_data = json.loads(intake_file.read_text())
                 quote_id = intake_data.get("quote_id")
-            except (json.JSONDecodeError, KeyError):
+            except (OSError, ValueError, AttributeError):
                 pass
+    # The intake's quote_id is text a client can set: only a real quote id is followed.
+    if not identity.quote_id_ok(quote_id):
+        quote_id = None
 
     # Remove package directory.
     shutil.rmtree(package_dir)
@@ -517,6 +536,8 @@ async def download_package(
     settings: Settings = Depends(get_settings)
 ) -> FileResponse:
     """Download package as ZIP file."""
+    if not identity.plain_name(package_id):
+        raise HTTPException(status_code=404, detail=f"Package ZIP not found: {package_id}")
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     zip_path = package_dir / f"{package_id}.zip"
 
