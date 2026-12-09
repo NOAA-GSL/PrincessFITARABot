@@ -99,6 +99,14 @@ async def upload_quote(
     if intake_id:
         # With sign-in on, a quote is uploaded for an intake that exists and is the caller's.
         identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
+        # A quote left under one of the workflow app's numbers would keep the
+        # workflow app from starting it. After the guard: with sign-in on only
+        # an administrator gets this far for a number that has no intake.
+        sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
+        if identity.reserved_for_service(intake_id, settings) and not os.path.lexists(
+            sessions_dir / f"intake-{intake_id}.json"
+        ):
+            raise HTTPException(status_code=422, detail=identity.RESERVED)
     filename = _upload_name(file.filename)
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")

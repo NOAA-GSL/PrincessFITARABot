@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     SERVICE_API_TOKEN: str | None = None
     # A return link is accepted only when it starts with this, e.g. https://workflow.example.gov/
     RETURN_URL_PREFIX: str | None = None
+    # How the workflow app's references begin, e.g. PROC-. When set, the wizard does not start
+    # a NEW intake, or file a quote, under a number that begins with it (letter case ignored):
+    # those numbers are handed out by the workflow app, in sequence, and are not for anyone to
+    # take in advance. The service API and intakes it has made are not affected.
+    SERVICE_REFERENCE_PREFIX: str | None = None
 
     # --- "Prepare this purchase" (service API only; needs SERVICE_API_TOKEN) ---
     # The whole unattended run's limit, in seconds.

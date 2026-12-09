@@ -40,6 +40,7 @@ def single_user_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ADMIN_EMAILS", [])
     monkeypatch.setattr(settings, "SERVICE_API_TOKEN", None)
     monkeypatch.setattr(settings, "RETURN_URL_PREFIX", None)
+    monkeypatch.setattr(settings, "SERVICE_REFERENCE_PREFIX", None)
 
 
 @pytest.fixture

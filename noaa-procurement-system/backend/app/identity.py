@@ -45,6 +45,20 @@ def made_by_service(record: dict | None) -> bool:
     return isinstance(record, dict) and record.get("source") == SERVICE_MADE
 
 
+RESERVED = "That number is reserved for purchase requests made in the workflow app."
+
+
+def reserved_for_service(intake_id: object, settings: Settings) -> bool:
+    """Whether the id begins as the workflow app's references do (SERVICE_REFERENCE_PREFIX; unset = none do).
+
+    The wizard starts nothing new under such a number: the workflow app hands
+    them out in sequence, so the next one could otherwise be taken in advance.
+    Letter case is ignored, as a file name's may be.
+    """
+    prefix = (settings.SERVICE_REFERENCE_PREFIX or "").strip().lower()
+    return bool(prefix) and isinstance(intake_id, str) and intake_id.lower().startswith(prefix)
+
+
 def can_access(record: dict | None, user: str | None, settings: Settings) -> bool:
     """Identity off: everyone. Otherwise the owner and admins; a record with no owner is admins-only."""
     if user is None or is_admin(user, settings):
