@@ -1,5 +1,8 @@
 """What is handed on as a package is one package, and removing one removes what is its own.
 
+F2: the workflow app's read is one reading: the record it reports and the
+files it hashes are the same generation's, also when a generation publishes
+while the read is under way.
 F3: a publish that fails before any file has moved is an ordinary failed
 attempt: the earlier package is kept.
 F4: removing a package removes its intake and what hangs on it while the
@@ -19,13 +22,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes import packages
+from app.api.routes import packages, service
 from app.config import get_settings
+from app.main import app
 from tests.test_api import test_generation_belongs_to_its_request as gen
 from tests.test_api.test_generation_belongs_to_its_request import (
     ANN,
     BOB,
     LONG_AGO,
+    SOURCE,
     TOKEN,
     WAIT,
     _age,
@@ -45,6 +50,79 @@ from tests.test_api.test_generation_belongs_to_its_request import (
     _snapshot,
     out,  # noqa: F401 - the fixture every test here runs under
 )
+
+
+def _change_the_purchase(client: TestClient, ref: str = "PROC-1") -> None:
+    """Another line on the estimate, and the workflow app asks for another path: the next package differs."""
+    line = client.post(f"/api/estimates/{ref}/lines", json={"description": "Dock", "quantity": 5}, headers=ANN)
+    line_id = next(entry["id"] for entry in line.json()["lines"] if entry["description"] == "Dock")
+    assert client.post(f"/api/estimates/{ref}/lines/{line_id}/sources", json=SOURCE, headers=ANN).status_code == 200
+    asked = client.post("/api/service/intakes", headers=TOKEN, json={
+        "external_ref": ref, "owner_email": "ann@noaa.gov", "procurement_name": "Laptops",
+        "purchase_path": "over_micropurchase"})
+    assert asked.status_code == 200, asked.text
+
+
+def _hashes(package: dict) -> list[str]:
+    return [doc["sha256"] for doc in package["documents"]]
+
+
+# ── F2: the workflow app's read is one reading ──────────────────────────────
+
+def test_a_read_that_a_publish_overtakes_reports_one_package_not_parts_of_two(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The read has the record of generation 1 in hand when generation 2 is made and published; then it hashes."""
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    good = _service_package(client)
+    _change_the_purchase(client)
+
+    reached, let_go = _pause_after(monkeypatch, "app.api.routes.service.current_record")
+    read = _Call(lambda c: c.get("/api/service/intakes/PROC-1", headers=TOKEN))
+    assert reached.wait(WAIT)
+    assert _generate(client, ANN, "PROC-1").status_code == 200      # generation 2, start to finish
+    assert _made_by(_pkg(out, "PROC-1"), 2, "ann@noaa.gov", "PROC-1")
+    let_go.set()
+    got = read.result().json()["package"]
+
+    final = _service_package(client)
+    assert final["total_amount"] != good["total_amount"] and final["purchase_path"] != good["purchase_path"]
+    assert _hashes(final) != _hashes(good)
+    # Whatever it says, it is not the first package's amount and path over the second one's files.
+    assert got == final
+    for doc in got["documents"]:
+        sent = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert hashlib.sha256(sent.content).hexdigest() == doc["sha256"]
+        assert sent.content.endswith(b": generation 2 for ann@noaa.gov")
+
+
+def test_a_read_of_a_package_that_keeps_changing_says_that_nothing_is_ready(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Every time the read has taken the record, another generation is made and published."""
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    real, readings = service.current_record, []
+
+    def overtaken(package_dir: Path) -> dict | None:
+        record = real(package_dir)
+        readings.append(record)
+        assert _generate(TestClient(app), ANN, "PROC-1").status_code == 200
+        return record
+
+    monkeypatch.setattr(service, "current_record", overtaken)
+    got = client.get("/api/service/intakes/PROC-1", headers=TOKEN)
+    monkeypatch.setattr(service, "current_record", real)
+
+    assert got.status_code == 200
+    package = got.json()["package"]
+    assert package["ready"] is False and package["documents"] == [] and package["regenerating"] is True
+    assert package["status"] == "generating"
+    assert len(readings) == 1 + service.READINGS            # it gives up; it does not go on for ever
+    assert len({record["generation"] for record in readings}) == len(readings)
+    assert _service_package(client)["ready"] is True
+
 
 # ── F3: a publish that fails before anything has moved ──────────────────────
 

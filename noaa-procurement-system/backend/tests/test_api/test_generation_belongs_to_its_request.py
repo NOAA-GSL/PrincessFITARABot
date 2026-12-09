@@ -12,9 +12,12 @@ of the package.
 R1: the record and the files change together: the completed record is the
 last thing moved in, and a failure after the first file has moved never
 leaves the earlier record over the new files.
-R2: a ready package stays the package while it is generated again, for the
-wizard and for the workflow app; a generation whose process died is, after
-STALE_BUILD_SECONDS, a failed last attempt.
+R2: a ready package stays the package while it is generated again; a
+generation whose process died is, after STALE_BUILD_SECONDS, a failed last
+attempt.
+F1: while it is generated again the wizard shows the earlier documents; the
+workflow app is told that nothing is ready, and gets no document, until the
+generation has ended.
 R3, R4: who the number belongs to is decided under the package's lock.
 R7: every use of the lock is shown to be one, by holding it.
 
@@ -263,6 +266,11 @@ def _service_intake(client: TestClient, ref: str = "PROC-1", owner: str = "ann@n
 
 def _service_package(client: TestClient, ref: str = "PROC-1") -> dict:
     return client.get(f"/api/service/intakes/{ref}", headers=TOKEN).json()["package"]
+
+
+def _being_made_again(good: dict) -> dict:
+    """What the workflow app is told of a ready package while it is generated again: nothing to copy yet."""
+    return {**good, "status": "generating", "ready": False, "documents": [], "regenerating": True}
 
 
 def _killed_during(out: Path, who: dict, intake_id: str = "PR-9", *, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
@@ -579,21 +587,33 @@ def test_a_form_the_package_no_longer_has_stays_when_the_next_generation_fails(c
 
 # ── R2: a ready package stays the package while it is generated again ───────
 
-def test_the_workflow_app_keeps_the_earlier_documents_while_a_regeneration_runs(client: TestClient, out: Path) -> None:
+def test_the_workflow_app_is_told_nothing_is_ready_while_a_regeneration_runs(client: TestClient, out: Path) -> None:
+    """The earlier documents are about to be replaced: the app, which copies what is ready, is not given them."""
     _service_intake(client)
-    assert _generate(client, ANN, "PROC-1").status_code == 200
+    first = _Held(ANN, "PROC-1")                            # what "not ready" looks like: a first generation
+    not_ready = [client.get(f"/api/service/intakes/PROC-1/documents/{name}", headers=TOKEN)
+                 for name in ("IGCE-PROC-1.xlsx", "PACKAGE_SUMMARY.md")]
+    assert [r.status_code for r in not_ready] == [404, 404]
+    first.finish()
     good = _service_package(client)
     assert good["ready"] is True and good["regenerating"] is False and len(good["documents"]) == 2
+    assert good["status"] == "completed"
+    shown_good = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
 
     running = _Held(ANN, "PROC-1")
     during = _service_package(client)
-    assert during == {**good, "regenerating": True}
-    for doc in during["documents"]:
+    assert during["ready"] is False and during["documents"] == [] and during["regenerating"] is True
+    assert during == _being_made_again(good)
+    for doc, refused in zip(good["documents"], not_ready, strict=True):
         got = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
-        assert got.status_code == 200 and hashlib.sha256(got.content).hexdigest() == doc["sha256"]
-        assert got.content.endswith(b": generation 1 for ann@noaa.gov")
+        assert (got.status_code, got.json()) == (404, refused.json())
+    # The wizard still shows the earlier package, and serves its documents.
+    assert client.get("/api/packages/pkg-PROC-1", headers=ANN).json() == {**shown_good, "regenerating": True}
     listed = client.get("/api/packages", headers=ANN).json()["packages"]
     assert [(p["status"], p["regenerating"], len(p["documents"])) for p in listed] == [("completed", True, 2)]
+    for doc in shown_good["documents"]:
+        got = client.get(doc["download_url"], headers=ANN)
+        assert got.status_code == 200 and got.content.endswith(b": generation 1 for ann@noaa.gov")
 
     running.finish()
     after = _service_package(client)
@@ -601,6 +621,21 @@ def test_the_workflow_app_keeps_the_earlier_documents_while_a_regeneration_runs(
     assert after["documents"] != good["documents"]
     assert _made_by(_pkg(out, "PROC-1"), 2, "ann@noaa.gov", "PROC-1")
     assert ".pending.json" not in _names(_pkg(out, "PROC-1"))
+
+
+def test_the_workflow_app_gets_the_earlier_documents_back_when_the_regeneration_it_waited_for_fails(
+    client: TestClient, out: Path
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    good = _service_package(client)
+    running = _Held(ANN, "PROC-1", fails=True)
+    assert _service_package(client) == _being_made_again(good)
+    running.finish()
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+    for doc in good["documents"]:
+        got = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert got.status_code == 200 and hashlib.sha256(got.content).hexdigest() == doc["sha256"]
 
 
 def test_a_second_regeneration_that_fails_while_the_first_still_runs_keeps_the_earlier_package(
@@ -645,9 +680,10 @@ def test_a_process_that_died_during_a_regeneration_leaves_the_earlier_package_re
     _killed_during(out, ANN, "PROC-1")
 
     # No longer than a generation may take: it may be running in another replica.
-    assert _service_package(client) == {**good, "regenerating": True}
+    assert _service_package(client) == _being_made_again(good)
     _age(pkg, packages.STALE_BUILD_SECONDS - 60)
-    assert _service_package(client) == {**good, "regenerating": True}
+    assert _service_package(client) == _being_made_again(good)
+    assert client.get("/api/packages/pkg-PROC-1", headers=ANN).json() == {**shown_good, "regenerating": True}
 
     _age(pkg, LONG_AGO)
     on_disk = _snapshot(pkg)

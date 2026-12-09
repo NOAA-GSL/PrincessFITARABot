@@ -53,6 +53,8 @@ URL_TEXT = re.compile(r"[\x21-\x5b\x5d-\x7e]{1,2000}")
 URL_PREFIX = re.compile(r"https?://[^/\s\\@?#]+/[\x21-\x5b\x5d-\x7e]*")
 READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
 NOT_FOUND = "Not Found"
+# How often a read takes the package again when it changed under it, before it says that nothing is ready.
+READINGS = 3
 
 
 # A shared secret shorter than this can be guessed; it is treated as not set at all.
@@ -356,9 +358,10 @@ def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | N
     not be attached to this request.
     """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
-    # As it stands (packages.current_record): a package that is ready is still
-    # reported, with its documents, while it is generated again and after an
-    # attempt that failed or whose process died.
+    # As it stands (packages.current_record): after an attempt to generate it
+    # again that failed, or whose process died, a package that was ready is
+    # still the package. While it is being generated again the record is the
+    # earlier one's and says so; see _to_copy for what this API makes of that.
     pkg = current_record(package_dir)
     if pkg is None or pkg.get("intake_id") != intake_id:
         return None, package_dir
@@ -370,6 +373,55 @@ def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | N
 def _is_ready(pkg: dict) -> bool:
     status = pkg.get("status")
     return isinstance(status, str) and status in READY
+
+
+def _being_made_again(pkg: dict) -> bool:
+    return _is_ready(pkg) and pkg.get("regenerating") is True
+
+
+def _to_copy(pkg: dict) -> bool:
+    """Whether the package's documents are there for the workflow app to copy.
+
+    Not while a package that was ready is being generated again. The wizard
+    goes on showing the earlier documents then; the workflow app does not get
+    them: it copies what it is told is ready, and they are about to be
+    replaced. Here the package is not ready until the generation has ended.
+    When it ends badly, the earlier package is ready again and says that the
+    last attempt failed.
+    """
+    return _is_ready(pkg) and not _being_made_again(pkg)
+
+
+def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | None, Path, list[dict]]:
+    """The intake's package record, its folder and its documents to copy, all of one generation.
+
+    The record is read, then the files are read and hashed, which takes a
+    while: a generation that publishes meanwhile would leave the earlier
+    record's amount and path beside the new files' hashes. So the record is
+    taken again afterwards, and the reading counts only when nothing about
+    the package has changed: every publish changes the record (its generation
+    token), and says in the note beside it that it is moving files before the
+    first one moves. A package that changed is read again; one that will not
+    hold still is reported as being made again, with no documents.
+    """
+    pkg, package_dir = _package(intake_id, intake, settings)
+    for _ in range(READINGS):
+        if pkg is None or not _to_copy(pkg):
+            return pkg, package_dir, []
+        documents = []
+        for doc, path in _final_documents(pkg, package_dir, settings):
+            try:
+                content = path.read_bytes()
+            except OSError:             # removed since it was listed
+                continue
+            documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
+                              "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        before, (pkg, package_dir) = pkg, _package(intake_id, intake, settings)
+        if pkg == before:
+            return pkg, package_dir, documents
+    if pkg is not None and _to_copy(pkg):
+        pkg = {**pkg, "regenerating": True}
+    return pkg, package_dir, []
 
 
 def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[tuple[dict, Path]]:
@@ -425,19 +477,12 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
         raise _no_intake(intake_id)
     out: dict = {"id": intake_id, "status": data.get("status", "draft"),
                  "purchase_path": data.get("purchase_path"), "package": None}
-    pkg, package_dir = _package(intake_id, data, settings)
+    pkg, package_dir, documents = _one_reading(intake_id, data, settings)
     if pkg is not None:
-        ready = _is_ready(pkg)
-        documents = []
-        if ready:
-            for doc, path in _final_documents(pkg, package_dir, settings):
-                try:
-                    content = path.read_bytes()
-                except OSError:             # removed since it was listed: the package is being generated again
-                    continue
-                documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
-                                  "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        ready = _to_copy(pkg)
         package_id, status, path_made_for = pkg.get("id"), pkg.get("status"), pkg.get("purchase_path")
+        if _being_made_again(pkg):
+            status = PackageStatus.GENERATING.value     # as a first generation under way: nothing to copy yet
         out["package"] = {
             # A package's id is its folder's name; a record that lost its id still has that.
             "id": package_id if isinstance(package_id, str) and package_id else package_dir.name,
@@ -450,8 +495,9 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
             # True when the package was generated again and that failed: what is
             # reported here is the earlier package, kept as it was.
             "last_attempt_failed": pkg.get("last_attempt_failed") is True,
-            # True while a ready package is being generated again: status, ready
-            # and documents are still the earlier package's, and will change.
+            # True while a package that was ready is being generated again: it
+            # is not ready here and lists no documents until that has ended.
+            # The amount, path, issues and warnings are the earlier package's.
             "regenerating": pkg.get("regenerating") is True,
             "issues": _texts(pkg.get("validation_issues")),
             "warnings": _texts(pkg.get("validation_warnings")),
@@ -461,14 +507,17 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
 
 @router.get("/intakes/{intake_id}/documents/{filename}")
 def document(intake_id: str, filename: str, settings: Settings = Depends(get_settings)) -> FileResponse:
-    """One document of a ready package. ``filename`` is only compared with the names the package lists."""
+    """One document of a ready package. ``filename`` is only compared with the names the package lists.
+
+    A package that is being generated again is not ready here (see ``_to_copy``).
+    """
     if not REF.fullmatch(intake_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     intake = _own_intake(intake_id, settings)
     if intake is None:
         raise _no_intake(intake_id)
     pkg, package_dir = _package(intake_id, intake, settings)
-    if pkg is None or not _is_ready(pkg):
+    if pkg is None or not _to_copy(pkg):
         raise HTTPException(status_code=404, detail="No package")
     for doc, path in _final_documents(pkg, package_dir, settings):
         if doc["filename"] == filename:
