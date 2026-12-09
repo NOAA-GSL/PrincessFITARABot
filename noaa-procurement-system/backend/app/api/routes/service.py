@@ -31,6 +31,7 @@ from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
 from app.models import IntakeData
 from app.models.package import PackageStatus
+from app.preparation import store as preparation_store
 from app.sourcing import store as sourcing_store
 
 logger = logging.getLogger(__name__)
@@ -286,10 +287,11 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
         _clear_leftover_package(output_dir, intake_id)
     save_intake(intake_id, data, sessions_dir)
     if created:
-        # As when the wizard creates an intake: a new one starts with no estimate
-        # or sourcing results left behind by an earlier intake of the same id.
+        # As when the wizard creates an intake: a new one starts with no estimate,
+        # sourcing results or preparation left behind by an earlier intake of the same id.
         estimate_store.delete(output_dir, intake_id)
         sourcing_store.delete(output_dir, intake_id)
+        preparation_store.delete(output_dir, intake_id)
     logger.info("service: intake %s %s", intake_id, "created" if created else "updated")
     return {"id": intake_id, "created": created, "wizard_path": f"/new/{intake_id}"}
 

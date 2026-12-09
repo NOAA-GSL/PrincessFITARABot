@@ -28,6 +28,7 @@ from app.models import (
     SuccessResponse,
 )
 from app.models.checklist import ChecklistEntry
+from app.preparation import store as preparation_store
 from app.sourcing import rules as sourcing_rules
 from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
@@ -629,6 +630,7 @@ async def delete_package(
         intake_file.unlink(missing_ok=True)
         estimate_store.delete(base, intake_id)
         sourcing_store.delete(base, intake_id)
+        preparation_store.delete(base, intake_id)
 
     # Remove linked quote metadata + the uploaded PDF. The intake's quote_id is
     # text a client can set, so the quote goes only when it is a real quote id

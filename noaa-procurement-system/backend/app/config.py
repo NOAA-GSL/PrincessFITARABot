@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     # A return link is accepted only when it starts with this, e.g. https://workflow.example.gov/
     RETURN_URL_PREFIX: str | None = None
 
+    # --- "Prepare this purchase" (service API only; needs SERVICE_API_TOKEN) ---
+    # The whole unattended run's limit, in seconds.
+    PREPARATION_TIMEOUT_SECONDS: float = 180
+    # Items researched per preparation; a request naming more gets a note.
+    PREPARATION_MAX_ITEMS: int = 10
+
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
     UPLOAD_DIR: str = "/app/uploads"

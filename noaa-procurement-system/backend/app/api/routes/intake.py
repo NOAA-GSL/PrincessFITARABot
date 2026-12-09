@@ -26,6 +26,7 @@ from app.models import (
     SuccessResponse,
 )
 from app.models.intake import CLEARABLE_FIELDS
+from app.preparation import store as preparation_store
 from app.research import mode
 from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
@@ -240,6 +241,7 @@ async def create_intake(
     # A new intake starts with no estimate rather than inheriting the old one.
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
     sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
+    preparation_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return IntakeResponse(
         id=intake_id,
@@ -399,5 +401,6 @@ async def delete_intake(
     intake_file.unlink()
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
     sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
+    preparation_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return SuccessResponse(message=f"Intake session {intake_id} deleted")
