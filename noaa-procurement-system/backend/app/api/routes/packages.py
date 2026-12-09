@@ -83,6 +83,8 @@ KEPT_WHEN_FAILED = (
     "id", "intake_id", "requisition_number", "procurement_name", "created_at", "total_amount", "price_basis",
     "purchase_path", "checklist", "owner_email",
 )
+# What a generation found out about its package, reported with it until the next one has ended.
+FOUND_AT_GENERATION = ("validation_issues", "validation_warnings")
 
 
 @contextmanager
@@ -326,8 +328,9 @@ def _as_it_stands(record: dict, pending: dict | None, package_dir: Path) -> dict
     - A ready record and a generation under way: the record, ``regenerating``.
     - A ready record and a generation that should long have ended (its
       process died): the record, with ``last_attempt_failed``.
-    - Nothing ready: ``generating`` while the generation may be running,
-      ``failed`` once it cannot be.
+    - Nothing ready: ``generating`` while the generation may be running
+      (``regenerating`` too when it is moving its files in over a package
+      that was ready), ``failed`` once it cannot be.
     A generation that had begun to move its files in when it died leaves a
     ready record over files that are not all that record's: nothing ready.
     One that had not moved any (``_moved_in``) has changed nothing, whatever
@@ -354,6 +357,10 @@ def _as_it_stands(record: dict, pending: dict | None, package_dir: Path) -> dict
         return record
     under_way = {key: record[key] for key in KEPT_WHEN_FAILED if key in record}
     under_way.update(status=PackageStatus.GENERATING.value, documents=[])
+    if ready:
+        # A publish under way over a package that was ready: that package being
+        # generated again, as it was a moment ago, and with what was found then.
+        under_way.update({key: record[key] for key in FOUND_AT_GENERATION if key in record}, regenerating=True)
     return under_way
 
 

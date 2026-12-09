@@ -478,3 +478,66 @@ def test_a_publishing_note_beside_files_that_are_not_as_they_were_is_nothing_rea
     with TestClient(app):
         pass
     assert _record(pkg)["status"] == "failed" and _record(pkg)["documents"] == []
+
+
+# ── G4: a publish over a ready package is that package being generated again ──
+
+@pytest.mark.parametrize("held_at", [1, 2], ids=["before the first move", "after the first move"])
+def test_the_workflow_app_is_told_regenerating_while_a_publish_over_a_ready_package_is_under_way(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, held_at: int  # noqa: F811
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    good = _service_package(client)
+    real, moves = os.replace, []
+    reached, let_go = threading.Event(), threading.Event()
+
+    def held(src: object, dst: object, **kwargs: object) -> None:
+        if Path(str(dst)).parent == pkg and ".building" in Path(str(src)).parts:
+            moves.append(Path(str(dst)).name)
+            if len(moves) == held_at:
+                reached.set()
+                assert let_go.wait(WAIT), "the test never let the publish go"
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", held)
+    asked = _Call(lambda c: _generate(c, ANN, "PROC-1"))
+    assert reached.wait(WAIT)
+    assert gen._pending(pkg)["publishing"] is True and _record(pkg)["status"] == "completed"
+    during = _service_package(client)
+    name = good["documents"][0]["filename"]
+    refused = client.get(f"/api/service/intakes/PROC-1/documents/{name}", headers=TOKEN).status_code
+    let_go.set()
+    assert asked.result().status_code == 200
+    monkeypatch.setattr(os, "replace", real)
+
+    assert during == gen._being_made_again(good) and refused == 404
+    after = _service_package(client)
+    assert after["ready"] is True and after["regenerating"] is False and _made_by(pkg, 2, "ann@noaa.gov", "PROC-1")
+
+
+def test_a_publish_of_a_first_generation_is_not_a_package_being_generated_again(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _service_intake(client)
+    pkg = _pkg(out, "PROC-1")
+    real = os.replace
+    reached, let_go = threading.Event(), threading.Event()
+
+    def held(src: object, dst: object, **kwargs: object) -> None:
+        real(src, dst, **kwargs)
+        if Path(str(dst)).parent == pkg and ".building" in Path(str(src)).parts and not reached.is_set():
+            reached.set()
+            assert let_go.wait(WAIT), "the test never let the publish go"
+
+    monkeypatch.setattr(os, "replace", held)
+    asked = _Call(lambda c: _generate(c, ANN, "PROC-1"))
+    assert reached.wait(WAIT)
+    during = _service_package(client)
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    let_go.set()
+    assert asked.result().status_code == 200
+    monkeypatch.setattr(os, "replace", real)
+    assert during["status"] == "generating" and during["ready"] is False and during["regenerating"] is False
+    assert shown["status"] == "generating" and shown["regenerating"] is False
