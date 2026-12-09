@@ -378,6 +378,8 @@ export interface PackageResponse {
   /** The package was generated again and that failed: what is shown is the earlier package, unchanged. */
   last_attempt_failed?: boolean;
   last_attempt_at?: string | null;
+  /** The package is being generated again: what is shown is still the earlier package, until the new one replaces it. */
+  regenerating?: boolean;
 }
 
 export interface PackageListResponse {
