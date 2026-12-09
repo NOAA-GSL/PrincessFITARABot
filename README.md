@@ -259,7 +259,7 @@ on (see `.env.example`); with them unset the app behaves as a single-user tool.
 | `ADMIN_EMAILS` | See everything; only they can change Settings. Intakes created before sign-in was on have no owner and are visible to administrators only. |
 | `SERVICE_API_TOKEN` | Enables `/api/service`: the workflow app creates an intake per purchase request, reads the package, and copies its documents. Must be at least 32 characters; a shorter value counts as unset, with a warning at startup. |
 | `RETURN_URL_PREFIX` | The package page shows **Back to my request** for intakes the workflow app created. A return link is accepted only when it starts with this value. |
-| `SERVICE_REFERENCE_PREFIX` | Optional. How the workflow app's references begin, for example `PROC-`. The wizard then refuses to start a new intake, or to file a quote, under a number that begins with it (letter case ignored), so nobody can take the workflow app's next reference in advance. Intakes the workflow app has created are worked on in the wizard as usual. |
+| `SERVICE_REFERENCE_PREFIX` | Optional. How the workflow app's references begin, for example `PROC-`. The wizard then refuses to start a new intake, or to file a quote, under a number that begins with it (letter case ignored), so nobody can take the workflow app's next reference in advance. Intakes the workflow app has created are worked on in the wizard as usual by their owner; anyone else is told the number is reserved, whether or not it is in use. An owner who deletes such an intake in the wizard cannot start it again there: only the workflow app can. |
 
 A purchase path set by the workflow app can limit which forms a package gets;
 see `forms_by_path` in `defaults.example.json`.

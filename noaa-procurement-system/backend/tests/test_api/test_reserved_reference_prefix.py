@@ -113,8 +113,39 @@ def test_the_service_api_is_not_affected_and_its_intake_is_used_in_the_wizard_as
     assert again.status_code == 200
     record = json.loads((out / "sessions" / "intake-PROC-2026-0008.json").read_text())
     assert record["source"] == "service" and record["owner_email"] == "ann@noaa.gov"
-    # Anyone else is told what they were always told about a number in use.
-    assert _start(client, "PROC-2026-0008", BOB).status_code == 409
+    # Anyone else is told what they would be told if nobody had it yet.
+    r = _start(client, "PROC-2026-0008", BOB)
+    assert (r.status_code, r.json()) == (422, RESERVED)
+
+
+def test_a_reserved_number_answers_the_same_whether_or_not_it_is_in_use(client: TestClient, out: Path) -> None:
+    """Otherwise the answer would tell which of the workflow app's requests exist."""
+    assert _service(client, "PROC-2026-0008").status_code == 200
+    (out / "sessions" / "intake-PROC-2026-0010.json").write_text("{not a record")
+    before = _files(out)
+    free = _start(client, "PROC-2026-0009", BOB)
+    for number in ("PROC-2026-0008", "proc-2026-0008", "PROC-2026-0010"):
+        taken = _start(client, number, BOB)
+        assert (taken.status_code, taken.json()) == (free.status_code, free.json()) == (422, RESERVED), number
+    assert _files(out) == before
+    # Its owner and an administrator start it over as before; it stays its owner's and the workflow app's.
+    for who in (ANN, ADMIN):
+        assert _start(client, "PROC-2026-0008", who).status_code == 200
+        record = json.loads((out / "sessions" / "intake-PROC-2026-0008.json").read_text())
+        assert record["source"] == "service" and record["owner_email"] == "ann@noaa.gov"
+    # A number that is not reserved still says that it is in use.
+    assert _start(client, "PR-9", ANN).status_code == 200
+    assert _start(client, "PR-9", BOB).status_code == 409
+
+
+def test_an_owner_who_deletes_a_reserved_intake_in_the_wizard_cannot_start_it_again_there(client: TestClient) -> None:
+    """Only the workflow app starts its numbers. It can: nothing of the deleted intake is in its way."""
+    assert _service(client, "PROC-2026-0008").status_code == 200
+    assert client.delete("/api/intake/PROC-2026-0008", headers=ANN).status_code == 200
+    r = _start(client, "PROC-2026-0008", ANN)
+    assert (r.status_code, r.json()) == (422, RESERVED)
+    again = _service(client, "PROC-2026-0008")
+    assert again.status_code == 200 and again.json()["created"] is True
 
 
 @pytest.mark.parametrize("who", [ADMIN, None], ids=["an administrator", "sign-in off"])

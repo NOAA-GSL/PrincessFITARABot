@@ -177,11 +177,18 @@ async def create_intake(
     is_new = identity.plain_name(intake_id) and not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
     if not identity.plain_name(intake_id) or (is_new and not identity.new_intake_id_ok(intake_id)):
         raise HTTPException(status_code=422, detail="That requisition number cannot be used.")
-    # The workflow app's numbers are its own to start. One it has started is
-    # there already and is worked on here as any other intake is.
-    if is_new and identity.reserved_for_service(intake_id, settings):
-        raise HTTPException(status_code=422, detail=identity.RESERVED)
     existing = identity.intake_record(intake_id, settings)
+    # The workflow app's numbers are its own to start. One it has started is
+    # there already and is worked on here as any other intake is, by whoever
+    # may see it. Anyone else gets the same answer as for a number nobody has
+    # yet: "in use" here would tell which of the workflow app's requests exist.
+    if identity.reserved_for_service(intake_id, settings):
+        not_theirs = (
+            not identity.can_access(existing, user, settings) if existing is not None
+            else user is not None and not identity.is_admin(user, settings)     # a file nobody can read
+        )
+        if is_new or not_theirs:
+            raise HTTPException(status_code=422, detail=identity.RESERVED)
     # The one place that tells a person a number is someone else's: an accepted
     # exception to "not yours answers as not there". Without it they could not
     # be told why their own number cannot be used.
