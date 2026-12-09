@@ -168,7 +168,8 @@ def test_create_again_keeps_the_work_and_updates_path_and_link(client: TestClien
     data = json.loads(path.read_text())
     data["purpose"] = "Typed by the requestor"
     path.write_text(json.dumps(data))
-    again = {**NEW, "procurement_name": "Changed", "owner_email": "bob@noaa.gov",
+    # The same owner, written differently: still the same person.
+    again = {**NEW, "procurement_name": "Changed", "owner_email": " ANN@noaa.gov ",
              "purchase_path": "over_micropurchase", "return_url": "https://workflow.example.gov/procurement/1?x=1"}
     r = client.post("/api/service/intakes", json=again, headers=TOKEN)
     assert r.json()["created"] is False
@@ -494,3 +495,89 @@ def test_the_document_route_itself_serves_only_a_listed_name(
         service.document("PROC-2026-0001", filename, get_settings())
     assert refused.value.status_code == 404
     assert Path(service.document("PROC-2026-0001", "son.pdf", get_settings()).path).name == "son.pdf"
+
+
+# ── a reference that is already someone else's intake ───────────────────────
+
+REF_TAKEN = {"detail": "That reference is already in use by an intake that belongs to someone else."}
+
+
+def test_a_reference_that_is_someone_elses_intake_is_refused_and_nothing_changes(
+    client: TestClient, on: None, temp_output_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    path = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    estimate_store.mutate(temp_output_dir, "PROC-2026-0001", lambda current: _empty_estimate())
+    before = path.read_bytes()
+    other = {**NEW, "owner_email": "bob@noaa.gov", "procurement_name": "Mice", "purchase_path": "over_micropurchase",
+             "is_it_purchase": False, "return_url": "https://workflow.example.gov/procurement/2"}
+    with caplog.at_level(logging.DEBUG):
+        r = client.post("/api/service/intakes", json=other, headers=TOKEN)
+    assert (r.status_code, r.json()) == (409, REF_TAKEN)
+    assert path.read_bytes() == before
+    assert estimate_store.exists(temp_output_dir, "PROC-2026-0001")
+    assert "bob@noaa.gov" not in caplog.text and "ann@noaa.gov" not in caplog.text
+
+
+@pytest.mark.parametrize("stored_owner", [None, "", "   ", 7])
+def test_an_intake_with_no_owner_counts_as_someone_elses(
+    client: TestClient, on: None, temp_output_dir: Path, stored_owner: object
+) -> None:
+    """One made in the wizard with sign-in off, say."""
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    path = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    data = json.loads(path.read_text())
+    data["owner_email"] = stored_owner
+    path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    r = client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    assert (r.status_code, r.json()) == (409, REF_TAKEN)
+    assert path.read_bytes() == before
+
+
+def test_the_same_owner_stored_differently_is_still_the_same_owner(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    path = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    data = json.loads(path.read_text())
+    data["owner_email"] = " Ann@NOAA.gov "
+    path.write_text(json.dumps(data))
+    r = client.post("/api/service/intakes", json={**NEW, "purchase_path": "over_micropurchase"}, headers=TOKEN)
+    assert r.status_code == 200 and r.json()["created"] is False
+    assert json.loads(path.read_text())["purchase_path"] == "over_micropurchase"
+
+
+def test_a_repeat_post_still_leaves_the_it_answer_alone(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    assert client.post("/api/service/intakes", json={**NEW, "is_it_purchase": False}, headers=TOKEN).status_code == 200
+    stored = json.loads((temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").read_text())
+    assert stored["is_it_purchase"] is True
+
+
+def test_a_package_left_by_another_owner_is_not_this_intakes_package(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    """The reference was someone else's requisition number once; their package is still on disk."""
+    _package(temp_output_dir, owner_email="bob@noaa.gov")
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert got.status_code == 200 and got.json()["package"] is None
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (doc.status_code, doc.json()) == (404, {"detail": "No package"})
+
+
+def test_a_package_stamped_for_the_intakes_owner_is_read_as_before(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    _package(temp_output_dir, owner_email="Ann@NOAA.gov")
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()
+    assert got["package"]["ready"] is True and [d["filename"] for d in got["package"]["documents"]] == ["son.pdf"]
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 200
+
+
+def _empty_estimate():
+    from app.models.estimate import Estimate
+    return Estimate(intake_id="PROC-2026-0001", lines=[], created_at="2026-12-01T00:00:00",
+                    updated_at="2026-12-01T00:00:00")

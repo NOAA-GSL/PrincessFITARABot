@@ -212,6 +212,9 @@ async def list_quotes(
             data = json.loads(metadata_file.read_text())
             if data.get("intake_id") != intake_id:
                 continue
+            # A quote left under this number by an earlier owner is not the present owner's.
+            if not identity.can_access(data, user, settings):
+                continue
             quotes.append(QuoteAnalysisResponse(**data))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
             # Type and count only: a validation error's text repeats the quote's content.

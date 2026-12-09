@@ -307,3 +307,22 @@ def test_listing_quotes_does_not_tell_whether_an_intake_exists(client: TestClien
     missing = client.get("/api/quotes", params={"intake_id": "PR-NONE"}, headers=BOB)
     assert (theirs.status_code, theirs.content) == (missing.status_code, missing.content)
     assert theirs.json() == {"quotes": [], "total": 0}
+
+
+def test_quotes_left_under_a_number_are_not_listed_for_its_next_owner(
+    client: TestClient, temp_output_dir: Path
+) -> None:
+    """An administrator (or the workflow app) may give a freed number to someone else."""
+    _intake(client, "PR-9", ANN)
+    anns = _quote(client, temp_output_dir, "PR-9", ANN)
+    assert client.delete("/api/intake/PR-9", headers=ANN).status_code == 200
+    _intake(client, "PR-9", ADMIN)
+    record = _stored(temp_output_dir, "PR-9")
+    record["owner_email"] = "bob@noaa.gov"
+    (temp_output_dir / "sessions" / "intake-PR-9.json").write_text(json.dumps(record))
+    bobs = _quote(client, temp_output_dir, "PR-9", BOB)
+    listed = client.get("/api/quotes", params={"intake_id": "PR-9"}, headers=BOB).json()
+    assert [q["quote_id"] for q in listed["quotes"]] == [bobs] and "Secret" in json.dumps(listed)
+    assert listed["total"] == 1
+    everything = client.get("/api/quotes", params={"intake_id": "PR-9"}, headers=ADMIN).json()
+    assert sorted(q["quote_id"] for q in everything["quotes"]) == sorted([anns, bobs])

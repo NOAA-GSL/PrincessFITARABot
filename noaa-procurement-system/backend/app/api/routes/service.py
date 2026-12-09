@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app import defaults
+from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
 from app.api.routes.packages import documents_for_zip
 from app.classification import suggest_requirement_kind
@@ -151,6 +151,18 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     intake_id = body.external_ref
     created = not (sessions_dir / f"intake-{intake_id}.json").exists()
 
+    # A reference that is already an intake is brought up to date only for the
+    # same owner. Anyone else's (one with no owner included: made in the wizard,
+    # say) is left exactly as it is: the workflow app's request must not take
+    # over, or write into, another person's work. Read without migrating, so
+    # that a refusal changes nothing at all.
+    if not created and identity.owner_of(identity.intake_record(intake_id, settings)) != body.owner_email:
+        logger.info("service: intake %s refused, it belongs to someone else", intake_id)
+        raise HTTPException(
+            status_code=409,
+            detail="That reference is already in use by an intake that belongs to someone else.",
+        )
+
     if created:
         tm, off = defaults.contacts()["task_manager"], defaults.office()
         kind, reason = suggest_requirement_kind(body.procurement_name)
@@ -180,13 +192,23 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
 
 
 def _package(intake_id: str, settings: Settings) -> tuple[dict | None, Path]:
-    """The intake's package record (None when there is none that can be read) and its folder."""
+    """The intake's package record (None when there is none that can be read) and its folder.
+
+    A package that records an owner other than the intake's is not this
+    intake's: it was made for an earlier intake of the same id, for someone
+    else, and its documents must not be attached to this request.
+    """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
     try:
         pkg = json.loads((package_dir / "package.json").read_text())
     except (OSError, ValueError):
         return None, package_dir
-    return (pkg if isinstance(pkg, dict) else None), package_dir
+    if not isinstance(pkg, dict):
+        return None, package_dir
+    made_for = identity.owner_of(pkg)
+    if made_for and made_for != identity.owner_of(identity.intake_record(intake_id, settings)):
+        return None, package_dir
+    return pkg, package_dir
 
 
 def _is_ready(pkg: dict) -> bool:
