@@ -1071,3 +1071,85 @@ def test_a_record_that_cannot_be_served_does_not_take_the_name_from_one_that_can
     _package(temp_output_dir, documents=listed)
     documents = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["documents"]
     assert [d["name"] for d in documents] == ["Statement of Need"]
+
+
+# ── a ready package whose documents are not all there ───────────────────────
+
+def _two_documents(output_dir: Path) -> Path:
+    """A ready package that lists two documents of the submission set, both on disk."""
+    url = "/api/files/packages/pkg-PROC-2026-0001/"
+    listed = [_doc("son.pdf", url + "son.pdf", name="Statement of Need"),
+              {**_doc("son.docx", url + "son.docx", name="Statement of Need (Word)"), "file_type": "docx"},
+              _doc("igce.pdf", url + "igce.pdf", name="IGCE")]
+    pkg = _package(output_dir, documents=listed)
+    (pkg / "igce.pdf").write_bytes(b"%PDF-1.4 estimate")
+    return pkg
+
+
+def _not_whole(client: TestClient) -> None:
+    """Told as a package whose generation failed: nothing ready, nothing listed, nothing under way."""
+    package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert package["ready"] is False and package["documents"] == [] and package["status"] == "failed"
+    assert package["regenerating"] is False and package["last_attempt_failed"] is False
+    assert package["id"] == "pkg-PROC-2026-0001" and package["total_amount"] == 4200.0
+
+
+@pytest.mark.parametrize("gone", ["igce.pdf", "son.pdf"])
+def test_a_ready_package_with_a_listed_document_missing_is_not_ready(
+    client: TestClient, on: None, temp_output_dir: Path, gone: str
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    whole = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert whole["ready"] is True and [d["filename"] for d in whole["documents"]] == ["son.pdf", "igce.pdf"]
+    (pkg / gone).unlink()
+    _not_whole(client)
+    # Not a package to copy from: the document that is still there is not handed on by itself.
+    for name in ("son.pdf", "igce.pdf"):
+        assert client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN).status_code == 404
+    # The wizard shows the record as it is; this API's answer changes nothing on disk.
+    assert json.loads((pkg / "package.json").read_text())["status"] == "completed"
+    (pkg / gone).write_bytes(b"%PDF-1.4 back")
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+
+
+def test_a_ready_package_with_a_listed_document_that_cannot_be_read_is_not_ready(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _two_documents(temp_output_dir)
+    real = Path.read_bytes
+
+    def cannot_be_read(self: Path) -> bytes:
+        if self.name == "igce.pdf":
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", cannot_be_read)
+    _not_whole(client)
+    monkeypatch.setattr(Path, "read_bytes", real)
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+
+
+def test_a_word_original_that_is_missing_does_not_make_the_package_unready(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    """It is not in the set that is handed on."""
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    (pkg / "son.docx").unlink()
+    package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert package["ready"] is True and [d["filename"] for d in package["documents"]] == ["son.pdf", "igce.pdf"]
+
+
+def test_a_package_that_keeps_what_the_last_attempt_left_says_so_when_a_document_is_missing(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    record = json.loads((pkg / "package.json").read_text())
+    (pkg / "package.json").write_text(json.dumps({**record, "last_attempt_failed": True}))
+    (pkg / "igce.pdf").unlink()
+    package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert package["ready"] is False and package["documents"] == [] and package["status"] == "failed"
+    assert package["last_attempt_failed"] is True

@@ -403,37 +403,60 @@ def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict
     token), and says in the note beside it that it is moving files before the
     first one moves. A package that changed is read again; one that will not
     hold still is reported as being made again, with no documents.
+
+    A package is handed on whole or not at all. When a document its record
+    lists is not there, or cannot be read, and the package has not changed
+    meanwhile, it is reported as one whose generation failed (``_not_whole``):
+    a list that is short of a document would be copied as the package.
     """
     pkg, package_dir = _package(intake_id, intake, settings)
     for _ in range(READINGS):
         if pkg is None or not _to_copy(pkg):
             return pkg, package_dir, []
+        listed, whole = _final_documents(pkg, package_dir, settings)
         documents = []
-        for doc, path in _final_documents(pkg, package_dir, settings):
+        for doc, path in listed:
             try:
                 content = path.read_bytes()
-            except OSError:             # removed since it was listed
+            except OSError:             # removed since it was listed, or not to be read
+                whole = False
                 continue
             documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
                               "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
         before, (pkg, package_dir) = pkg, _package(intake_id, intake, settings)
         if pkg == before:
-            return pkg, package_dir, documents
+            return (pkg, package_dir, documents) if whole else (_not_whole(pkg), package_dir, [])
     if pkg is not None and _to_copy(pkg):
         pkg = {**pkg, "regenerating": True}
     return pkg, package_dir, []
 
 
-def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[tuple[dict, Path]]:
-    """The submission set (no editable Word siblings), each with its file.
+def _not_whole(pkg: dict) -> dict:
+    """A ready package that lacks a document it lists, as this API reports it: a generation that failed.
+
+    Nothing to copy, and nothing under way that would change that: the
+    answer is the one a failed generation gets, and so is what to do about
+    it (generate the package again). Only reported: the record is not
+    written, and the wizard goes on showing it as it is.
+    """
+    logger.warning("service: package %s lists a document that is not there or cannot be read", pkg.get("intake_id"))
+    return {**pkg, "status": PackageStatus.FAILED.value}
+
+
+def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[list[tuple[dict, Path]], bool]:
+    """The submission set (no editable Word siblings), each with its file, and whether that is all of it.
 
     The record is only a file on disk, so nothing in it is trusted as a path: a
     document counts only when its file is a real file directly inside this
-    package's own folder, under the name the record gives it.
+    package's own folder, under the name the record gives it. An entry that
+    could be no document of this package (a name or an address that leads
+    elsewhere) is passed over, as before. One that names a place directly
+    inside the folder where there is no file is a document that is missing:
+    the set is then not whole.
     """
     listed = pkg.get("documents")
     if not isinstance(listed, list):
-        return []
+        return [], True
     usable = [d for d in listed if isinstance(d, dict)
               and all(isinstance(d.get(k), str) and d[k] for k in ("name", "filename", "file_type", "download_url"))
               and "\x00" not in d["filename"]]
@@ -441,6 +464,7 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[t
     folder = package_dir.resolve()
     out: list[tuple[dict, Path]] = []
     seen: set[str] = set()
+    whole = True
     for doc in documents_for_zip(usable):
         name = doc["filename"]
         # A name is reported once: the first record that can be served has it.
@@ -448,13 +472,16 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[t
             continue
         try:
             path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
-            inside = path.parent == folder and path.name == name and path.is_file()
+            inside = path.parent == folder and path.name == name
+            there = inside and path.is_file()
         except (OSError, ValueError):       # a NUL or an over-long name in the record
             continue
-        if inside:
+        if there:
             seen.add(name)
             out.append((doc, path))
-    return out
+        elif inside:
+            whole = False
+    return out, whole
 
 
 def _texts(value: object) -> list[str]:
@@ -509,7 +536,8 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
 def document(intake_id: str, filename: str, settings: Settings = Depends(get_settings)) -> FileResponse:
     """One document of a ready package. ``filename`` is only compared with the names the package lists.
 
-    A package that is being generated again is not ready here (see ``_to_copy``).
+    A package that is being generated again is not ready here (see ``_to_copy``),
+    and neither is one that lacks a document it lists (see ``_one_reading``).
     """
     if not REF.fullmatch(intake_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -519,7 +547,10 @@ def document(intake_id: str, filename: str, settings: Settings = Depends(get_set
     pkg, package_dir = _package(intake_id, intake, settings)
     if pkg is None or not _to_copy(pkg):
         raise HTTPException(status_code=404, detail="No package")
-    for doc, path in _final_documents(pkg, package_dir, settings):
+    listed, whole = _final_documents(pkg, package_dir, settings)
+    if not whole:
+        raise HTTPException(status_code=404, detail="No package")
+    for doc, path in listed:
         if doc["filename"] == filename:
             return FileResponse(path=path, filename=path.name)
     raise HTTPException(status_code=404, detail="No such document")
