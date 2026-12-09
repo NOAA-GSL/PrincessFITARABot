@@ -1,0 +1,496 @@
+"""The workflow app's private API: create an intake for a request, read its package, fetch documents."""
+import hashlib
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+from app.estimates import store as estimate_store
+
+TOKEN = {"X-Service-Token": "s3cret"}
+NEW = {"external_ref": "PROC-2026-0001", "owner_email": "Ann@noaa.gov", "procurement_name": "Laptops",
+       "is_it_purchase": True, "purchase_path": "micropurchase", "estimated_value": "4200.00",
+       "return_url": "https://workflow.example.gov/procurement/1"}
+SECRET_FILE = b"not for the workflow app"
+
+
+@pytest.fixture
+def on(monkeypatch: pytest.MonkeyPatch, example_defaults: Path) -> None:
+    """The service API switched on. Creating an intake reads the defaults, so the example file stands in."""
+    s = get_settings()
+    monkeypatch.setattr(s, "SERVICE_API_TOKEN", "s3cret")
+    monkeypatch.setattr(s, "RETURN_URL_PREFIX", "https://workflow.example.gov/")
+
+
+def _package(output_dir: Path, status: str = "completed", **changes: object) -> Path:
+    pkg = output_dir / "packages" / "pkg-PROC-2026-0001"
+    pkg.mkdir(parents=True)
+    (pkg / "son.pdf").write_bytes(b"%PDF-1.4 statement")
+    (pkg / "son.docx").write_bytes(b"docx")
+    docs = [
+        {"name": "Statement of Need", "filename": "son.pdf", "file_type": "pdf", "file_size": 18,
+         "download_url": "/api/files/packages/pkg-PROC-2026-0001/son.pdf", "generated_at": "2026-12-01T00:00:00"},
+        {"name": "Statement of Need (Word)", "filename": "son.docx", "file_type": "docx", "file_size": 4,
+         "download_url": "/api/files/packages/pkg-PROC-2026-0001/son.docx", "generated_at": "2026-12-01T00:00:00"},
+    ]
+    record = {
+        "id": "pkg-PROC-2026-0001", "intake_id": "PROC-2026-0001", "requisition_number": "PROC-2026-0001",
+        "procurement_name": "Laptops", "status": status, "documents": docs, "created_at": "2026-12-01T00:00:00",
+        "purchase_path": "micropurchase", "total_amount": 4200.0, "validation_issues": [],
+        "validation_warnings": ["No estimated delivery date; FITARA shows TBD."], **changes}
+    (pkg / "package.json").write_text(json.dumps({k: v for k, v in record.items() if v is not ...}))
+    return pkg
+
+
+def _doc(filename: str, download_url: str, name: str = "Planted") -> dict:
+    return {"name": name, "filename": filename, "file_type": "pdf", "file_size": 1, "download_url": download_url,
+            "generated_at": "2026-12-01T00:00:00"}
+
+
+# ── switched off, and the token ─────────────────────────────────────────────
+
+def test_the_api_does_not_exist_without_a_token_setting(client: TestClient) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 404
+    assert client.post("/api/service/intakes", content=b"{not json", headers=TOKEN).status_code == 404
+    assert client.post("/api/service/intakes", json={}, headers=TOKEN).status_code == 404
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 404
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 404
+
+
+def test_an_empty_token_setting_is_off_and_an_empty_token_does_not_match_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", "")
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": ""}).status_code == 404
+    assert client.post("/api/service/intakes", json=NEW).status_code == 404
+
+
+def test_wrong_or_missing_token_is_401(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    assert client.post("/api/service/intakes", json=NEW).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "nope"}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "s3cret "}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "S3CRET"}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "s3cré".encode()}).status_code == 401
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers={"X-Service-Token": ""}).status_code == 401
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf").status_code == 401
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+def test_the_token_is_checked_before_the_body_is_read(client: TestClient, on: None) -> None:
+    assert client.post("/api/service/intakes", content=b"{not json").status_code == 401
+    assert client.post("/api/service/intakes", json={"external_ref": "../x"}).status_code == 401
+    assert client.get("/api/service/intakes/..%2Fx", headers={"X-Service-Token": "nope"}).status_code in (401, 404)
+
+
+def test_the_token_in_another_place_does_not_count(client: TestClient, on: None) -> None:
+    assert client.post("/api/service/intakes?x_service_token=s3cret", json=NEW).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"Authorization": "Bearer s3cret"}).status_code == 401
+
+
+def test_the_api_is_not_listed_in_the_published_schema(client: TestClient, on: None) -> None:
+    assert not [p for p in client.get("/api/openapi.json").json()["paths"] if "service" in p]
+
+
+def test_nothing_about_a_call_is_logged(client: TestClient, on: None, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+        client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "wrong-token-value"})
+        client.post("/api/service/intakes", json={**NEW, "owner_email": "nobody"}, headers=TOKEN)
+        client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    logged = caplog.text.lower()
+    for private in ("s3cret", "wrong-token-value", "ann@noaa.gov", "laptops", "workflow.example.gov"):
+        assert private not in logged
+
+
+# ── creating and reading ────────────────────────────────────────────────────
+
+def test_create_then_read(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    r = client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    assert r.status_code == 200
+    assert r.json() == {"id": "PROC-2026-0001", "created": True, "wizard_path": "/new/PROC-2026-0001"}
+    stored = json.loads((temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").read_text())
+    assert stored["owner_email"] == "ann@noaa.gov" and stored["requisition_number"] == "PROC-2026-0001"
+    assert stored["is_it_purchase"] is True and stored["purchase_path"] == "micropurchase"
+    assert stored["estimated_value"] == "4200.00" and stored["return_url"] == NEW["return_url"]
+    assert stored["procurement_name"] == "Laptops" and stored["id"] == "PROC-2026-0001"
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()
+    assert got == {"id": "PROC-2026-0001", "status": "draft", "purchase_path": "micropurchase", "package": None}
+
+
+def test_the_new_intake_is_the_owners_in_the_wizard(
+    client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+    mine = client.get("/api/intake/PROC-2026-0001", headers={"X-User": "ann@noaa.gov"})
+    assert mine.status_code == 200 and mine.json()["data"]["return_url"] == NEW["return_url"]
+    assert client.get("/api/intake/PROC-2026-0001", headers={"X-User": "bob@noaa.gov"}).status_code == 404
+
+
+def test_the_service_api_needs_no_sign_in_header(
+    client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 200
+    # ...and a signed-in person without the token gets nothing from it
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers={"X-User": "ann@noaa.gov"}).status_code == 401
+
+
+def test_what_the_workflow_app_really_sends_is_accepted(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    """The IT answer is always true or false; the estimate is as typed, or null; the link may be null."""
+    body = {"external_ref": "PROC-2026-0007", "owner_email": "pat.lee@noaa.gov",
+            "procurement_name": "A label printer for the mail room " + "x" * 221,     # the app cuts a title at 255
+            "is_it_purchase": False, "purchase_path": "micropurchase", "estimated_value": None, "return_url": None}
+    assert len(body["procurement_name"]) == 255
+    r = client.post("/api/service/intakes", json=body, headers=TOKEN)
+    assert r.status_code == 200 and r.json()["wizard_path"] == "/new/PROC-2026-0007"
+    stored = json.loads((temp_output_dir / "sessions" / "intake-PROC-2026-0007.json").read_text())
+    assert stored["is_it_purchase"] is False and stored["estimated_value"] is None and stored["return_url"] is None
+    assert stored["procurement_name"] == body["procurement_name"]
+
+
+@pytest.mark.parametrize(("typed", "kept"), [("$4,200", "$4,200"), (" 420 ", "420"), ("", None), (420, "420"),
+                                             (420.5, "420.5")])
+def test_the_estimate_is_kept_as_typed(client: TestClient, on: None, temp_output_dir: Path,
+                                       typed: object, kept: str | None) -> None:
+    assert client.post("/api/service/intakes", json={**NEW, "estimated_value": typed}, headers=TOKEN).status_code == 200
+    stored = json.loads((temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").read_text())
+    assert stored["estimated_value"] == kept
+
+
+def test_create_again_keeps_the_work_and_updates_path_and_link(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    path = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    data = json.loads(path.read_text())
+    data["purpose"] = "Typed by the requestor"
+    path.write_text(json.dumps(data))
+    again = {**NEW, "procurement_name": "Changed", "owner_email": "bob@noaa.gov",
+             "purchase_path": "over_micropurchase", "return_url": "https://workflow.example.gov/procurement/1?x=1"}
+    r = client.post("/api/service/intakes", json=again, headers=TOKEN)
+    assert r.json()["created"] is False
+    data = json.loads(path.read_text())
+    assert data["purpose"] == "Typed by the requestor" and data["procurement_name"] == "Laptops"
+    assert data["owner_email"] == "ann@noaa.gov"
+    assert data["purchase_path"] == "over_micropurchase" and data["return_url"].endswith("?x=1")
+
+
+def test_a_new_intake_starts_without_a_leftover_estimate_or_sourcing(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    estimate = estimate_store.estimate_path(temp_output_dir, "PROC-2026-0001")
+    estimate.parent.mkdir(parents=True, exist_ok=True)
+    estimate.write_text("{}")
+    sourcing = temp_output_dir / "sourcing" / "sourcing-PROC-2026-0001.json"
+    sourcing.parent.mkdir(parents=True, exist_ok=True)
+    sourcing.write_text("{}")
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
+    assert not estimate.exists() and not sourcing.exists()
+
+
+def test_create_again_leaves_the_estimate_and_sourcing_alone(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    estimate = estimate_store.estimate_path(temp_output_dir, "PROC-2026-0001")
+    estimate.parent.mkdir(parents=True, exist_ok=True)
+    estimate.write_text("{}")
+    sourcing = temp_output_dir / "sourcing" / "sourcing-PROC-2026-0001.json"
+    sourcing.parent.mkdir(parents=True, exist_ok=True)
+    sourcing.write_text("{}")
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is False
+    assert estimate.exists() and sourcing.exists()
+
+
+# ── what is refused ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("change", [
+    {"return_url": "https://evil.example/"},
+    {"return_url": "https://workflow.example.gov.evil.example/"},
+    {"return_url": "https://workflow.example.gov@evil.example/"},
+    {"return_url": "http://workflow.example.gov/procurement/1"},
+    {"return_url": "//workflow.example.gov/procurement/1"},
+    {"return_url": "javascript:alert(1)//https://workflow.example.gov/"},
+    {"return_url": " https://workflow.example.gov/procurement/1"},
+    {"return_url": "https://workflow.example.gov/a\nb"},
+    {"return_url": "https://workflow.example.gov/a b"},
+    {"return_url": "https://workflow.example.gov/a\\b"},
+    {"return_url": "https://workflow.example.gov/" + "a" * 2100},
+    {"return_url": 7},
+    {"external_ref": "../x"},
+    {"external_ref": ".."},
+    {"external_ref": "."},
+    {"external_ref": ".hidden"},
+    {"external_ref": "a b"},
+    {"external_ref": "a/b"},
+    {"external_ref": "a\\b"},
+    {"external_ref": "/etc/passwd"},
+    {"external_ref": "a%2Fb"},
+    {"external_ref": "a\x00b"},
+    {"external_ref": "PROC-2026-0001\n"},
+    {"external_ref": "PROC-2026-0001\r\n"},
+    {"external_ref": ""},
+    {"external_ref": "a" * 65},
+    {"external_ref": "ａｂｃ"},
+    {"external_ref": 7},
+    {"external_ref": None},
+    {"owner_email": "not-an-address"},
+    {"owner_email": "ann@noaa.gov\nbob@noaa.gov"},
+    {"owner_email": "ann@noaa.gov, bob@noaa.gov"},
+    {"owner_email": "a@b"},
+    {"owner_email": "x" * 250 + "@noaa.gov"},
+    {"owner_email": None},
+    {"purchase_path": "sideways"},
+    {"procurement_name": ""},
+    {"procurement_name": "   "},
+    {"procurement_name": "x" * 2001},
+    {"procurement_name": None},
+    {"is_it_purchase": "perhaps"},
+    {"estimated_value": ["4200"]},
+    {"estimated_value": True},
+    {"estimated_value": "9" * 60},
+])
+def test_bad_input_is_422(client: TestClient, on: None, temp_output_dir: Path, change: dict) -> None:
+    assert client.post("/api/service/intakes", json={**NEW, **change}, headers=TOKEN).status_code == 422
+    assert not list((temp_output_dir / "sessions").iterdir())
+    assert not list(temp_output_dir.parent.glob("intake-*")) and not list(temp_output_dir.glob("intake-*"))
+
+
+@pytest.mark.parametrize("body", [b"{not json", b"", b"[]", b'"text"', b"null", b"\xff\xfe"])
+def test_a_body_that_is_not_a_json_object_is_422(client: TestClient, on: None, body: bytes) -> None:
+    r = client.post("/api/service/intakes", content=body, headers={**TOKEN, "Content-Type": "application/json"})
+    assert r.status_code == 422
+
+
+def test_a_refusal_does_not_repeat_what_was_sent(client: TestClient, on: None) -> None:
+    r = client.post("/api/service/intakes", json={**NEW, "owner_email": "not-an-address"}, headers=TOKEN)
+    assert r.status_code == 422 and "not-an-address" not in r.text and "Laptops" not in r.text
+
+
+def test_a_return_link_needs_a_configured_prefix(client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "RETURN_URL_PREFIX", None)
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 422
+    assert client.post("/api/service/intakes", json={**NEW, "return_url": None}, headers=TOKEN).status_code == 200
+
+
+@pytest.mark.parametrize("prefix", ["https://workflow.example.gov", "", "/", "https:/", "workflow.example.gov/", "https://"])
+def test_a_prefix_that_does_not_pin_the_site_accepts_no_link(
+    client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    monkeypatch.setattr(get_settings(), "RETURN_URL_PREFIX", prefix)
+    for url in (NEW["return_url"], prefix + "x", "https://workflow.example.gov.evil.example/", "/procurement/1"):
+        assert client.post("/api/service/intakes", json={**NEW, "return_url": url}, headers=TOKEN).status_code == 422
+
+
+# ── the package ─────────────────────────────────────────────────────────────
+
+def test_package_summary_and_documents(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    pkg = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert pkg["id"] == "pkg-PROC-2026-0001"
+    assert pkg["ready"] is True and pkg["status"] == "completed" and pkg["total_amount"] == 4200.0
+    assert pkg["purchase_path"] == "micropurchase"                  # the path the documents were generated for
+    assert pkg["issues"] == [] and len(pkg["warnings"]) == 1
+    assert pkg["documents"] == [{"name": "Statement of Need", "filename": "son.pdf", "file_type": "pdf", "file_size": 18,
+                                 "sha256": hashlib.sha256(b"%PDF-1.4 statement").hexdigest()}]   # no Word sibling
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert doc.status_code == 200 and doc.content == b"%PDF-1.4 statement"
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/package.json", headers=TOKEN).status_code == 404
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.docx", headers=TOKEN).status_code == 404
+
+
+def test_the_package_keeps_the_path_it_was_generated_for(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    client.post("/api/service/intakes", json={**NEW, "purchase_path": "over_micropurchase"}, headers=TOKEN)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()
+    assert got["purchase_path"] == "over_micropurchase" and got["package"]["purchase_path"] == "micropurchase"
+
+
+def test_a_validated_package_is_ready_too(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir, status="validated")
+    pkg = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert pkg["ready"] is True and len(pkg["documents"]) == 1
+
+
+@pytest.mark.parametrize("status", ["generating", "pending", "failed", None, 7])
+def test_a_package_still_generating_is_not_ready(client: TestClient, on: None, temp_output_dir: Path,
+                                                 status: object) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir, status=status)
+    pkg = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert pkg["ready"] is False and pkg["documents"] == []
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 404
+
+
+def test_unknown_intake_is_404(client: TestClient, on: None) -> None:
+    assert client.get("/api/service/intakes/PROC-2026-0404", headers=TOKEN).status_code == 404
+    assert client.get("/api/service/intakes/PROC-2026-0404/documents/son.pdf", headers=TOKEN).status_code == 404
+
+
+def test_a_package_record_without_an_id_is_handled(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir, id=...)
+    r = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert r.status_code == 200
+    assert r.json()["package"]["id"] == "pkg-PROC-2026-0001" and r.json()["package"]["ready"] is True
+
+
+@pytest.mark.parametrize("text", ["", "{not json", "[]", '"text"', "null", "7"])
+def test_an_unreadable_package_record_reads_as_no_package(
+    client: TestClient, on: None, temp_output_dir: Path, text: str
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _package(temp_output_dir)
+    (pkg / "package.json").write_text(text)
+    r = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert r.status_code == 200 and r.json()["package"] is None
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 404
+
+
+@pytest.mark.parametrize("changes", [
+    {"documents": None},
+    {"documents": "son.pdf"},
+    {"documents": {"filename": "son.pdf"}},
+    {"documents": [None, 7, "son.pdf", [], {}, {"filename": 7}, {"name": "No file"}, {"filename": "son.pdf"},
+                   {"name": "x", "filename": "son.pdf", "file_type": "pdf", "download_url": 7},
+                   {"name": 7, "filename": "son.pdf", "file_type": "pdf",
+                    "download_url": "/api/files/packages/pkg-PROC-2026-0001/son.pdf"}]},
+    {"total_amount": "a lot", "validation_issues": "none", "validation_warnings": {"a": 1}},
+    {"total_amount": float("nan"), "validation_issues": [None, 7, "Real issue"]},
+    {"total_amount": True, "purchase_path": ["x"], "id": 7},
+])
+def test_a_damaged_package_record_is_never_a_500(client: TestClient, on: None, temp_output_dir: Path,
+                                                 changes: dict) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir, **changes)
+    r = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert r.status_code == 200
+    pkg = r.json()["package"]
+    assert isinstance(pkg["id"], str) and isinstance(pkg["documents"], list)
+    assert all(isinstance(v, str) for v in pkg["issues"] + pkg["warnings"])
+    assert pkg["total_amount"] is None or isinstance(pkg["total_amount"], (int, float))
+    assert pkg["total_amount"] is not True
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/nothing.pdf", headers=TOKEN).status_code == 404
+
+
+# ── nothing outside the package's own folder ────────────────────────────────
+
+@pytest.mark.parametrize("ref", [
+    "%2e%2e", "%2e", "..%2F..%2Fx", "%2e%2e%2f%2e%2e%2fx", "..%5C..%5Cx", "a%2Fb", "a%5Cb", "%2Fetc%2Fpasswd",
+    "a%00b", "PROC-2026-0001%00", "PROC-2026-0001%0A", "PROC-2026-0001%0D%0A", "%20PROC-2026-0001", ".hidden",
+    "a" * 65, "a" * 5000, "%252e%252e", "OTHER%2F..%2FPROC-2026-0001", "%EF%BC%8E%EF%BC%8E", "%ff",
+    "PROC-2026-0001%2F..%2F..%2Fsessions%2Fintake-PROC-2026-0001",
+])
+def test_a_reference_cannot_leave_its_folder(client: TestClient, on: None, temp_output_dir: Path, ref: str) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    (temp_output_dir.parent / "secret.pdf").write_bytes(SECRET_FILE)
+    for url in (f"/api/service/intakes/{ref}", f"/api/service/intakes/{ref}/documents/son.pdf",
+                f"/api/service/intakes/{ref}/documents/secret.pdf"):
+        r = client.get(url, headers=TOKEN, follow_redirects=False)
+        assert r.status_code in (404, 422), url
+        assert SECRET_FILE not in r.content and b"statement" not in r.content
+
+
+@pytest.mark.parametrize("filename", [
+    "%2e%2e", "%2e", "..%2Fpackage.json", "%2e%2e%2fpackage.json", "..%2F..%2F..%2Fsecret.pdf", "..%5Csecret.pdf",
+    "%2E%2E%2F%2E%2E%2F%2E%2E%2Fsecret.pdf", "..%2F..%2Fsessions%2Fintake-PROC-2026-0001.json",
+    "..%2Fpkg-OTHER%2Fother.pdf", "%2Fetc%2Fpasswd", "son.pdf%00", "son.pdf%00.txt", "%00", "son.pdf%2F", "son.pdf%2F..",
+    ".%2Fson.pdf", "son.pdf%0A", "%20son.pdf", "SON.PDF", "son", "package.json", "PACKAGE.JSON", ".package.json.tmp",
+    "son.docx", "%252e%252e%252fpackage.json", "a" * 5000, "%ff", "secret.pdf", "other.pdf",
+])
+def test_a_file_name_cannot_leave_the_package(client: TestClient, on: None, temp_output_dir: Path, filename: str) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    (temp_output_dir.parent / "secret.pdf").write_bytes(SECRET_FILE)
+    other = temp_output_dir / "packages" / "pkg-OTHER"
+    other.mkdir()
+    (other / "other.pdf").write_bytes(SECRET_FILE)
+    r = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{filename}", headers=TOKEN,
+                   follow_redirects=False)
+    # 307 is the framework offering the same address without its trailing slash; it carries no content
+    assert r.status_code in (404, 422) or (r.status_code == 307 and filename.endswith("%2F"))
+    assert SECRET_FILE not in r.content and b"owner_email" not in r.content and b"statement" not in r.content
+
+
+def test_a_record_cannot_list_a_file_outside_its_package(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    """The package record is only a file on disk: what it lists is still held to the package's own folder."""
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    (temp_output_dir.parent / "secret.pdf").write_bytes(SECRET_FILE)
+    other = temp_output_dir / "packages" / "pkg-OTHER"
+    other.mkdir()
+    (other / "other.pdf").write_bytes(SECRET_FILE)
+    planted = [
+        _doc("secret.pdf", "/api/files/../secret.pdf"),
+        _doc("secret.pdf", "/api/files/packages/pkg-PROC-2026-0001/../../../secret.pdf"),
+        _doc("../../../secret.pdf", "/api/files/packages/pkg-PROC-2026-0001/son.pdf"),
+        _doc("other.pdf", "/api/files/packages/pkg-OTHER/other.pdf"),
+        _doc("intake-PROC-2026-0001.json", "/api/files/sessions/intake-PROC-2026-0001.json"),
+        _doc("secret.pdf", str(temp_output_dir.parent / "secret.pdf")),
+        _doc("secret.pdf", "/api/files/" + str(temp_output_dir.parent / "secret.pdf")),
+        _doc("package.json", "/api/files/packages/pkg-PROC-2026-0001/package.json"),
+        _doc("link.pdf", "/api/files/packages/pkg-PROC-2026-0001/link.pdf"),
+        _doc("sub", "/api/files/packages/pkg-PROC-2026-0001/sub"),
+        _doc("inner.pdf", "/api/files/packages/pkg-PROC-2026-0001/sub/inner.pdf"),
+        _doc("renamed.pdf", "/api/files/packages/pkg-PROC-2026-0001/son.pdf"),
+        _doc("nul\x00.pdf", "/api/files/packages/pkg-PROC-2026-0001/nul\x00.pdf"),
+        _doc("gone.pdf", "/api/files/packages/pkg-PROC-2026-0001/gone.pdf"),
+    ]
+    pkg = _package(temp_output_dir, documents=planted)
+    (pkg / "link.pdf").symlink_to(temp_output_dir.parent / "secret.pdf")
+    (pkg / "sub").mkdir()
+    (pkg / "sub" / "inner.pdf").write_bytes(SECRET_FILE)
+    r = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert r.status_code == 200 and r.json()["package"]["documents"] == []
+    for name in ("secret.pdf", "other.pdf", "intake-PROC-2026-0001.json", "package.json", "link.pdf", "sub",
+                 "inner.pdf", "renamed.pdf", "gone.pdf", "son.pdf", "nul%00.pdf", "..%2F..%2F..%2Fsecret.pdf"):
+        got = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
+        assert got.status_code == 404, name
+
+
+def test_one_request_cannot_read_anothers_package(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    client.post("/api/service/intakes", json={**NEW, "external_ref": "PROC-2026-0002"}, headers=TOKEN)
+    _package(temp_output_dir)
+    assert client.get("/api/service/intakes/PROC-2026-0002", headers=TOKEN).json()["package"] is None
+    assert client.get("/api/service/intakes/PROC-2026-0002/documents/son.pdf", headers=TOKEN).status_code == 404
+
+
+@pytest.mark.parametrize("ref", ["..", ".", "../x", "../../x", "a/b", "a\\b", "/etc/passwd", "a\x00b", "PROC-2026-0001\n",
+                                 "PROC-2026-0001/../PROC-2026-0001", "", " ", "a" * 65])
+def test_the_routes_themselves_refuse_a_reference_that_is_not_one_plain_name(
+    client: TestClient, on: None, temp_output_dir: Path, ref: str
+) -> None:
+    """Called directly, so that no client or server tidies the address first."""
+    from fastapi import HTTPException
+
+    from app.api.routes import service
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    for call in (lambda: service.read(ref, get_settings()), lambda: service.document(ref, "son.pdf", get_settings())):
+        with pytest.raises(HTTPException) as refused:
+            call()
+        assert refused.value.status_code == 404
+
+
+@pytest.mark.parametrize("filename", ["..", ".", "", "../package.json", "../../sessions/intake-PROC-2026-0001.json",
+                                      "./son.pdf", "son.pdf/", "son.pdf\x00", "\x00", "/etc/passwd", "..\\son.pdf",
+                                      "package.json", "son.docx"])
+def test_the_document_route_itself_serves_only_a_listed_name(
+    client: TestClient, on: None, temp_output_dir: Path, filename: str
+) -> None:
+    from fastapi import HTTPException
+
+    from app.api.routes import service
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir)
+    with pytest.raises(HTTPException) as refused:
+        service.document("PROC-2026-0001", filename, get_settings())
+    assert refused.value.status_code == 404
+    assert Path(service.document("PROC-2026-0001", "son.pdf", get_settings()).path).name == "son.pdf"

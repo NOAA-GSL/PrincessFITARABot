@@ -1,0 +1,284 @@
+"""Private API for the workflow app. Exists only when SERVICE_API_TOKEN is set.
+
+The workflow app owns the purchase request; this app owns the package. The
+workflow app creates one intake per request, sends the requestor to the wizard,
+and later reads the package and copies its documents.
+
+Nothing here logs the token, a request body or an owner's address.
+"""
+import hashlib
+import hmac
+import json
+import logging
+import math
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
+from app import defaults
+from app.api.routes.intake import load_intake, save_intake
+from app.api.routes.packages import documents_for_zip
+from app.classification import suggest_requirement_kind
+from app.config import Settings, get_settings
+from app.estimates import store as estimate_store
+from app.models import IntakeData
+from app.models.package import PackageStatus
+from app.sourcing import store as sourcing_store
+
+logger = logging.getLogger(__name__)
+
+# The reference becomes a file name (intake-{ref}.json, pkg-{ref}/), so it is held
+# to one plain path segment. Matched whole: "$" alone would let a trailing newline by.
+REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+EMAIL = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+# Visible ASCII without the backslash: no spaces, line breaks or other control characters.
+URL_TEXT = re.compile(r"[\x21-\x5b\x5d-\x7e]{1,2000}")
+# A prefix pins the site only when it names scheme and host and ends the host with "/".
+URL_PREFIX = re.compile(r"https?://[^/\s\\@?#]+/[\x21-\x5b\x5d-\x7e]*")
+READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
+NOT_FOUND = "Not Found"
+
+
+def require_service(x_service_token: str | None = Header(default=None),
+                    settings: Settings = Depends(get_settings)) -> None:
+    """404 when the service API is switched off; 401 without the right token."""
+    expected = settings.SERVICE_API_TOKEN
+    if not expected or not expected.strip():
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    # Bytes, so any header text can be compared; compare_digest takes the same time wherever they differ.
+    if not x_service_token or not hmac.compare_digest(x_service_token.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Bad service token")
+
+
+# Not in the published schema: the API is private, and is absent altogether when switched off.
+router = APIRouter(prefix="/service", dependencies=[Depends(require_service)], include_in_schema=False)
+
+
+class ServiceIntake(BaseModel):
+    external_ref: str = Field(..., description="The workflow request's reference; becomes the intake id")
+    owner_email: str
+    procurement_name: str = Field(..., max_length=2000)
+    is_it_purchase: bool | None = None
+    purchase_path: Literal["micropurchase", "over_micropurchase"] | None = None
+    estimated_value: str | None = None
+    return_url: str | None = None
+
+    @field_validator("external_ref")
+    @classmethod
+    def _ref(cls, value: str) -> str:
+        if not REF.fullmatch(value):
+            raise ValueError("Letters, digits, dot, dash and underscore only, at most 64, starting with a letter or digit.")
+        return value
+
+    @field_validator("owner_email")
+    @classmethod
+    def _owner(cls, value: str) -> str:
+        value = value.strip().lower()
+        if len(value) > 254 or not EMAIL.fullmatch(value):
+            raise ValueError("Not an email address.")
+        return value
+
+    @field_validator("procurement_name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A name is needed.")
+        return value
+
+    @field_validator("estimated_value", mode="before")
+    @classmethod
+    def _estimate(cls, value: object) -> str | None:
+        """Kept as typed. A number is taken as its text; blank is none."""
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError("Text or a number.")  # noqa: TRY004 - pydantic only turns ValueError into a 422
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("Not an amount.")
+        text = str(value).strip()
+        if len(text) > 50:
+            raise ValueError("At most 50 characters.")
+        return text or None
+
+    @field_validator("return_url")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        if value is not None and not URL_TEXT.fullmatch(value):
+            raise ValueError("Not a usable link.")
+        return value
+
+
+async def _body(request: Request) -> ServiceIntake:
+    """The request body, read here so that it is read only after the token has been accepted.
+
+    A refusal names the fields at fault without repeating what was sent.
+    """
+    try:
+        payload = json.loads(await request.body())
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=422, detail="The body is not JSON.") from None
+    try:
+        return ServiceIntake.model_validate(payload)
+    except ValidationError as exc:
+        detail = exc.errors(include_url=False, include_context=False, include_input=False)
+        raise HTTPException(status_code=422, detail=detail) from None
+
+
+def _check_return_url(url: str | None, settings: Settings) -> None:
+    if url is None:
+        return
+    prefix = settings.RETURN_URL_PREFIX
+    if not prefix or not URL_PREFIX.fullmatch(prefix) or not prefix.endswith("/") or not url.startswith(prefix):
+        raise HTTPException(
+            status_code=422,
+            detail="The return link is not under RETURN_URL_PREFIX (which must be a site's address ending with '/').",
+        )
+
+
+@router.post("/intakes")
+def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = Depends(get_settings)) -> dict:
+    """Create the intake for a request, or bring an existing one's path and return link up to date."""
+    _check_return_url(body.return_url, settings)
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC).isoformat()
+    intake_id = body.external_ref
+    created = not (sessions_dir / f"intake-{intake_id}.json").exists()
+
+    if created:
+        tm, off = defaults.contacts()["task_manager"], defaults.office()
+        kind, reason = suggest_requirement_kind(body.procurement_name)
+        intake = IntakeData(
+            requisition_number=intake_id, procurement_name=body.procurement_name,
+            requirement_kind=kind, requirement_kind_reason=reason,
+            contact_name=tm["name"], contact_phone=tm["phone"], contact_email=tm["email"],
+            office=off["name"], fisma_id=off["fisma_id"],
+            is_it_purchase=body.is_it_purchase, estimated_value=body.estimated_value,
+            owner_email=body.owner_email,
+        )
+        data = {"id": intake_id, "status": "draft", "created_at": now, "updated_at": now, **intake.model_dump()}
+    else:
+        data = load_intake(intake_id, sessions_dir)       # what the requestor has entered stays as it is
+
+    data["purchase_path"] = body.purchase_path
+    data["return_url"] = body.return_url
+    data["updated_at"] = now
+    save_intake(intake_id, data, sessions_dir)
+    if created:
+        # As when the wizard creates an intake: a new one starts with no estimate
+        # or sourcing results left behind by an earlier intake of the same id.
+        estimate_store.delete(output_dir, intake_id)
+        sourcing_store.delete(output_dir, intake_id)
+    logger.info("service: intake %s %s", intake_id, "created" if created else "updated")
+    return {"id": intake_id, "created": created, "wizard_path": f"/new/{intake_id}"}
+
+
+def _package(intake_id: str, settings: Settings) -> tuple[dict | None, Path]:
+    """The intake's package record (None when there is none that can be read) and its folder."""
+    package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
+    try:
+        pkg = json.loads((package_dir / "package.json").read_text())
+    except (OSError, ValueError):
+        return None, package_dir
+    return (pkg if isinstance(pkg, dict) else None), package_dir
+
+
+def _is_ready(pkg: dict) -> bool:
+    status = pkg.get("status")
+    return isinstance(status, str) and status in READY
+
+
+def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[tuple[dict, Path]]:
+    """The submission set (no editable Word siblings), each with its file.
+
+    The record is only a file on disk, so nothing in it is trusted as a path: a
+    document counts only when its file is a real file directly inside this
+    package's own folder, under the name the record gives it.
+    """
+    listed = pkg.get("documents")
+    if not isinstance(listed, list):
+        return []
+    usable = [d for d in listed if isinstance(d, dict)
+              and all(isinstance(d.get(k), str) and d[k] for k in ("name", "filename", "file_type", "download_url"))
+              and "\x00" not in d["filename"]]
+    base = Path(settings.OUTPUT_DIR).resolve()
+    folder = package_dir.resolve()
+    out = []
+    for doc in documents_for_zip(usable):
+        name = doc["filename"]
+        if name.startswith(".") or name == "package.json":
+            continue
+        try:
+            path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
+            inside = path.parent == folder and path.name == name and path.is_file()
+        except (OSError, ValueError):       # a NUL or an over-long name in the record
+            continue
+        if inside:
+            out.append((doc, path))
+    return out
+
+
+def _texts(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _amount(value: object) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+@router.get("/intakes/{intake_id}")
+def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
+    """The intake's state and, when it has one, its package with the documents to copy."""
+    if not REF.fullmatch(intake_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    data = load_intake(intake_id, Path(settings.OUTPUT_DIR) / "sessions")
+    out: dict = {"id": intake_id, "status": data.get("status", "draft"),
+                 "purchase_path": data.get("purchase_path"), "package": None}
+    pkg, package_dir = _package(intake_id, settings)
+    if pkg is not None:
+        ready = _is_ready(pkg)
+        documents = []
+        if ready:
+            for doc, path in _final_documents(pkg, package_dir, settings):
+                try:
+                    content = path.read_bytes()
+                except OSError:             # removed since it was listed: the package is being generated again
+                    continue
+                documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
+                                  "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        package_id, status, path_made_for = pkg.get("id"), pkg.get("status"), pkg.get("purchase_path")
+        out["package"] = {
+            # A package's id is its folder's name; a record that lost its id still has that.
+            "id": package_id if isinstance(package_id, str) and package_id else package_dir.name,
+            "status": status if isinstance(status, str) else None, "ready": ready,
+            # The path these documents were generated for. The intake's own
+            # purchase_path changes as soon as the workflow app asks for another
+            # path; this one changes only when the package is generated again.
+            "purchase_path": path_made_for if isinstance(path_made_for, str) else None,
+            "total_amount": _amount(pkg.get("total_amount")),
+            "issues": _texts(pkg.get("validation_issues")),
+            "warnings": _texts(pkg.get("validation_warnings")),
+            "documents": documents}
+    return out
+
+
+@router.get("/intakes/{intake_id}/documents/{filename}")
+def document(intake_id: str, filename: str, settings: Settings = Depends(get_settings)) -> FileResponse:
+    """One document of a ready package. ``filename`` is only compared with the names the package lists."""
+    if not REF.fullmatch(intake_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pkg, package_dir = _package(intake_id, settings)
+    if pkg is None or not _is_ready(pkg):
+        raise HTTPException(status_code=404, detail="No package")
+    for doc, path in _final_documents(pkg, package_dir, settings):
+        if doc["filename"] == filename:
+            return FileResponse(path=path, filename=path.name)
+    raise HTTPException(status_code=404, detail="No such document")

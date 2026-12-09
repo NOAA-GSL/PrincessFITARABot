@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import identity
-from app.api.routes import defaults, estimates, files, health, intake, packages, quotes, sourcing
+from app.api.routes import defaults, estimates, files, health, intake, packages, quotes, service, sourcing
 from app.config import get_settings
 from app.research import mode
 
@@ -76,6 +76,8 @@ def create_app() -> FastAPI:
     app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
     app.include_router(files.router, prefix=settings.API_V1_PREFIX, tags=["Files"])
     app.include_router(defaults.router, prefix=settings.API_V1_PREFIX, tags=["Defaults"])
+    # The workflow app's private API: every route answers 404 unless SERVICE_API_TOKEN is set.
+    app.include_router(service.router, prefix=settings.API_V1_PREFIX, tags=["Service"])
 
     return app
 
