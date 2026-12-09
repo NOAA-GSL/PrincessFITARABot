@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
-from app import defaults
+from app import defaults, package_rules
 from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quote_statement
 
 logger = logging.getLogger(__name__)
@@ -1928,6 +1928,39 @@ class NOAAFormFiller:
         except Exception as e:
             logger.error(f"Failed to set radio buttons in {pdf_path}: {e}")
 
+    def _package_contents(self) -> str:
+        """The numbered list of documents for the Package Summary.
+
+        An intake with no purchase path (or a path that limits nothing) gets
+        the list this summary has always printed. On a path that limits the
+        package, the list is the documents the generator produces for this
+        intake: the same decision, from ``package_rules.generates``.
+        """
+        req = self.req_num
+        if package_rules.wanted_documents(self.data) is None:
+            names = [
+                f"IGCE-{req}.xlsx",
+                f"Statement_Of_Need-{req}.docx / .pdf",
+                f"Brand_Or_Sole_Source-{req}.docx / .pdf (if applicable)",
+                f"Section508_Checklist-{req}.pdf",
+                f"NOAALink_Worksheet-{req}.pdf",
+                f"FITARA_Checklist-{req}.pdf",
+                f"IT_Compliance_Checklist-{req}.pdf",
+            ]
+        else:
+            documents = [
+                ("IGCE", f"IGCE-{req}.xlsx"),
+                ("Statement of Need", f"Statement_Of_Need-{req}.docx / .pdf"),
+                ("IAA Attachment B", f"IAA_Attachment_B-{req}.docx / .pdf"),
+                ("Brand/Sole Source", f"Brand_Or_Sole_Source-{req}.docx / .pdf"),
+                ("Section 508", f"Section508_Checklist-{req}.pdf"),
+                ("NOAALink", f"NOAALink_Worksheet-{req}.pdf"),
+                ("FITARA Checklist", f"FITARA_Checklist-{req}.pdf"),
+                ("IT Compliance Checklist", f"IT_Compliance_Checklist-{req}.pdf"),
+            ]
+            names = [text for name, text in documents if package_rules.generates(self.data, name)]
+        return "\n".join(f"{number}. {text}" for number, text in enumerate(names, start=1))
+
     def create_package_summary(self) -> Path | None:
         """Create package summary markdown file."""
         output = self.output_dir / "PACKAGE_SUMMARY.md"
@@ -1942,13 +1975,7 @@ class NOAAFormFiller:
 
 ## Package Contents
 
-1. IGCE-{self.req_num}.xlsx
-2. Statement_Of_Need-{self.req_num}.docx / .pdf
-3. Brand_Or_Sole_Source-{self.req_num}.docx / .pdf (if applicable)
-4. Section508_Checklist-{self.req_num}.pdf
-5. NOAALink_Worksheet-{self.req_num}.pdf
-6. FITARA_Checklist-{self.req_num}.pdf
-7. IT_Compliance_Checklist-{self.req_num}.pdf
+{self._package_contents()}
 
 ---
 

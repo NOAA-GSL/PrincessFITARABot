@@ -198,8 +198,10 @@ def generate_package_documents(
         documents = []
 
         def wants(name: str) -> bool:
-            # A purchase path may limit the package to some of the documents.
-            return package_rules.wants(intake_data, name)
+            # A purchase path may limit the package to some of the documents, and
+            # the checklist rules decide the sole-source and Section 508 forms.
+            # The Package Summary lists its contents by the same decision.
+            return package_rules.generates(intake_data, name)
 
         # Generate IGCE
         if wants("IGCE"):
@@ -218,12 +220,12 @@ def generate_package_documents(
             add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
 
         # Generate Brand/Sole Source (when the checklist rules say so; Word source kept for editing + PDF)
-        if wants("Brand/Sole Source") and package_rules.applies(intake_data, "sole_source"):
+        if wants("Brand/Sole Source"):
             bss_path = filler.fill_brand_sole_source()
             add_document_with_word_source(documents, bss_path, "Brand/Sole Source", settings)
 
         # Generate Section 508 Checklist (IT purchases only, per the checklist rules)
-        if wants("Section 508") and package_rules.applies(intake_data, "section_508"):
+        if wants("Section 508"):
             s508_path = filler.fill_section_508()
             if s508_path:
                 documents.append(create_document_record(s508_path, "Section 508", settings))
