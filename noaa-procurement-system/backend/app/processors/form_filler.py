@@ -2105,7 +2105,14 @@ class NOAAFormFiller:
             logger.error(f"Failed to add signature fields to PDF: {e}")
 
     def _convert_to_pdf(self, docx_path: Path) -> Path | None:
-        """Convert DOCX to PDF using LibreOffice."""
+        """Convert DOCX to PDF using LibreOffice. The PDF's path, or None when no PDF was made.
+
+        LibreOffice can end with exit code 0 and have written nothing (another
+        copy of it holds the profile, or it could not load the file). The
+        path returned goes into the package's record as a document, so it is
+        returned only when the file is there; otherwise the caller keeps the
+        Word file, as after a conversion that said it failed.
+        """
         try:
             import subprocess
             result = subprocess.run(
@@ -2117,8 +2124,10 @@ class NOAAFormFiller:
             )
             if result.returncode == 0:
                 pdf_path = docx_path.with_suffix(".pdf")
-                logger.info(f"Converted to PDF: {pdf_path}")
-                return pdf_path
+                if pdf_path.is_file():
+                    logger.info(f"Converted to PDF: {pdf_path}")
+                    return pdf_path
+                logger.warning("PDF conversion ended without an error and wrote no PDF")
         except Exception as e:
             logger.warning(f"PDF conversion failed: {e}")
         return None
