@@ -9,6 +9,9 @@ F4: removing a package removes its intake and what hangs on it while the
 package's lock is still held, and only an intake that is still its own.
 F6: at startup a package is settled by what is found once its lock is held.
 F8: the ZIP is served only for a package that is ready as it stands.
+G1: a publish that has moved nothing leaves the earlier package the package,
+also when its note outlives it: the note says what stood in the folder before
+the first move, so "nothing moved yet" is told from "moved part-way".
 
 The interleavings are real ones, made as in
 ``test_generation_belongs_to_its_request`` and with its stand-in form filler.
@@ -330,3 +333,148 @@ def test_the_zip_of_the_earlier_package_is_served_while_it_is_generated_again(cl
     assert client.get("/api/packages/pkg-PR-9/download", headers=ANN).content == earlier
     running.finish()
     assert client.get("/api/packages/pkg-PR-9/download", headers=ANN).content != earlier
+
+
+# ── G1: a publish that moved nothing leaves the earlier package, whatever became of it ──
+
+def _a_publish_that_moved_nothing_and_never_said_so(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, how: str, intake_id: str  # noqa: F811
+) -> None:
+    """Leave the note of a publish beside a package none of whose files that publish touched.
+
+    ``could not record``: the first move fails, and so does the write that
+    would have recorded the failed attempt. ``died``: the process is gone
+    after the note was written and before the first move: nothing more is done.
+    """
+    pkg = _pkg(out, intake_id)
+    if how == "could not record":
+        real_replace, real_write = os.replace, packages.json_file.write_atomic
+
+        def nothing_can_be_moved_in(src: object, dst: object, **kwargs: object) -> None:
+            if Path(str(dst)).parent == pkg and ".building" in Path(str(src)).parts:
+                raise OSError(5, "Input/output error")
+            real_replace(src, dst, **kwargs)
+
+        def the_record_cannot_be_written(path: Path, data: object) -> None:
+            if Path(path) == pkg / "package.json":
+                raise OSError(28, "No space left on device")
+            real_write(path, data)
+
+        monkeypatch.setattr(os, "replace", nothing_can_be_moved_in)
+        monkeypatch.setattr(packages.json_file, "write_atomic", the_record_cannot_be_written)
+        with pytest.raises(OSError, match="No space left"):
+            _generate(client, ANN, intake_id)
+        monkeypatch.setattr(os, "replace", real_replace)
+        monkeypatch.setattr(packages.json_file, "write_atomic", real_write)
+    else:
+        real_publish, real_failure = packages._publish, packages._record_failure
+
+        def dies(*args: object) -> None:
+            raise RuntimeError("the process is gone")
+
+        monkeypatch.setattr(packages, "_publish", dies)
+        monkeypatch.setattr(packages, "_record_failure", lambda *args: None)
+        assert _generate(client, ANN, intake_id).status_code == 200
+        monkeypatch.setattr(packages, "_publish", real_publish)
+        monkeypatch.setattr(packages, "_record_failure", real_failure)
+    assert gen._pending(pkg)["publishing"] is True          # the note has outlived the attempt
+
+
+@pytest.mark.parametrize("how", ["could not record", "died"])
+def test_a_publish_that_moved_nothing_never_turns_the_earlier_package_into_a_failed_one(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, how: str  # noqa: F811
+) -> None:
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    good, shown_good = _service_package(client), client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    before = _snapshot(pkg)
+    _a_publish_that_moved_nothing_and_never_said_so(client, out, monkeypatch, how, "PROC-1")
+    assert {name: content for name, content in _snapshot(pkg).items() if name != ".pending.json"} == before
+
+    # While the attempt could still be running: as any package that is being generated again.
+    assert _service_package(client) == gen._being_made_again(good)
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown["status"] == "completed" and shown["regenerating"] is True
+    assert shown["documents"] == shown_good["documents"]
+    assert client.get("/api/packages/pkg-PROC-1/download", headers=ANN).status_code == 200
+    with TestClient(app):                                   # a start-up meanwhile leaves it alone
+        pass
+    assert {name: content for name, content in _snapshot(pkg).items() if name != ".pending.json"} == before
+    assert gen._pending(pkg)["publishing"] is True
+
+    # Once it cannot be: the earlier package, whole, and the last attempt failed. Never ``failed``.
+    _age(pkg, LONG_AGO)
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+    shown = client.get("/api/packages/pkg-PROC-1", headers=ANN).json()
+    assert shown["status"] == "completed" and shown["last_attempt_failed"] is True and shown["regenerating"] is False
+    assert shown["documents"] == shown_good["documents"]
+    for doc in good["documents"]:
+        sent = client.get(f"/api/service/intakes/PROC-1/documents/{doc['filename']}", headers=TOKEN)
+        assert sent.status_code == 200 and hashlib.sha256(sent.content).hexdigest() == doc["sha256"]
+
+    with TestClient(app):                                   # start-up writes it down, and it is the same
+        pass
+    record = _record(pkg)
+    assert record["status"] == "completed" and record["last_attempt_failed"] is True
+    assert record["documents"] == json.loads(before["package.json"])["documents"]
+    assert ".pending.json" not in _names(pkg) and _made_by(pkg, 1, "ann@noaa.gov", "PROC-1")
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert _service_package(client)["last_attempt_failed"] is False
+    assert _made_by(pkg, gen.PLAN.started, "ann@noaa.gov", "PROC-1")
+
+
+def test_a_generation_asked_for_over_a_publish_that_moved_nothing_keeps_the_earlier_package_if_it_fails(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Asked for before any restart has settled it: there is an earlier package to fall back on, and it is whole."""
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    good = _service_package(client)
+    _a_publish_that_moved_nothing_and_never_said_so(client, out, monkeypatch, "died", "PROC-1")
+    gen.PLAN.fail.add(gen.PLAN.started + 1)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    assert _service_package(client) == {**good, "last_attempt_failed": True}
+    assert _made_by(pkg, 1, "ann@noaa.gov", "PROC-1")
+
+
+@pytest.mark.parametrize("changed", ["a file was replaced", "a file is gone", "a file was added", "nothing says"])
+def test_a_publishing_note_beside_files_that_are_not_as_they_were_is_nothing_ready(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, changed: str  # noqa: F811
+) -> None:
+    """The note says what each file was before the first move: anything else in its place has been moved in."""
+    _service_intake(client)
+    assert _generate(client, ANN, "PROC-1").status_code == 200
+    pkg = _pkg(out, "PROC-1")
+    _a_publish_that_moved_nothing_and_never_said_so(client, out, monkeypatch, "died", "PROC-1")
+    assert _service_package(client)["regenerating"] is True
+    document = pkg / "IGCE-PROC-1.xlsx"
+    if changed == "a file was replaced":                    # same bytes, same times: another file all the same
+        fresh = pkg.parent / ".building" / "fresh"
+        fresh.write_bytes(document.read_bytes())
+        os.utime(fresh, ns=(document.stat().st_atime_ns, document.stat().st_mtime_ns))
+        os.replace(fresh, document)
+    elif changed == "a file is gone":
+        document.unlink()
+    elif changed == "a file was added":                     # one the earlier package did not have
+        note = gen._pending(pkg)
+        note["before"]["Section_508-PROC-1.pdf"] = None
+        (pkg / ".pending.json").write_text(json.dumps(note))
+        (pkg / "Section_508-PROC-1.pdf").write_bytes(b"new")
+    else:                                                   # a note written before files were described in it
+        note = gen._pending(pkg)
+        del note["before"]
+        (pkg / ".pending.json").write_text(json.dumps(note))
+
+    served = _service_package(client)
+    assert served["ready"] is False and served["documents"] == [] and served["status"] == "generating"
+    assert client.get("/api/packages/pkg-PROC-1", headers=ANN).json()["documents"] == []
+    _age(pkg, LONG_AGO)
+    served = _service_package(client)
+    assert served["ready"] is False and served["documents"] == [] and served["status"] == "failed"
+    with TestClient(app):
+        pass
+    assert _record(pkg)["status"] == "failed" and _record(pkg)["documents"] == []

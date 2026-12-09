@@ -67,6 +67,10 @@ REPLACED = ".replaced"
 # is asked for until it has ended: which generation the package is waiting for
 # (a token), for whom, and since when. The record itself is not touched while
 # a package that is ready is generated again, so it stays ready until then.
+# Once every document has been made the note also says ``publishing``, and under
+# ``before`` what stood in the folder, just before the first move, under each
+# name about to be moved in (see _fingerprint): from then on the note itself
+# tells a publish that has moved nothing yet from one that has.
 PENDING = ".pending.json"
 # A package that can be used as it is: it stays the package while it is generated again.
 READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
@@ -253,6 +257,41 @@ def _is_ready(record: dict) -> bool:
     return isinstance(status, str) and status in READY
 
 
+def _fingerprint(path: Path) -> list[int] | None:
+    """What tells the file under that name from any other put in its place, or None when there is no such file.
+
+    A file moved in by ``os.replace`` is another file: it has another inode,
+    whatever its bytes and times. Size and time of writing are kept as well,
+    for a filesystem whose inode numbers say less.
+    """
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return [found.st_ino, found.st_size, found.st_mtime_ns]
+
+
+def _moved_in(package_dir: Path, pending: dict) -> bool:
+    """Whether the publish this note speaks of has put a file of its own into the folder.
+
+    No publish, no move. A publish wrote down, before its first move, what
+    stood under every name it was about to move in; while each of those is
+    still what it was, nothing has been moved, however the publish ended and
+    whether or not anything was heard from it again. Anything else counts as
+    moved: a name that is not as it was, one that cannot be looked at, and a
+    note that says ``publishing`` without saying what was there.
+    """
+    if pending.get("publishing") is not True:
+        return False
+    before = pending.get("before")
+    if not isinstance(before, dict):
+        return True
+    try:
+        return any(_fingerprint(package_dir / name) != was for name, was in before.items())
+    except (OSError, ValueError):
+        return True
+
+
 def _is_stale(stamp: object) -> bool:
     """Whether a time is longer ago than any generation takes. One that cannot be read is: nothing vouches for it."""
     try:
@@ -279,7 +318,7 @@ def _as_failed(record: dict, error: str) -> dict:
     return failed
 
 
-def _as_it_stands(record: dict, pending: dict | None) -> dict:
+def _as_it_stands(record: dict, pending: dict | None, package_dir: Path) -> dict:
     """What the package is now, from its record and the note of the generation it is waiting for.
 
     - No note: the record. (A record still ``generating`` long after it was
@@ -291,6 +330,8 @@ def _as_it_stands(record: dict, pending: dict | None) -> dict:
       ``failed`` once it cannot be.
     A generation that had begun to move its files in when it died leaves a
     ready record over files that are not all that record's: nothing ready.
+    One that had not moved any (``_moved_in``) has changed nothing, whatever
+    its note says: the ready record is the package, as in the lines above.
     Never written from here except by ``settle_unfinished``.
     """
     ready = _is_ready(record)
@@ -302,7 +343,7 @@ def _as_it_stands(record: dict, pending: dict | None) -> dict:
         return record
     started = pending.get("started_at")
     stale = _is_stale(started)
-    if ready and pending.get("publishing") is not True:
+    if ready and not _moved_in(package_dir, pending):
         if not stale:
             return {**record, "regenerating": True}
         return {**record, "last_attempt_failed": True, "last_attempt_at": started if isinstance(started, str) else None,
@@ -325,7 +366,7 @@ def current_record(package_dir: Path) -> dict | None:
     """
     pending = _pending_of(package_dir)
     record = _record_of(package_dir)
-    return None if record is None else _as_it_stands(record, pending)
+    return None if record is None else _as_it_stands(record, pending, package_dir)
 
 
 def _still_latest(package_dir: Path, generation: str, owner: str | None) -> dict | None:
@@ -349,7 +390,7 @@ def _to_settle(package_dir: Path) -> dict | None:
     pending, record = _pending_of(package_dir), _record_of(package_dir)
     if record is None:
         return None
-    stands = _as_it_stands(record, pending)
+    stands = _as_it_stands(record, pending, package_dir)
     if stands.get("regenerating") or stands.get("status") == PackageStatus.GENERATING.value:
         return None         # may be running, here or in another replica
     return None if pending is None and stands == record else stands
@@ -481,7 +522,7 @@ def start_package(
         # is, record and all, and is served as before until this generation
         # has put its own in place. Only when nothing here is ready does the
         # record say "generating".
-        if prior is None or not _is_ready(_as_it_stands(prior, _pending_of(output_dir))):
+        if prior is None or not _is_ready(_as_it_stands(prior, _pending_of(output_dir), output_dir)):
             json_file.write_atomic(output_dir / "package.json", package_data)
         # From here the package waits for this generation and for no other.
         json_file.write_atomic(output_dir / PENDING, pending)
@@ -647,9 +688,13 @@ def generate_package_documents(
             record["download_url"] = f"/api/packages/{package_id}/download"
             record["generation"] = generation
             json_file.write_atomic(staging / "package.json", record)
-            # Said before the first file moves: should this process die half-way,
-            # the earlier record is known to be sitting over files that are not its own.
-            json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True})
+            # Said before the first file moves, with what stands under each name
+            # now: should this process die, or fail and be unable to say so, the
+            # note tells whether the earlier record is sitting over files that
+            # are not its own, or over its own files, none of them touched.
+            before = {entry.name: _fingerprint(output_dir / entry.name)
+                      for entry in staging.iterdir() if entry.name != "package.json"}
+            json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True, "before": before})
             _publish(staging, output_dir, moved)
 
     except Exception as e:
