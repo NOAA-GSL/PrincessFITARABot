@@ -15,10 +15,10 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, SourceType
-from app.preparation.common import clean
 from app.preparation.mandatory import MAX_REFERENCE_LENGTH, MIN_UNIT_PRICE, MandatoryFinding
 from app.preparation.models import MAX_TEXT_LENGTH, money
 from app.research.findings import site_of
+from app.text_clean import clean
 
 # The workflow app's four source types.
 GSA = "GSA"

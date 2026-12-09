@@ -20,7 +20,6 @@ from app.preparation.common import (
     OK,
     SKIPPED,
     ask_json,
-    clean,
     error_outcome,
     fenced,
     strict_object,
@@ -28,6 +27,7 @@ from app.preparation.common import (
 from app.preparation.models import money
 from app.preparation.vendor import GSA, MANDATORY, PriceRow
 from app.research.findings import site_of
+from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
 

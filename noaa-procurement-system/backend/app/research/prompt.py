@@ -1,6 +1,6 @@
 """The search prompt for one estimate line."""
 from app.models.estimate import EstimateLine
-from app.preparation.common import clean
+from app.text_clean import clean
 from app.research.findings import MAX_SOURCES, NOTHING_FOUND_REPLY, ResearchContext
 
 # One sentence per source, in a fixed form. The search ties each sentence of a

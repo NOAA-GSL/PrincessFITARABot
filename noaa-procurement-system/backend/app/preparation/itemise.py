@@ -9,12 +9,12 @@ from app.preparation.common import (
     NO_ANSWER,
     OK,
     ask_json,
-    clean,
     error_outcome,
     fenced,
     strict_object,
 )
 from app.preparation.models import MAX_TEXT_LENGTH
+from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
 
