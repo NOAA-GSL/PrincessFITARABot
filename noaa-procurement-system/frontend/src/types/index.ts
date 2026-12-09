@@ -30,6 +30,11 @@ export interface IntakeData {
   /** Why the kind was suggested; null once the person chose it. */
   requirement_kind_reason?: string | null;
 
+  /** Set by the server; never sent back on update. */
+  owner_email?: string | null;
+  purchase_path?: 'micropurchase' | 'over_micropurchase' | null;
+  return_url?: string | null;
+
   // Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
   current_step?: number;
 

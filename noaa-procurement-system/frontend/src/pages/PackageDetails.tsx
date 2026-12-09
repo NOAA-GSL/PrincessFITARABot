@@ -91,6 +91,22 @@ export default function PackageDetails() {
 
       <PackageHeaderCard pkg={pkg} onDownloadAll={handleDownloadAll} />
 
+      {intakeQuery.data?.data.return_url && !isGenerating && pkg.status !== 'failed' && (
+        <Card><CardBody>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-gray-700">
+              This package belongs to a purchase request. When it looks right, go back to the request to submit it.
+            </p>
+            <a
+              href={intakeQuery.data.data.return_url}
+              className="inline-flex items-center rounded-md bg-noaa-blue px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+            >
+              Back to my request
+            </a>
+          </div>
+        </CardBody></Card>
+      )}
+
       <IntakeSummaryCard
         intakeId={pkg.intake_id}
         intake={intakeQuery.data?.data}
