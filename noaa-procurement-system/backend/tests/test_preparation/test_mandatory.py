@@ -28,6 +28,12 @@ def _reading(**flags: bool) -> Reading:
     return Reading(**{**base, **flags})
 
 
+# A purchase that was read, and is neither office supplies nor IT hardware.
+READ = _reading()
+NOT_READ = "GSA OS4 and CSP Enterprises were not checked: the purchase could not be read."
+CSP_NOT_CHECKED = "CSP Enterprises could not be checked by web search; check it directly."
+
+
 def _keys(reading: Reading | None) -> list[str]:
     return [rule.key for rule in mandatory.applicable_rules(reading)]
 
@@ -62,9 +68,12 @@ def test_what_counts_as_the_sources_own_site() -> None:
     assert mandatory.is_source_site(rules["gsa_os4"], "gsaadvantage.gov")
     assert mandatory.is_source_site(rules["gsa_os4"], "www.gsaadvantage.gov")
     assert mandatory.is_source_site(rules["abilityone"], "abilityone.gov")
-    assert mandatory.is_source_site(rules["csp"], "cspenterprises.com")          # by name
-    assert not mandatory.is_source_site(rules["csp"], "cdw.com")
+    assert mandatory.is_source_site(rules["unicor"], "shop.unicor.gov")
     assert not mandatory.is_source_site(rules["unicor"], "amazon.com")
+    # GSA's other pages are not where its prices are published.
+    assert not mandatory.is_source_site(rules["gsa_os4"], "gsa.gov")
+    assert not mandatory.is_source_site(rules["gsa_os4"], "www.gsa.gov")
+    assert rules["gsa_os4"].sites == ("gsaadvantage.gov",)
 
 
 def test_a_site_whose_name_is_only_like_the_sources_is_not_the_source() -> None:
@@ -74,11 +83,85 @@ def test_a_site_whose_name_is_only_like_the_sources_is_not_the_source() -> None:
         ("unicor", "unicorn.com"), ("unicor", "nic.com"), ("unicor", "unicor.gov.example.com"),
         ("unicor", "notunicor.gov"), ("unicor", "unicor.com"), ("abilityone", "one.com"),
         ("abilityone", "ability.com"), ("gsa_os4", "gsa.com"), ("gsa_os4", "evilgsa.gov"),
-        ("csp", "enterprises.com"), ("csp", "csp.com"), ("csp", "ent.com"), ("csp", ""), ("csp", "com"),
+        ("gsa_os4", "gsaadvantage.gov.evil.example"), ("unicor", ""), ("unicor", "gov"),
     ):
         assert not mandatory.is_source_site(rules[key], domain), domain
-    assert mandatory.is_source_site(rules["csp"], "shop.cspenterprises.com")
-    assert mandatory.is_source_site(rules["csp"], "csp-enterprises.com")
+
+
+def test_no_site_is_csp_enterprises_until_its_domain_is_confirmed() -> None:
+    # A name is not a site: anyone can register one that holds it.
+    csp = mandatory.RULES_BY_KEY["csp"]
+    assert csp.sites == ()
+    for domain in ("cspenterprises.com", "shop.cspenterprises.com", "csp-enterprises.com",
+                   "csp-enterprises.evil.example", "cspenterprises.evil.example", "csp.com", "enterprises.com", ""):
+        assert not mandatory.is_source_site(csp, domain), domain
+
+
+async def test_csp_enterprises_is_not_searched_and_is_said_to_be_unchecked(agent_provider) -> None:
+    # Whatever a search would say, there is none to say it.
+    agent_provider.replies["CSP Enterprises"] = grounded_reply(("CSP Enterprises", "csp-enterprises.evil.example", 9.0))
+    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE, LINE2])
+    assert len(agent_provider.prompts) == 4
+    assert not any("CSP" in prompt for prompt in agent_provider.prompts)
+    assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.sentences == [
+        CSP_NOT_CHECKED,
+        "AbilityOne does not list any of the items with a price on the open web "
+        "(checked by web search; listings behind a sign-in were not checked).",
+        "UNICOR does not list any of the items with a price on the open web "
+        "(checked by web search; listings behind a sign-in were not checked).",
+    ]
+    assert result.notes == result.sentences
+    assert not any("CSP Enterprises does not list" in s or "CSP Enterprises lists" in s for s in result.sentences)
+
+
+async def test_csp_enterprises_stays_unchecked_when_every_search_fails(agent_provider) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = RuntimeError("down")
+    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE])
+    assert result.outcome == "error:RuntimeError"
+    assert result.sentences == [CSP_NOT_CHECKED, FAILED.format(name="AbilityOne"), FAILED.format(name="UNICOR")]
+
+
+async def test_gsa_is_checked_on_gsa_advantage_and_named_so(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = grounded_reply(("GSA Advantage", "gsaadvantage.gov", 3.5))
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert [(f.rule_key, f.unit_price, f.reference) for f in result.findings] == [
+        ("gsa_os4", 3.5, "https://gsaadvantage.gov/")]
+    # What was looked at is GSA Advantage; the sentence does not claim more.
+    assert result.sentences[0] == "GSA Advantage lists the item with a price (checked by web search)."
+    assert result.notes == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+
+
+async def test_a_gsa_price_cited_elsewhere_on_gsa_is_unclear(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = grounded_reply(("GSA Advantage", "gsa.gov", 3.5))
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert result.findings == []
+    assert result.sentences[0] == UNCLEAR.format(name="GSA Advantage")
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(text="No reliable price found.")
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert result.sentences[0] == NOT_LISTED.format(name="GSA Advantage")
+
+
+async def test_a_purchase_that_could_not_be_read_says_which_rules_did_not_run(agent_provider) -> None:
+    result = await mandatory.check(agent_provider, None, [LINE])
+    assert len(agent_provider.prompts) == 2
+    assert result.sentences == [NOT_READ, NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+    assert result.notes == result.sentences
+    assert result.outcome == NO_ANSWER
+    # Still said when the rules that did run found the item.
+    agent_provider.replies[mandatory.MANDATORY_TASK] = grounded_reply(
+        ("AbilityOne", "abilityone.gov", 5.0), ("UNICOR", "unicor.gov", 6.0))
+    result = await mandatory.check(agent_provider, None, [LINE])
+    assert result.outcome == OK and result.notes == [NOT_READ]
+    assert result.sentences[0] == NOT_READ and len(result.sentences) == 3
+
+
+async def test_a_purchase_that_was_read_leaves_no_sentence_for_a_rule_that_does_not_apply(agent_provider) -> None:
+    for reading in (READ, _reading(is_office_supplies=True), _reading(is_it_hardware=True)):
+        result = await mandatory.check(agent_provider, reading, [LINE])
+        assert NOT_READ not in result.sentences and NOT_READ not in result.notes
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
 
 
 def test_prompt_names_the_source_and_fences_the_item() -> None:
@@ -106,7 +189,7 @@ def test_item_text_is_cleaned_and_cannot_close_its_block() -> None:
 
 async def test_a_listing_on_the_sources_own_site_is_a_finding(agent_provider) -> None:
     agent_provider.replies["Mandatory source to check: AbilityOne"] = grounded_reply(("AbilityOne", "abilityone.gov", 395.0))
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert [(f.rule_key, f.source, f.line_id, f.unit_price, f.reference) for f in result.findings] == [
         ("abilityone", "AbilityOne", "l1", 395.0, "https://abilityone.gov/")]
     assert result.outcome == OK
@@ -119,7 +202,7 @@ async def test_a_listing_on_the_sources_own_site_is_a_finding(agent_provider) ->
 
 async def test_a_listing_on_another_site_is_not_the_source(agent_provider) -> None:
     agent_provider.replies["Mandatory source to check: AbilityOne"] = grounded_reply(("Amazon", "amazon.com", 300.0))
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     # A price somewhere else says nothing about the source itself.
     assert result.sentences == [UNCLEAR.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
@@ -130,14 +213,14 @@ async def test_the_sources_name_on_another_site_is_not_the_source(agent_provider
     # What the model calls the seller counts for nothing: only where the search cites the price.
     agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(
         ("UNICOR", "unicorn-deals.com", 300.0), ("UNICOR", "amazon.com", 280.0))
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     assert result.notes == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 async def test_a_price_the_search_ties_to_no_page_is_not_a_finding(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     # The model said yes and the search backed nothing: that is not "no".
     assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
@@ -146,7 +229,7 @@ async def test_a_price_the_search_ties_to_no_page_is_not_a_finding(agent_provide
 async def test_the_first_price_on_the_sources_own_site_is_the_one_kept(agent_provider) -> None:
     agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(
         ("CDW", "cdw.com", 1.0), ("UNICOR", "unicor.gov", 250.0))
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert [(f.rule_key, f.unit_price, f.reference) for f in result.findings] == [
         ("unicor", 250.0, "https://unicor.gov/")]
 
@@ -158,7 +241,7 @@ async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price:
     reply.text = sentence
     reply.supports[0].text = sentence
     agent_provider.replies[mandatory.MANDATORY_TASK] = reply
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
@@ -170,7 +253,7 @@ async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypat
     source = SimpleNamespace(unit_price=price, reference="https://unicor.gov/item")
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     assert not any("does not list" in s for s in result.sentences)
 
@@ -185,7 +268,7 @@ async def test_only_a_plain_web_address_on_the_sources_site_is_returned(agent_pr
     source = SimpleNamespace(unit_price=5.0, reference=reference)
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == []
     assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
@@ -194,7 +277,7 @@ async def test_a_plain_web_address_is_returned_as_it_was_found(agent_provider, m
     sources = [SimpleNamespace(unit_price=5, reference="http://www.unicor.gov/item?id=1")]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert [(f.rule_key, f.unit_price, f.reference) for f in result.findings] == [
         ("unicor", 5.0, "http://www.unicor.gov/item?id=1")]
     assert all(type(f.unit_price) is float for f in result.findings)
@@ -204,7 +287,7 @@ async def test_an_address_too_long_to_keep_becomes_the_sites_front_page(agent_pr
     sources = [SimpleNamespace(unit_price=5.0, reference="https://shop.unicor.gov/" + "a" * 5000)]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert [f.reference for f in result.findings] == ["https://shop.unicor.gov/"]
 
 
@@ -256,7 +339,7 @@ def test_no_outcome_sentence_says_not_listed_unless_a_search_said_so() -> None:
 
 def test_the_longest_outcome_sentence_fits_what_step_6_keeps_of_one() -> None:
     from app.preparation import reasonable
-    longest = max(len(rule.name) for rule in mandatory.RULES)
+    longest = max(len(rule.said) for rule in mandatory.RULES)
     sentence = mandatory.outcome_sentence("X" * longest, 1000, 250, 250, 250)
     assert len(sentence) <= reasonable.MAX_SENTENCE
 
@@ -285,7 +368,7 @@ def test_only_the_whole_nothing_found_sentence_says_nothing_was_found() -> None:
 ])
 async def test_a_reply_that_settles_nothing_is_unclear_not_absent(agent_provider, text: str) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=text)
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     assert result.sentences == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
     assert result.notes == result.sentences
@@ -296,14 +379,14 @@ async def test_the_sources_own_price_after_three_others_is_unclear_not_absent(ag
     agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(
         ("CDW", "cdw.com", 1.0), ("Newegg", "newegg.com", 2.0), ("Staples", "staples.com", 3.0),
         ("UNICOR", "unicor.gov", 4.0))
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == []
     assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 async def test_only_the_nothing_found_sentence_is_reported_as_not_listed(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=" no reliable price found\n")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.outcome == NO_ANSWER
     assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
     assert result.notes == result.sentences
@@ -311,7 +394,7 @@ async def test_only_the_nothing_found_sentence_is_reported_as_not_listed(agent_p
 
 async def test_an_unreadable_reply_is_unclear_and_not_an_error(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="I could not tell.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
     assert not any("does not list" in s for s in result.sentences)
 
@@ -320,7 +403,7 @@ async def test_an_unreadable_reply_is_logged_by_its_length_only(agent_provider, 
     reply = "I could not tell: the label printer page asked me to sign in."
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=reply)
     with caplog.at_level("DEBUG"):
-        await mandatory.check(agent_provider, None, [LINE])
+        await mandatory.check(agent_provider, READ, [LINE])
     assert f"({len(reply)} characters)" in caplog.text
     assert "printer" not in caplog.text and "sign in" not in caplog.text
 
@@ -329,7 +412,7 @@ async def test_an_unreadable_reply_is_logged_by_its_length_only(agent_provider, 
                                    SearchResult(text=b"UNICOR lists it at $5.00 per unit.")])
 async def test_a_reply_that_is_not_a_search_result_is_an_error_not_a_crash(agent_provider, reply: object) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = reply
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == []
     assert result.outcome.startswith("error:")
     assert result.sentences[0] == "AbilityOne could not be checked: the web search failed."
@@ -338,7 +421,7 @@ async def test_a_reply_that_is_not_a_search_result_is_an_error_not_a_crash(agent
 async def test_every_search_failing_is_an_error_logged_by_type(agent_provider, caplog) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = RuntimeError("secret prompt text")
     with caplog.at_level("DEBUG"):
-        result = await mandatory.check(agent_provider, None, [LINE])
+        result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.outcome == "error:RuntimeError"
     assert result.sentences == [
         "AbilityOne could not be checked: the web search failed.",
@@ -352,7 +435,7 @@ async def test_every_search_failing_is_an_error_logged_by_type(agent_provider, c
 
 async def test_some_items_listed(agent_provider) -> None:
     agent_provider.replies["Label rolls"] = grounded_reply(("UNICOR", "unicor.gov", 2.5))
-    result = await mandatory.check(agent_provider, None, [LINE, LINE2])
+    result = await mandatory.check(agent_provider, READ, [LINE, LINE2])
     assert [(f.rule_key, f.line_id) for f in result.findings] == [("unicor", "l2")]
     assert result.sentences == [
         # UNICOR's price for the rolls says nothing about AbilityOne.
@@ -367,7 +450,7 @@ async def test_some_items_listed(agent_provider) -> None:
 
 async def test_some_items_unclear(agent_provider) -> None:
     agent_provider.replies["Label rolls"] = SearchResult(text="Maybe.")
-    result = await mandatory.check(agent_provider, None, [LINE, LINE2])
+    result = await mandatory.check(agent_provider, READ, [LINE, LINE2])
     assert result.outcome == NO_ANSWER and result.findings == []
     assert result.sentences == [
         f"Of the 2 items, {name} does not list 1 with a price on the open web "
@@ -380,7 +463,7 @@ async def test_some_items_unclear(agent_provider) -> None:
 
 async def test_a_search_that_failed_is_not_reported_as_not_listed(agent_provider) -> None:
     agent_provider.replies["Label rolls"] = RuntimeError("down")
-    result = await mandatory.check(agent_provider, None, [LINE, LINE2])
+    result = await mandatory.check(agent_provider, READ, [LINE, LINE2])
     assert result.outcome == NO_ANSWER and result.findings == []
     assert result.sentences == [
         f"Of the 2 items, {name} does not list 1 with a price on the open web "
@@ -395,7 +478,7 @@ async def test_found_and_failed_together_say_both(agent_provider) -> None:
     agent_provider.replies["Mandatory source to check: AbilityOne"] = RuntimeError("down")
     agent_provider.replies["Label rolls"] = grounded_reply(("UNICOR", "unicor.gov", 2.5))
     agent_provider.replies["Thermal label printer"] = RuntimeError("down")
-    result = await mandatory.check(agent_provider, None, [LINE, LINE2])
+    result = await mandatory.check(agent_provider, READ, [LINE, LINE2])
     assert result.outcome == OK
     assert result.sentences == [
         "AbilityOne could not be checked: the web search failed.",
@@ -405,16 +488,16 @@ async def test_found_and_failed_together_say_both(agent_provider) -> None:
 
 
 async def test_one_search_per_rule_and_item(agent_provider) -> None:
-    await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE, LINE2])
+    await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE, LINE2])
     assert len(agent_provider.prompts) == 6
     assert sorted(agent_provider.prompts) == sorted(
         mandatory.build_prompt(mandatory.RULES_BY_KEY[key], line)
-        for key in ("csp", "abilityone", "unicor") for line in (LINE, LINE2))
+        for key in ("gsa_os4", "abilityone", "unicor") for line in (LINE, LINE2))
     assert agent_provider.json_prompts == []
 
 
 async def test_no_items_is_skipped(agent_provider) -> None:
-    result = await mandatory.check(agent_provider, None, [])
+    result = await mandatory.check(agent_provider, READ, [])
     assert result.outcome == SKIPPED and agent_provider.prompts == []
     assert (result.findings, result.sentences, result.notes) == ([], [], [])
 
@@ -455,7 +538,7 @@ class _Hung(FakeAgentProvider):
 async def test_a_search_that_hangs_is_given_up_on(monkeypatch) -> None:
     monkeypatch.setattr(mandatory, "SEARCH_TIMEOUT_SECONDS", 0.01)
     provider = _Hung()
-    result = await asyncio.wait_for(mandatory.check(provider, None, [LINE, LINE2]), 5)
+    result = await asyncio.wait_for(mandatory.check(provider, READ, [LINE, LINE2]), 5)
     assert len(provider.prompts) == 4
     assert result.outcome == "error:TimeoutError"
     assert result.notes == [
@@ -467,7 +550,7 @@ async def test_a_search_that_hangs_is_given_up_on(monkeypatch) -> None:
 async def test_each_search_is_given_an_http_limit_shorter_than_the_wait_for_it(agent_provider) -> None:
     # A hung search must end before this step stops waiting for it, or its worker
     # thread is still held when the next search wants one.
-    await mandatory.check(agent_provider, None, [LINE, LINE2])
+    await mandatory.check(agent_provider, READ, [LINE, LINE2])
     assert agent_provider.http_timeouts == [mandatory.SEARCH_HTTP_TIMEOUT_SECONDS] * 4
     assert 0 < mandatory.SEARCH_HTTP_TIMEOUT_SECONDS == 55 < mandatory.SEARCH_TIMEOUT_SECONDS
 
@@ -482,5 +565,5 @@ async def test_reading_a_reply_fails_without_ending_the_step(agent_provider, mon
         raise ValueError("secret reply text")
     monkeypatch.setattr(mandatory, "build_sources", broken)
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
-    result = await mandatory.check(agent_provider, None, [LINE])
+    result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.outcome == "error:ValueError"

@@ -14,7 +14,6 @@ is worded as unclear, never as absence.
 import asyncio
 import enum
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -28,7 +27,6 @@ from app.research.findings import (
     ResearchContext,
     UnreadableReply,
     build_sources,
-    names_site,
     site_of,
 )
 from app.research.prompt import SENTENCE_FORM, item_block
@@ -64,25 +62,40 @@ def _every_item(reading: Reading | None) -> bool:
 @dataclass(frozen=True)
 class MandatoryRule:
     key: str
-    # As the requestor reads it, and as the prompt names it.
+    # The rule as the requestor knows it, and as the prompt names it.
     name: str
     # One line for the prompt: what the source is.
     about: str
-    # Sites that are this source. With none known, a site whose name holds
-    # the whole of the source's name counts.
+    # The sites that are this source, and nothing else is: a site is never
+    # taken for the source by its name. With none, the source cannot be
+    # checked by web search and is not searched for.
     sites: tuple[str, ...]
     applies: Callable[[Reading | None], bool]
+    # Whether ``applies`` needs the purchase to have been read (step 2).
+    needs_reading: bool = False
+    # What the outcome sentences call what was looked at, when that is not
+    # the rule's own name.
+    site_name: str | None = None
+
+    @property
+    def said(self) -> str:
+        return self.site_name or self.name
 
 
 RULES: tuple[MandatoryRule, ...] = (
+    # Checked on GSA Advantage only, where the prices are published; the rest
+    # of gsa.gov is not a listing. The sentences say "GSA Advantage": a price
+    # there is what was seen, not which agreement it is sold under.
     MandatoryRule("gsa_os4", "GSA OS4",
                   "the GSA Office Supplies 4 blanket purchase agreements, sold through GSA Advantage",
-                  ("gsaadvantage.gov", "gsa.gov"), _office_supplies),
-    # The DOC enterprise source for IT hardware. Its web domain was not confirmed
-    # while planning, so it is recognised by name only; add the domain when known.
+                  ("gsaadvantage.gov",), _office_supplies, needs_reading=True, site_name="GSA Advantage"),
+    # The DOC enterprise source for IT hardware. Its web domain is not
+    # confirmed, and a site that merely holds the name could be anyone's, so
+    # it is not searched for: the requestor is told to check it directly. Add
+    # the domain here once the budget team has confirmed it.
     MandatoryRule("csp", "CSP Enterprises",
                   "the Department of Commerce enterprise source for IT hardware",
-                  (), _it_hardware),
+                  (), _it_hardware, needs_reading=True),
     MandatoryRule("abilityone", "AbilityOne",
                   "the AbilityOne Program, products made by people who are blind or have significant disabilities",
                   ("abilityone.gov", "abilityone.com", "abilityone.org"), _every_item),
@@ -131,10 +144,12 @@ class MandatoryFinding:
 @dataclass
 class MandatoryResult:
     findings: list[MandatoryFinding]
-    # One sentence per rule that applied, for step 6.
+    # One sentence per rule that applied, searched or not, for step 6; and
+    # before them one for the rules that could not be decided, when the
+    # purchase was not read.
     sentences: list[str]
-    # The sentences of rules that did not list every item (not listed, unclear
-    # or not checked): each becomes a note flag.
+    # The sentences that do not say every item is listed (not listed, unclear,
+    # not checked): each becomes a note flag.
     notes: list[str]
     outcome: str
 
@@ -143,21 +158,26 @@ def applicable_rules(reading: Reading | None) -> list[MandatoryRule]:
     return [rule for rule in RULES if rule.applies(reading)]
 
 
-def _letters(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", text.lower())
-
-
 def is_source_site(rule: MandatoryRule, domain: str) -> bool:
     """Whether ``domain`` (as app.research.findings.site_of gives it) is the source's own site.
 
-    The research's name check alone is too wide for this: it takes a part of
-    a name for the name, so "one.com" would be AbilityOne's and "unicorn.com"
-    UNICOR's. A source with known sites is those sites and nothing else.
+    Only a known site or a subdomain of one. A name decides nothing: the
+    research's name check takes a part of a name for the name ("one.com"
+    would be AbilityOne's), and a site that holds the whole name can be
+    registered by anyone.
     """
-    if rule.sites:
-        return any(domain == site or domain.endswith("." + site) for site in rule.sites)
-    name = _letters(rule.name)
-    return names_site(rule.name, domain) and any(name in _letters(label) for label in domain.split(".")[:-1])
+    return any(domain == site or domain.endswith("." + site) for site in rule.sites)
+
+
+def not_searchable_sentence(rule: MandatoryRule) -> str:
+    """For a rule that applies and has no confirmed site to search."""
+    return f"{rule.said} could not be checked by web search; check it directly."
+
+
+def not_read_sentence() -> str:
+    """For the rules that could not be decided because the purchase was not read."""
+    names = [rule.name for rule in RULES if rule.needs_reading]
+    return f"{' and '.join(names)} were not checked: the purchase could not be read."
 
 
 def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
@@ -297,11 +317,15 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
 async def check(
     provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine]
 ) -> MandatoryResult:
-    """Every applicable rule for every item, a few searches at a time. Never raises."""
-    rules = applicable_rules(reading)
-    pairs = [(rule, line) for rule in rules for line in lines]
-    if not pairs:
+    """Every applicable rule for every item, a few searches at a time. Never raises.
+
+    Every rule that applies leaves a sentence, searched or not, and so do the
+    rules that could not be decided because there is no reading.
+    """
+    if not lines:
         return MandatoryResult([], [], [], SKIPPED)
+    rules = applicable_rules(reading)
+    pairs = [(rule, line) for rule in rules if rule.sites for line in lines]
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
 
     async def one(rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
@@ -312,18 +336,25 @@ async def check(
     findings: list[MandatoryFinding] = []
     sentences: list[str] = []
     notes: list[str] = []
+    if reading is None:
+        sentences.append(not_read_sentence())
+        notes.append(not_read_sentence())
     for rule in rules:
+        if not rule.sites:
+            sentences.append(not_searchable_sentence(rule))
+            notes.append(not_searchable_sentence(rule))
+            continue
         mine = [result for (r, _), result in zip(pairs, results, strict=True) if r is rule]
         found = [result for result in mine if isinstance(result, MandatoryFinding)]
         failed = [result for result in mine if isinstance(result, Exception)]
         unclear = [result for result in mine if result is _Answer.UNCLEAR]
         findings.extend(found)
-        sentence = outcome_sentence(rule.name, len(lines), len(found), len(unclear), len(failed))
+        sentence = outcome_sentence(rule.said, len(lines), len(found), len(unclear), len(failed))
         sentences.append(sentence)
         if len(found) < len(lines):
             notes.append(sentence)
     errors = [result for result in results if isinstance(result, Exception)]
-    if len(errors) == len(results):
+    if errors and len(errors) == len(results):
         outcome = error_outcome(errors[0])
     else:
         outcome = OK if findings else NO_ANSWER
