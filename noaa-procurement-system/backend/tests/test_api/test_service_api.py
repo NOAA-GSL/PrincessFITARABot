@@ -923,3 +923,142 @@ def test_the_route_guard_itself_applies_the_same_rule(on: None, monkeypatch: pyt
         with pytest.raises(HTTPException) as refused:
             service.require_service(sent, settings)
         assert refused.value.status_code == status
+
+
+# ── what a body may hold ────────────────────────────────────────────────────
+
+LIMIT = 64 * 1024
+
+
+def _padded(size: int) -> bytes:
+    """A valid body of exactly ``size`` bytes: JSON may be followed by white space."""
+    body = json.dumps(NEW).encode()
+    return body + b" " * (size - len(body))
+
+
+def test_a_body_at_the_limit_is_read_and_one_byte_more_is_413(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    over = client.post("/api/service/intakes", content=_padded(LIMIT + 1), headers=TOKEN)
+    assert over.status_code == 413 and len(over.content) < 200
+    assert not list((temp_output_dir / "sessions").iterdir())
+    assert client.post("/api/service/intakes", content=_padded(LIMIT), headers=TOKEN).status_code == 200
+
+
+def test_a_body_with_no_declared_length_is_cut_off_at_the_limit(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    def pieces(total: int):
+        body = _padded(total)
+        for start in range(0, total, 4096):
+            yield body[start:start + 4096]
+
+    sent = client.build_request("POST", "/api/service/intakes", content=pieces(LIMIT + 1), headers=TOKEN)
+    assert "content-length" not in sent.headers
+    assert client.send(sent).status_code == 413
+    assert not list((temp_output_dir / "sessions").iterdir())
+    assert client.post("/api/service/intakes", content=pieces(LIMIT), headers=TOKEN).status_code == 200
+
+
+class _Sent:
+    """A request as the body reader sees it: headers, and the body arriving in pieces."""
+
+    def __init__(self, pieces: list[bytes], declared: str | None) -> None:
+        self.headers = {} if declared is None else {"content-length": declared}
+        self.pieces, self.read = pieces, 0
+
+    async def stream(self):
+        for piece in self.pieces:
+            self.read += len(piece)
+            yield piece
+
+
+@pytest.mark.parametrize("declared", ["10", None, "0", "nonsense", "-5", ""])
+def test_the_read_is_capped_whatever_length_was_declared(declared: str | None) -> None:
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.routes import service
+
+    sent = _Sent([b" " * 8192] * 64, declared)           # eight times the limit
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(service._body(sent))
+    assert refused.value.status_code == 413
+    assert sent.read <= LIMIT + 8192                      # stopped at the first piece past the limit
+
+
+@pytest.mark.parametrize("declared", [str(LIMIT + 1), "99999999999999999999999999", "9" * 5000])
+def test_a_declared_length_over_the_limit_is_refused_before_anything_is_read(declared: str) -> None:
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.routes import service
+
+    sent = _Sent([json.dumps(NEW).encode()], declared)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(service._body(sent))
+    assert refused.value.status_code == 413 and sent.read == 0
+
+
+def test_the_token_still_comes_before_the_size(client: TestClient, on: None) -> None:
+    assert client.post("/api/service/intakes", content=_padded(LIMIT + 1)).status_code == 401
+
+
+@pytest.mark.parametrize("owner", [
+    "ann@noaa.gov.", "ann@noaa..gov", "ann..lee@noaa.gov", "..@noaa.gov", 'a"b@noaa.gov', '"ann"@noaa.gov',
+    "ánn@noaa.gov", "ann@nöaa.gov", "ann@noaa.gov\x7f", "ann\x01@noaa.gov", "ann\x00@noaa.gov", "ann@noaa\u200b.gov",
+    "ann\u00a0lee@noaa.gov", "ａnn@noaa.gov", "ann\u2028@noaa.gov", "ann\tlee@noaa.gov",
+])
+def test_an_owner_address_is_plain_printable_ascii(client: TestClient, on: None, temp_output_dir: Path, owner: str) -> None:
+    r = client.post("/api/service/intakes", json={**NEW, "owner_email": owner}, headers=TOKEN)
+    assert r.status_code == 422
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+@pytest.mark.parametrize("owner", ["o'brien+card@sub.noaa.gov", "a.b_c-d@noaa.gov", " Ann.Lee@NOAA.gov ", "x!#$%&*/=?^`{|}~@noaa.gov"])
+def test_ordinary_owner_addresses_are_still_accepted(client: TestClient, on: None, temp_output_dir: Path, owner: str) -> None:
+    assert client.post("/api/service/intakes", json={**NEW, "owner_email": owner}, headers=TOKEN).status_code == 200
+    assert json.loads((temp_output_dir / INTAKE_FILE).read_text())["owner_email"] == owner.strip().lower()
+
+
+@pytest.mark.parametrize("name", ["Lap\x00tops", "\x1b[31mLaptops", "Laptops\x7f", "Lap\rtops", "Lap\r\ntops", "\x08Laptops",
+                                  "Lap\x0btops", "Lap\x0ctops", "Lap\x1ftops", "Lap\x01tops"])
+def test_a_name_with_control_characters_is_422(client: TestClient, on: None, temp_output_dir: Path, name: str) -> None:
+    r = client.post("/api/service/intakes", json={**NEW, "procurement_name": name}, headers=TOKEN)
+    assert r.status_code == 422
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+@pytest.mark.parametrize("name", ["Laptops\tfor the field", "Laptops\nsecond line", "Câbles — 3 m", "ラップトップ"])
+def test_a_name_may_hold_tabs_line_feeds_and_any_letters(client: TestClient, on: None, temp_output_dir: Path, name: str) -> None:
+    assert client.post("/api/service/intakes", json={**NEW, "procurement_name": name}, headers=TOKEN).status_code == 200
+    assert json.loads((temp_output_dir / INTAKE_FILE).read_text())["procurement_name"] == name
+
+
+# ── a record that lists a file twice ────────────────────────────────────────
+
+def test_a_file_listed_twice_is_reported_once_and_the_first_record_wins(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    url = "/api/files/packages/pkg-PROC-2026-0001/son.pdf"
+    listed = [_doc("son.pdf", url, name="Statement of Need"), _doc("son.pdf", url, name="A second record"),
+              _doc("igce.pdf", "/api/files/packages/pkg-PROC-2026-0001/igce.pdf", name="IGCE"),
+              {**_doc("son.pdf", url, name="A third"), "file_type": "docx"}]
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _package(temp_output_dir, documents=listed)
+    (pkg / "igce.pdf").write_bytes(b"%PDF-1.4 estimate")
+    documents = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["documents"]
+    assert [(d["name"], d["filename"], d["file_type"]) for d in documents] == [
+        ("Statement of Need", "son.pdf", "pdf"), ("IGCE", "igce.pdf", "pdf")]
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 200
+
+
+def test_a_record_that_cannot_be_served_does_not_take_the_name_from_one_that_can(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    listed = [_doc("son.pdf", "/api/files/packages/pkg-OTHER/son.pdf", name="Elsewhere"),
+              _doc("son.pdf", "/api/files/packages/pkg-PROC-2026-0001/son.pdf", name="Statement of Need")]
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _package(temp_output_dir, documents=listed)
+    documents = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["documents"]
+    assert [d["name"] for d in documents] == ["Statement of Need"]

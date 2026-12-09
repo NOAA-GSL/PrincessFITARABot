@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 # to one plain path segment. Matched whole: "$" alone would let a trailing newline by.
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 EMAIL = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+# An owner's address is compared with what the sign-in proxy sends and is shown on
+# pages: visible ASCII only (no look-alike letters, no invisible characters), no quote.
+EMAIL_TEXT = re.compile(r"[!#-~]+")
+# Tab and line feed are ordinary in typed text; no other control character is.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+MAX_BODY = 64 * 1024
 # Visible ASCII without the backslash: no spaces, line breaks or other control characters.
 URL_TEXT = re.compile(r"[\x21-\x5b\x5d-\x7e]{1,2000}")
 # A prefix pins the site only when it names scheme and host and ends the host with "/".
@@ -142,7 +148,8 @@ class ServiceIntake(BaseModel):
     @classmethod
     def _owner(cls, value: str) -> str:
         value = value.strip().lower()
-        if len(value) > 254 or not EMAIL.fullmatch(value):
+        if (len(value) > 254 or not EMAIL_TEXT.fullmatch(value) or not EMAIL.fullmatch(value)
+                or ".." in value or value.endswith(".")):
             raise ValueError("Not an email address.")
         return value
 
@@ -151,6 +158,8 @@ class ServiceIntake(BaseModel):
     def _name(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("A name is needed.")
+        if CONTROL.search(value):
+            raise ValueError("Control characters are not allowed.")
         return value
 
     @field_validator("estimated_value", mode="before")
@@ -179,10 +188,21 @@ class ServiceIntake(BaseModel):
 async def _body(request: Request) -> ServiceIntake:
     """The request body, read here so that it is read only after the token has been accepted.
 
-    A refusal names the fields at fault without repeating what was sent.
+    No more than MAX_BODY bytes are taken in: a larger length is refused as
+    declared, and the read stops at the limit whatever was declared. A refusal
+    names the fields at fault without repeating what was sent.
     """
+    too_large = HTTPException(status_code=413, detail="The body is too large.")
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdigit() and (len(declared) > 12 or int(declared) > MAX_BODY):
+        raise too_large
+    received = bytearray()
+    async for chunk in request.stream():
+        received += chunk
+        if len(received) > MAX_BODY:
+            raise too_large
     try:
-        payload = json.loads(await request.body())
+        payload = json.loads(bytes(received))
     except (ValueError, RecursionError):
         raise HTTPException(status_code=422, detail="The body is not JSON.") from None
     try:
@@ -335,10 +355,12 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[t
               and "\x00" not in d["filename"]]
     base = Path(settings.OUTPUT_DIR).resolve()
     folder = package_dir.resolve()
-    out = []
+    out: list[tuple[dict, Path]] = []
+    seen: set[str] = set()
     for doc in documents_for_zip(usable):
         name = doc["filename"]
-        if name.startswith(".") or name == "package.json":
+        # A name is reported once: the first record that can be served has it.
+        if name.startswith(".") or name == "package.json" or name in seen:
             continue
         try:
             path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
@@ -346,6 +368,7 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> list[t
         except (OSError, ValueError):       # a NUL or an over-long name in the record
             continue
         if inside:
+            seen.add(name)
             out.append((doc, path))
     return out
 
