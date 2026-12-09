@@ -928,3 +928,121 @@ async def test_a_run_that_cannot_store_its_result_does_not_raise(ready_to_run: P
     monkeypatch.setattr(runner, "_finish", broken)
     await runner.run(ready_to_run, REF, "run-1", BRIEF)
     assert store.load(ready_to_run, REF).status == "pending"
+
+
+# ── what the answers and their reasons say ───────────────────────────────────
+
+async def test_an_unsettled_not_it_carries_the_reading_s_own_reason(ready_to_run: Path, preparing: FakeAgentProvider,
+                                                                   fake_filler: FillerSpy) -> None:
+    answer_everything(preparing, NOT_IT)
+    prep = await run(ready_to_run)
+    assert (prep.result["answers"]["is_it"], prep.result["answers"]["sec508"]) == ("No", "Not applicable")
+    # Nothing was read as hardware: the reason is the reading's, not "it was read as computer hardware".
+    assert prep.result["reasons"]["is_it"] == "A stapler is not IT."
+    assert read_intake(ready_to_run)["is_it_purchase"] is False
+
+
+HARDWARE_NOT_IT = {**READ, "is_it": False, "is_it_reason": "Not software."}
+
+
+async def test_a_settled_not_it_beside_a_reading_of_hardware_is_a_note(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    # The reading said "not IT" and "hardware": hardware counts as IT, so the two answers differ.
+    answer_everything(preparing, HARDWARE_NOT_IT)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00", is_it_purchase=False))
+    assert prep.result["answers"]["is_it"] == "No"
+    assert runner.IT_DISAGREES.format(settled="not an IT", read="an IT") in notes(prep)
+
+
+async def test_a_settled_it_beside_a_reading_of_hardware_raises_no_note(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing, HARDWARE_NOT_IT)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00", is_it_purchase=True))
+    assert not [text for text in notes(prep) if "A person answered" in text]
+
+
+def _one_row(tmp_path: Path, link: str, site: str) -> runner._Run:
+    lines = [_line("a", ("cdwg.com", 5.0))]
+    row = vendor.PriceRow("site:" + site, site, "Open market", link, {"a": 5.0}, chosen=True, site=site)
+    state = _hand_run(tmp_path)
+    runner._apply_prices(state, lines, [row], row, mandatory.MandatoryResult([], [], [], "no_answer"))
+    return state
+
+
+def test_a_marketplace_is_told_by_the_site_of_the_row_and_by_the_page_of_its_link(tmp_path: Path) -> None:
+    amazon = {"kind": "third_party", "text": runner.THIRD_PARTY.format(name="Amazon Marketplace")}
+    by_site = _one_row(tmp_path, "", "amazon.com")
+    assert by_site.answers["third_party"] == "Yes" and amazon in by_site.flags
+    by_link = _one_row(tmp_path, "https://www.amazon.com/dp/B0", "seller.example")
+    assert by_link.answers["third_party"] == "Yes" and amazon in by_link.flags
+    neither = _one_row(tmp_path, "https://shop.seller.example/x", "seller.example")
+    assert neither.answers["third_party"] == "No" and neither.reasons["third_party"] == runner.THIRD_PARTY_REASON
+
+
+# ── what is cut to what the workflow app takes ───────────────────────────────
+
+async def test_a_long_model_name_is_cut(ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    preparing.model_name = "m" * 500
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.result["model"] == "m" * runner.MAX_MODEL_NAME and runner.MAX_MODEL_NAME == 100
+
+
+@pytest.mark.parametrize(("setting", "asked"), [(500, 50), (50, 50), (7, 7)])
+async def test_no_more_items_are_asked_for_than_the_workflow_app_takes_rows(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        setting: int, asked: int) -> None:
+    monkeypatch.setattr(get_settings(), "PREPARATION_MAX_ITEMS", setting)
+    most: list[int] = []
+
+    async def itemised(provider: object, what: str, limit: int) -> itemise.ItemiseResult:
+        most.append(limit)
+        return itemise.ItemiseResult(itemise.fallback(what), "ok", 1)
+
+    monkeypatch.setattr(itemise, "itemise", itemised)
+    await run(ready_to_run)
+    assert most == [asked] and runner.MAX_ROWS == 50
+
+
+async def test_a_long_label_in_a_flag_is_cut_so_that_the_flag_is_shown_whole(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    long = "Label " + "x" * 1500
+    brief = Brief(what=WHAT, why="Why.", estimated_cost="420.00", prohibited_items=(long,),
+                  extra_approvals=(("atypical", long),))
+    answer_everything(preparing, {**READ, "prohibited": [1], "extra_approvals": ["atypical"]})
+    prep = await run(ready_to_run, brief=brief)
+    flags = {flag["kind"]: flag["text"] for flag in prep.result["flags"]}
+    assert flags["prohibited"] == runner.PROHIBITED.format(label=long[:runner.MAX_LABEL_IN_FLAG])
+    assert flags["extra_approval"] == runner.EXTRA_APPROVAL.format(label=long[:runner.MAX_LABEL_IN_FLAG])
+    assert all(len(flag["text"]) <= runner.MAX_FLAG_TEXT for flag in prep.result["flags"])
+
+
+# ── the result is stored only by the run the preparation belongs to ──────────
+
+def test_a_result_is_not_stored_under_another_run_or_without_a_preparation(ready_to_run: Path) -> None:
+    write_pending(ready_to_run, "newer")
+    before = store.load(ready_to_run, REF)
+    runner._finish(ready_to_run, REF, "run-1", [], {"schema": 1}, None)
+    runner._finish(ready_to_run, REF, "run-1", [], None, STOPPED)
+    assert store.load(ready_to_run, REF) == before
+    store.delete(ready_to_run, REF)
+    runner._finish(ready_to_run, REF, "run-1", [], {"schema": 1}, None)
+    assert store.load(ready_to_run, REF) is None
+    # ...and is stored under its own.
+    write_pending(ready_to_run, "run-1")
+    runner._finish(ready_to_run, REF, "run-1", [], {"schema": 1}, None)
+    assert (store.load(ready_to_run, REF).status, store.load(ready_to_run, REF).result) == ("ready", {"schema": 1})
+
+
+# ── a check of the mandatory sources the run had to stop ─────────────────────
+
+def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> None:
+    stopped = runner._not_checked(None, "error:TimeoutError")
+    assert stopped.sentences[0] == mandatory.not_read_sentence() and stopped.notes == stopped.sentences
+    assert stopped.sentences[-1] == mandatory.out_of_time_sentence(
+        [rule for rule in mandatory.applicable_rules(None) if rule.sites])
+    assert (stopped.findings, stopped.outcome, stopped.cut) == ([], "error:TimeoutError", True)
+    read = reading.Reading(kind="Supplies", kind_reason="r", is_it=True, is_it_reason="r", is_property=False,
+                           is_property_reason="r", is_office_supplies=False, is_it_hardware=True,
+                           prohibited=[], extra_approvals=[])
+    assert mandatory.not_read_sentence() not in runner._not_checked(read, "error:TimeoutError").sentences

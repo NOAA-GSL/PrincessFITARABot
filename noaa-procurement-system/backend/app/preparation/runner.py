@@ -280,7 +280,10 @@ def _apply_reading(run: _Run, read: reading.ReadResult) -> bool | None:
         if settled is not None:
             run.reasons["is_it"] = IT_SETTLED_REASON
         else:
-            run.reasons["is_it"] = found.is_it_reason if found.is_it else IT_HARDWARE_REASON
+            # The reading's own reason for its answer; the hardware reason only where "not IT" was
+            # overridden because the purchase was read as hardware.
+            overridden = found.is_it_hardware and not found.is_it
+            run.reasons["is_it"] = IT_HARDWARE_REASON if overridden else found.is_it_reason
     if found is None:
         run.note(NOT_READ if settled is None else NOT_READ_IT_SETTLED)
         return is_it
