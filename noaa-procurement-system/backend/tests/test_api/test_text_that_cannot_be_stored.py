@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from pydantic_core import PydanticSerializationError
 
 from app import defaults as defaults_module
 from app import errors
@@ -158,6 +159,44 @@ def test_reading_such_a_record_alone_is_a_plain_refusal(quiet: TestClient, out: 
     assert quiet.delete("/api/intake/PR-BAD").status_code == 200
 
 
+def test_the_package_list_leaves_out_a_record_it_cannot_show_and_logs_its_id_only(
+    quiet: TestClient, out: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for package_id, name in (("pkg-PR-1", "Laptops"), ("pkg-PR-BAD", S)):
+        folder = out / "packages" / package_id
+        folder.mkdir()
+        (folder / "package.json").write_text(json.dumps({
+            "id": package_id, "intake_id": package_id[4:], "requisition_number": package_id[4:],
+            "procurement_name": name, "status": "completed", "documents": [], "created_at": "2026-12-02T00:00:00",
+            "validation_warnings": ["Secret warning"]}))
+    with caplog.at_level(logging.WARNING):
+        r = quiet.get("/api/packages")
+    assert r.status_code == 200, r.text
+    assert [p["id"] for p in r.json()["packages"]] == ["pkg-PR-1"] and r.json()["total"] == 1
+    assert "pkg-PR-BAD" in caplog.text
+    assert "Secret warning" not in caplog.text and "Laptops" not in caplog.text and "ud800" not in caplog.text
+    # Reading it alone is a plain refusal, and it can still be removed.
+    alone = quiet.get("/api/packages/pkg-PR-BAD")
+    assert 400 <= alone.status_code < 500 and isinstance(alone.json()["detail"], str)
+    assert quiet.delete("/api/packages/pkg-PR-BAD").status_code == 200
+
+
+def test_the_quote_list_leaves_out_a_record_it_cannot_show_and_logs_its_id_only(
+    quiet: TestClient, made: dict[str, str], out: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (out / "quote-analysis" / "0000bad0.json").write_text(json.dumps({
+        "quote_id": "0000bad0", "status": "completed", "intake_id": "PR-1", "filename": "q.pdf",
+        "extracted_data": {"vendor_name": S, "quote_number": "Secret number"}}))
+    with caplog.at_level(logging.WARNING):
+        r = quiet.get("/api/quotes", params={"intake_id": "PR-1"})
+    assert r.status_code == 200, r.text
+    assert [q["quote_id"] for q in r.json()["quotes"]] == [made["quote"]] and r.json()["total"] == 1
+    assert "0000bad0" in caplog.text
+    assert "Secret number" not in caplog.text and "ud800" not in caplog.text
+    alone = quiet.get("/api/quotes/0000bad0")
+    assert 400 <= alone.status_code < 500 and isinstance(alone.json()["detail"], str)
+
+
 # ── the handlers themselves, on an app of their own ─────────────────────────
 
 class _Body(BaseModel):
@@ -189,6 +228,17 @@ def small() -> TestClient:
     def encode() -> None:
         S.encode()
 
+    @small_app.get("/named/{name}")
+    def named(name: str) -> dict:
+        return {"name": S}
+
+    @small_app.get("/fault/{kind}")
+    def fault(kind: str) -> None:
+        """A mistake in the program, not text that cannot be written down."""
+        if kind == "codec":
+            "Secret caf\u00e9".encode("ascii")
+        raise PydanticSerializationError("Unable to serialize unknown type: <class 'Secret'>")
+
     return TestClient(small_app, raise_server_exceptions=False)
 
 
@@ -204,6 +254,31 @@ def test_an_answer_that_cannot_be_written_down_is_a_plain_refusal(small: TestCli
         r = small.get(url)
         assert 400 <= r.status_code < 500, r.text
         assert isinstance(r.json()["detail"], str)
+
+
+def test_such_an_answer_is_logged_by_its_kind_and_route_only(small: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+    for url, kind, route in (("/named/secret-name", "PydanticSerializationError", "/named/{name}"),
+                             ("/encode", "UnicodeEncodeError", "/encode")):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="app.errors"):
+            assert small.get(url).status_code == 422
+        said = [r.getMessage() for r in caplog.records if r.name == "app.errors"]
+        assert len(said) == 1 and kind in said[0] and f"GET {route}" in said[0], said
+        assert "secret-name" not in caplog.text and "ud800" not in caplog.text and "surrogate" not in caplog.text
+
+
+@pytest.mark.parametrize(("kind", "error"), [("codec", "UnicodeEncodeError"), ("type", "PydanticSerializationError")])
+def test_a_fault_of_the_same_kind_that_is_not_such_text_is_a_server_error_and_is_logged(
+    small: TestClient, caplog: pytest.LogCaptureFixture, kind: str, error: str
+) -> None:
+    """Only text that cannot be written down is the sender's to put right: anything else is not answered 422."""
+    with caplog.at_level(logging.WARNING, logger="app.errors"):
+        r = small.get(f"/fault/{kind}")
+    assert r.status_code == 500 and r.json() == {"detail": "Internal Server Error"}
+    said = [r for r in caplog.records if r.name == "app.errors"]
+    assert len(said) == 1 and said[0].levelno == logging.ERROR
+    assert error in said[0].getMessage() and "GET /fault/{kind}" in said[0].getMessage()
+    assert "Secret" not in caplog.text and "codec" not in caplog.text
 
 
 def test_a_validation_refusal_never_fails_on_what_it_would_repeat(small: TestClient) -> None:

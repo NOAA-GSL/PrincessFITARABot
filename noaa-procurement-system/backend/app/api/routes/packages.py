@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from app import identity, json_file, package_rules
 from app.config import Settings, get_settings
@@ -841,8 +842,13 @@ async def list_packages(
             pkg_data["vendor_name"] = vendor
             pkg_data["total_amount"] = total
             _merge_checklist(pkg_data, intake)
-            packages.append(PackageResponse(**pkg_data))
-        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            package = PackageResponse(**pkg_data)
+            # One record that cannot be sent (text that is not valid Unicode,
+            # stored before bodies were checked for it) must not fail the list.
+            package.model_dump_json().encode()
+            packages.append(package)
+        except (json.JSONDecodeError, KeyError, ValidationError, UnicodeEncodeError, PydanticSerializationError) as e:
+            # Type only, and the folder's name, which is the package's id.
             logger.warning("Skipping unreadable package %s (%s)", pkg_dir.name, type(e).__name__)
             continue
 

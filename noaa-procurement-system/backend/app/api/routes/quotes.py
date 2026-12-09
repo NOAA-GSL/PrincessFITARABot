@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from app import identity
 from app.config import Settings, get_settings
@@ -275,8 +276,12 @@ async def list_quotes(
             # A quote left under this number by an earlier owner is not the present owner's.
             if not identity.can_access(data, user, settings):
                 continue
-            quotes.append(QuoteAnalysisResponse(**data))
-        except (json.JSONDecodeError, KeyError, ValidationError) as e:
+            quote = QuoteAnalysisResponse(**data)
+            # One record that cannot be sent (text that is not valid Unicode,
+            # stored before bodies were checked for it) must not fail the list.
+            quote.model_dump_json().encode()
+            quotes.append(quote)
+        except (json.JSONDecodeError, KeyError, ValidationError, UnicodeEncodeError, PydanticSerializationError) as e:
             # Type and count only: a validation error's text repeats the quote's content.
             count = e.error_count() if isinstance(e, ValidationError) else 1
             logger.warning(
