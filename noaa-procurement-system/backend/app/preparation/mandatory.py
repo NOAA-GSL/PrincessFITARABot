@@ -7,7 +7,8 @@ These prices are shown as price sources; they do not enter the estimate.
 
 The sentences go into a purchase file, so a source is said not to list an
 item only when the reply to its search was the one sentence the prompt gives
-for that. Any other reply without a price that counts (nothing at all, prose,
+for that, and the search service itself reports that a search was made: a
+model can write that sentence without searching. Any other reply without a price that counts (nothing at all, prose,
 a price the search did not back, a price somewhere else) settles nothing and
 is worded as unclear, never as absence.
 """
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
-from app.llm.base import LLMProvider, SearchResult
+from app.llm.base import LLMProvider, SearchCitation, SearchResult
 from app.models.estimate import EstimateLine
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome
 from app.preparation.reading import Reading
@@ -212,6 +213,23 @@ def says_nothing_found(text: str) -> bool:
     return said in (wanted, wanted.removesuffix("."))
 
 
+def ran_a_search(result: SearchResult) -> bool:
+    """Whether the search service, not the model's text, shows that a web search was made for a reply.
+
+    Any of: the queries it ran, a page it read (a citation that names a
+    site), or the search suggestions it returns with a searched reply. None
+    of them is written by the model. Their absence does not prove that no
+    search ran; it means nothing shows that one did.
+    """
+    queries = result.search_queries
+    if isinstance(queries, list) and any(isinstance(query, str) and query.strip() for query in queries):
+        return True
+    if any(isinstance(citation, SearchCitation) and citation.domain for citation in result.citations or []):
+        return True
+    html = result.search_suggestions_html
+    return isinstance(html, str) and bool(html.strip())
+
+
 _BY_SEARCH = "(checked by web search)"
 _OPEN_WEB = "on the open web (checked by web search; listings behind a sign-in were not checked)"
 
@@ -323,7 +341,7 @@ def _reference(rule: MandatoryRule, value: object) -> str | None:
 
 class _Answer(enum.Enum):
     """What a search that came back with no price that counts says about the source."""
-    # The reply was the nothing-found sentence.
+    # The reply was the nothing-found sentence, and a search was made for it.
     NOT_LISTED = "not listed"
     # Anything else: nothing was established either way.
     UNCLEAR = "unclear"
@@ -344,7 +362,9 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
             raise TypeError("not a search result")
         length = len(result.text)
         if says_nothing_found(result.text):
-            return _Answer.NOT_LISTED
+            # The sentence alone is the model's word. Without a sign from the
+            # search service that it searched, nothing was established.
+            return _Answer.NOT_LISTED if ran_a_search(result) else _Answer.UNCLEAR
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         # A price the search ties to more than one site is left out: another
         # page's price must not be taken for the source's on its citation.
@@ -364,8 +384,8 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         reference = _reference(rule, source.reference)
         if price is not None and reference is not None:
             return MandatoryFinding(rule.key, rule.said, line.id, price, reference)
-    # A reply that is not the nothing-found sentence and gave no price that
-    # counts: empty, a price the search tied to no page, to another site or
+    # A reply that is not the nothing-found sentence after a search and gave
+    # no price that counts: that sentence with no sign of a search, empty, a price the search tied to no page, to another site or
     # to several, another seller's price, a price out of bounds, the source's
     # own price past the sources the research reads.
     return _Answer.UNCLEAR

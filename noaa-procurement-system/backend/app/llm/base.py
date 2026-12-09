@@ -36,6 +36,10 @@ class SearchResult:
     search_suggestions_html: str | None = None
     # Which passages of the text the search itself ties to which citations.
     supports: list[SearchSupport] = field(default_factory=list)
+    # The web searches the provider reports having run for this reply. They
+    # come from the search service, not from the model's text. Empty when it
+    # reports none: that does not prove no search ran.
+    search_queries: list[str] = field(default_factory=list)
 
 
 class LLMProvider(ABC):

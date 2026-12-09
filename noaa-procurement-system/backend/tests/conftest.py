@@ -112,7 +112,8 @@ class FakeSearchProvider:
                 if isinstance(reply, Exception):
                     raise reply
                 return reply
-        return SearchResult(text="No reliable price found.")
+        # As a search that ran and found nothing: the service reports its query.
+        return SearchResult(text="No reliable price found.", search_queries=["a search"])
 
 
 def grounded_reply(*sources: tuple[str, str, float]) -> SearchResult:

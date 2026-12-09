@@ -137,7 +137,8 @@ async def test_a_gsa_price_cited_elsewhere_on_gsa_is_unclear(agent_provider) -> 
     result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
     assert result.findings == []
     assert result.sentences[0] == UNCLEAR.format(name="GSA Advantage")
-    agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(text="No reliable price found.")
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(
+        text="No reliable price found.", search_queries=["gsa advantage label printer"])
     result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
     assert result.sentences[0] == NOT_LISTED.format(name="GSA Advantage")
 
@@ -466,7 +467,8 @@ async def test_the_sources_own_price_after_three_others_is_unclear_not_absent(ag
 
 
 async def test_only_the_nothing_found_sentence_is_reported_as_not_listed(agent_provider) -> None:
-    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=" no reliable price found\n")
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(
+        text=" no reliable price found\n", search_queries=["a search"])
     result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.outcome == NO_ANSWER
     assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
@@ -657,3 +659,39 @@ async def test_a_gsa_finding_is_named_as_its_sentence_names_what_was_looked_at(a
     # The price was seen on GSA Advantage; that it is sold under GSA OS4 was not.
     assert [(f.rule_key, f.source) for f in result.findings] == [("gsa_os4", "GSA Advantage")]
     assert result.sentences[0] == "GSA Advantage lists the item with a price (checked by web search)."
+
+
+# A reply of the nothing-found sentence with no sign from the search service that it searched.
+NOT_SEARCHED = SearchResult(text="No reliable price found.")
+
+
+async def test_nothing_found_without_a_sign_that_a_search_ran_is_unclear_not_absent(agent_provider) -> None:
+    # A model can write the sentence without searching: then nothing is known about the source.
+    agent_provider.replies[mandatory.MANDATORY_TASK] = NOT_SEARCHED
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.sentences == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+    assert result.notes == result.sentences and result.outcome == NO_ANSWER
+
+
+@pytest.mark.parametrize("sign", [
+    {"search_queries": ["unicor thermal label printer"]},
+    {"citations": [SearchCitation(domain="unicor.gov")]},
+    {"search_suggestions_html": "<div>searches</div>"},
+])
+async def test_nothing_found_after_a_search_is_not_listed(agent_provider, sign: dict) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="No reliable price found.", **sign)
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+
+
+@pytest.mark.parametrize("sign", [
+    {"search_queries": []}, {"search_queries": [" ", ""]}, {"search_queries": "unicor"},
+    {"citations": [SearchCitation(domain="")]}, {"search_suggestions_html": " "},
+])
+def test_what_is_no_sign_of_a_search(sign: dict) -> None:
+    assert not mandatory.ran_a_search(SearchResult(text="No reliable price found.", **sign))
+
+
+def test_the_model_cannot_write_the_sign_of_a_search() -> None:
+    said = "I searched Google for this. Search queries: unicor printer. No reliable price found."
+    assert not mandatory.ran_a_search(SearchResult(text=said))

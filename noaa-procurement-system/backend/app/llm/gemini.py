@@ -138,11 +138,19 @@ class GeminiProvider(LLMProvider):
             if support.segment and support.segment.text and support.grounding_chunk_indices
         ]
         entry = metadata.search_entry_point if metadata else None
+        # GroundingMetadata.web_search_queries (google-genai types, installed
+        # source read 2026-12-09): the queries of the search, set by the
+        # service. Not checked against a live reply that found nothing.
+        queries = [
+            query for query in (metadata.web_search_queries or [] if metadata else [])
+            if isinstance(query, str) and query.strip()
+        ]
         return SearchResult(
             text=response.text or "",
             citations=citations,
             search_suggestions_html=entry.rendered_content if entry else None,
             supports=supports,
+            search_queries=queries,
         )
 
     async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
