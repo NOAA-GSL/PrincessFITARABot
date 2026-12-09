@@ -289,12 +289,29 @@ in them:
 A package that is ready stays the package while it is generated again. Its
 record (`package.json`) and documents are not touched until the new ones are
 all made; a note beside the record (`.pending.json`) says which generation the
-package is waiting for and since when. Meanwhile the wizard and the service
-API keep answering with the earlier documents and add `regenerating: true`.
-When the new generation fails, or its process dies (nothing is heard from it
-for an hour), the earlier package is still the package and
-`last_attempt_failed` is true; a first generation that ends that way is
-`failed`. Neither file is served as a document.
+package is waiting for and since when. Meanwhile the wizard keeps showing the
+earlier documents and adds `regenerating: true`. When the new generation
+fails, or its process dies (nothing is heard from it for an hour), the earlier
+package is still the package and `last_attempt_failed` is true; a first
+generation that ends that way is `failed`. Neither file is served as a
+document.
+
+The service API does not hand on documents that are about to be replaced.
+While a package that was ready is generated again it answers `ready: false`,
+`documents: []` and `regenerating: true` (its `status` is `generating`), and
+its document address answers as for a package that is not ready. When the
+generation has ended it answers `ready: true` again: with the new documents,
+or, after an attempt that failed or died, with the earlier ones and
+`last_attempt_failed: true`. What it reports is one reading: the amount, the
+path and the documents' hashes are of the same generation, and a package that
+changes while it is being read is read again.
+
+A process that is killed while it generates a package again (a restart, a
+replica that is replaced) leaves the package reading `regenerating` for up to
+an hour: that is how long it takes before a generation nothing is heard from
+is taken to be dead, since it could be running in the other replica. Nobody
+has to wait for that: asking to generate the package again works at once and
+takes over.
 
 The service API trusts its token alone. Keep it off the public internet: route
 it only between the two apps, and exclude `/api/service` from anything a
