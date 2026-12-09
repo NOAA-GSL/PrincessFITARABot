@@ -415,11 +415,14 @@ def test_no_outcome_sentence_says_not_listed_unless_a_search_said_so() -> None:
                     assert "the other" not in sentence
 
 
-def test_the_longest_outcome_sentence_fits_what_step_6_keeps_of_one() -> None:
+def test_the_longest_outcome_sentences_leave_room_in_the_statement_of_step_6() -> None:
     from app.preparation import reasonable
     longest = max(len(rule.said) for rule in mandatory.RULES)
     sentence = mandatory.outcome_sentence("X" * longest, 1000, 250, 250, 250)
-    assert len(sentence) <= reasonable.MAX_SENTENCE
+    # Step 6 gives each rule's sentence whole and never cuts its statement:
+    # one for every rule takes at most three fifths of it.
+    assert len(sentence) <= 300
+    assert len(mandatory.RULES) * 300 <= reasonable.MAX_STATEMENT * 3 // 5
 
 
 def test_only_the_whole_nothing_found_sentence_says_nothing_was_found() -> None:
