@@ -115,7 +115,12 @@ def package_allowed(package_id: str, user: str | None, settings: Settings) -> bo
     stamped = owner_of(pkg)
     if stamped:
         return stamped == user
-    return can_access(intake_record(str(pkg.get("intake_id") or ""), settings), user, settings)
+    # No owner on the package: it follows its intake. One that names no intake
+    # is for administrators, whoever owns an intake with an empty id.
+    intake_id = pkg.get("intake_id")
+    if not intake_id or not isinstance(intake_id, str):
+        return False
+    return can_access(intake_record(intake_id, settings), user, settings)
 
 
 def intake_allowed(intake_id: str, user: str | None, settings: Settings) -> bool:

@@ -44,6 +44,11 @@ async def upload_quote(
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
+    # A quote uploaded for an intake belongs to that intake's owner, whoever
+    # uploads it (an administrator helping out, say). Otherwise to the uploader.
+    intake = identity.intake_record(intake_id, settings) if intake_id else None
+    owner = identity.owner_of(intake) if intake is not None else user
+
     quote_id = str(uuid.uuid4())[:8]
 
     # Save the PDF
@@ -59,7 +64,6 @@ async def upload_quote(
         "quote_id": quote_id,
         "status": "uploaded",
         "intake_id": intake_id,
-        "owner_email": user,
         "filename": file.filename,
         "file_size": len(content),
         "uploaded_at": now,
@@ -69,6 +73,8 @@ async def upload_quote(
         "processing_time_ms": None,
         "error_message": None,
     }
+    if owner:
+        metadata["owner_email"] = owner         # as on an intake: written only when there is one
     metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
     metadata_dir.mkdir(parents=True, exist_ok=True)
     (metadata_dir / f"{quote_id}.json").write_text(json.dumps(metadata, indent=2))

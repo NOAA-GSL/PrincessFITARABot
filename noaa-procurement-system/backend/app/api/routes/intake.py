@@ -160,6 +160,10 @@ async def create_intake(
 
     # Use requisition number as ID (sanitized)
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
+    # The id names the intake's file and its package's directory. An empty one
+    # would also make its owner the owner of every package that names no intake.
+    if not identity.plain_name(intake_id):
+        raise HTTPException(status_code=422, detail="That requisition number cannot be used.")
     existing = identity.intake_record(intake_id, settings)
     # The one place that tells a person a number is someone else's: an accepted
     # exception to "not yours answers as not there". Without it they could not
@@ -205,8 +209,11 @@ async def create_intake(
         "updated_at": now,
         **intake_data.model_dump(),
     }
-    if user is not None:
-        session_data["owner_email"] = user
+    # Starting over keeps the intake with its owner: an administrator who
+    # re-creates someone's intake does not take it from them.
+    owner = identity.owner_of(existing) or user
+    if owner:
+        session_data["owner_email"] = owner
 
     save_intake(intake_id, session_data, sessions_dir)
     # The ID is the requisition number, so this may replace an earlier intake.
@@ -219,7 +226,7 @@ async def create_intake(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         status="draft",
-        data=intake_data.model_copy(update={"owner_email": user}),
+        data=intake_data.model_copy(update={"owner_email": owner}),
         created_at=now,
         updated_at=now,
     )
