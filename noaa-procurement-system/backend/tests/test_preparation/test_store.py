@@ -1,5 +1,6 @@
 """Settings, the preparation store and its status model."""
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -192,3 +193,68 @@ def test_a_leftover_preparation_is_gone_before_the_new_service_intake_is_written
         client.post("/api/service/intakes", headers={"X-Service-Token": secret}, json={
             "external_ref": REF, "owner_email": "ann@noaa.gov", "procurement_name": "Printer"})
     assert store.load(temp_output_dir, REF) is None
+
+
+# ── doing something only while the preparation is still a run's own ──────────
+
+def test_if_current_calls_only_for_the_run_the_preparation_belongs_to(tmp_path: Path) -> None:
+    calls: list[str] = []
+    with pytest.raises(store.NotCurrentError):
+        store.if_current(tmp_path, REF, "run-1", lambda: calls.append("none stored"))
+    assert not (tmp_path / "preparations").exists()          # asking creates nothing
+    store.mutate(tmp_path, REF, lambda current: _prep())
+    assert store.if_current(tmp_path, REF, "run-1", lambda: "done") == "done"
+    with pytest.raises(store.NotCurrentError):
+        store.if_current(tmp_path, REF, "run-0", lambda: calls.append("another run"))
+    store.delete(tmp_path, REF)
+    with pytest.raises(store.NotCurrentError):
+        store.if_current(tmp_path, REF, "run-1", lambda: calls.append("removed"))
+    assert calls == []
+
+
+def test_what_if_current_raises_is_raised_and_the_lock_is_let_go(tmp_path: Path) -> None:
+    store.mutate(tmp_path, REF, lambda current: _prep())
+
+    def fails() -> None:
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        store.if_current(tmp_path, REF, "run-1", fails)
+    assert store.mutate(tmp_path, REF, lambda current: current).revision == 2
+
+
+@pytest.mark.parametrize("change", ["replace", "remove"])
+def test_a_newer_request_and_a_removal_wait_for_what_if_current_is_doing(tmp_path: Path, change: str) -> None:
+    store.mutate(tmp_path, REF, lambda current: _prep())
+    order: list[str] = []
+
+    def changes() -> None:
+        if change == "replace":
+            store.mutate(tmp_path, REF, lambda current: Preparation(
+                intake_id=REF, run_id="run-2", status="pending", started_at=now_iso()))
+        else:
+            store.delete(tmp_path, REF)
+        order.append("changed")
+
+    def write() -> None:
+        other = threading.Thread(target=changes, daemon=True)
+        other.start()
+        other.join(0.05)
+        assert other.is_alive(), "the preparation was changed while it was held"
+        order.append("written")
+        others.append(other)
+
+    others: list[threading.Thread] = []
+    store.if_current(tmp_path, REF, "run-1", write)
+    others[0].join(10)
+    assert order == ["written", "changed"]
+    current = store.load(tmp_path, REF)
+    assert (current.run_id if current else None) == ("run-2" if change == "replace" else None)
+
+
+def test_held_gives_the_preparation_as_stored(tmp_path: Path) -> None:
+    with store.held(tmp_path, REF) as current:
+        assert current is None
+    store.mutate(tmp_path, REF, lambda current: _prep())
+    with store.held(tmp_path, REF) as current:
+        assert current is not None and current.run_id == "run-1"

@@ -1046,3 +1046,147 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
                            is_property_reason="r", is_office_supplies=False, is_it_hardware=True,
                            prohibited=[], extra_approvals=[])
     assert mandatory.not_read_sentence() not in runner._not_checked(read, "error:TimeoutError").sentences
+
+
+# ── nothing is written between finding the run current and its being replaced ─
+
+class Overtaker:
+    """Replaces the preparation, or removes it, on a thread of its own, at a moment the test chooses.
+
+    ``attempt`` is called from inside what the run is writing. It records
+    whether the change had to wait: it must, for the run to be writing only
+    while it is still the preparation's own.
+    """
+
+    def __init__(self, output_dir: Path, change: str = "replace") -> None:
+        self.output_dir, self.change = output_dir, change
+        self.waited: list[bool] = []
+        self._threads: list[threading.Thread] = []
+
+    def _change(self) -> None:
+        if self.change == "replace":
+            write_pending(self.output_dir, "newer")
+        else:
+            store.delete(self.output_dir, REF)
+
+    def attempt(self) -> None:
+        thread = threading.Thread(target=self._change, daemon=True)
+        thread.start()
+        thread.join(0.05)
+        self.waited.append(thread.is_alive())
+        self._threads.append(thread)
+
+    def finish(self) -> Preparation | None:
+        for thread in self._threads:
+            thread.join(10)
+            assert not thread.is_alive()
+        return store.load(self.output_dir, REF)
+
+
+@pytest.mark.parametrize("change", ["replace", "remove"])
+async def test_the_intake_is_written_only_while_the_preparation_is_held_as_this_run_s(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        change: str) -> None:
+    overtaker, save = Overtaker(ready_to_run, change), runner.save_intake
+
+    def saving(*args: object) -> None:
+        overtaker.attempt()
+        save(*args)
+
+    monkeypatch.setattr(runner, "save_intake", saving)
+    answer_everything(preparing)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    after = overtaker.finish()
+    # The newer request, or the removal, could not come between the check and the write: it waited.
+    assert overtaker.waited == [True]
+    # ...and once it had happened, nothing of this run was stored.
+    if change == "replace":
+        assert (after.run_id, after.status, after.steps, after.result) == ("newer", "pending", [], None)
+    else:
+        assert after is None
+
+
+@pytest.mark.parametrize("change", ["replace", "remove"])
+async def test_the_estimate_is_replaced_only_while_the_preparation_is_held_as_this_run_s(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        change: str) -> None:
+    overtaker, mutate = Overtaker(ready_to_run, change), estimate_store.mutate
+
+    def replacing(*args: object) -> Estimate:
+        if not overtaker.waited:                  # the first write of the estimate is the run's replacing it
+            overtaker.attempt()
+        return mutate(*args)
+
+    monkeypatch.setattr(estimate_store, "mutate", replacing)
+    answer_everything(preparing)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    after = overtaker.finish()
+    assert overtaker.waited == [True]
+    if change == "replace":
+        assert (after.run_id, after.status, after.steps, after.result) == ("newer", "pending", [], None)
+    else:
+        assert after is None
+
+
+class ReplacedBeforeTheEstimate(FakeAgentProvider):
+    """While the first step is out the preparation is asked for again; the intake stays the same person's."""
+    output_dir: Path
+
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        if not self.json_prompts:
+            write_pending(self.output_dir, "newer")
+        return await super().generate_json(prompt, max_tokens)
+
+
+async def test_a_run_overtaken_before_its_first_write_changes_neither_the_intake_nor_the_estimate(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch, fake_filler: FillerSpy) -> None:
+    estimate_store.mutate(ready_to_run, REF, lambda current: Estimate(
+        intake_id=REF, lines=[EstimateLine(id="theirs", description="The newer run's item")],
+        created_at="2026-12-01T00:00:00+00:00", updated_at="2026-12-01T00:00:00+00:00"))
+    provider = ReplacedBeforeTheEstimate()
+    provider.output_dir = ready_to_run
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: provider)
+    answer_everything(provider)
+    before = (ready_to_run / "sessions" / f"intake-{REF}.json").read_bytes()
+    prep = await run(ready_to_run, "run-1")
+    assert (prep.run_id, prep.status, prep.steps) == ("newer", "pending", [])
+    assert (ready_to_run / "sessions" / f"intake-{REF}.json").read_bytes() == before
+    assert [line.id for line in estimate_store.load(ready_to_run, REF).lines] == ["theirs"]
+    assert provider.prompts == [] and fake_filler.calls == []
+
+
+# ── an intake or an estimate that cannot be read or written ──────────────────
+
+async def test_an_intake_that_cannot_be_written_is_a_note_and_the_run_goes_on(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def read_only(*args: object) -> None:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(runner, "save_intake", read_only)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and prep.result["answers"]["is_it"] == "Yes"
+    # The forms were made from an intake that does not say IT: the requestor is told they may not match.
+    assert read_intake(ready_to_run)["is_it_purchase"] is None and "fill_section_508" not in fake_filler.calls
+    assert runner.INTAKE_NOT_UPDATED in notes(prep)
+
+
+async def test_an_intake_that_cannot_be_read_is_a_note_and_the_run_goes_on(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    (ready_to_run / "sessions" / f"intake-{REF}.json").write_text("{not json")
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and "price_sources" in prep.result["answers"]
+    assert runner.INTAKE_NOT_UPDATED in notes(prep) and runner.FORMS_FAILED in notes(prep)
+    assert (ready_to_run / "sessions" / f"intake-{REF}.json").read_text() == "{not json"
+
+
+@pytest.mark.parametrize("stored", ["{not json", "[]", '{"intake_id": 5}', "\xff\xfe"])
+async def test_a_stored_estimate_that_cannot_be_read_is_replaced_like_any_other(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, stored: str) -> None:
+    estimate_store.estimate_path(ready_to_run, REF).write_bytes(stored.encode("latin-1"))
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and outcomes(prep)["forms"] == "ok"
+    assert [line.description for line in estimate_store.load(ready_to_run, REF).lines] == ["Thermal label printer"]

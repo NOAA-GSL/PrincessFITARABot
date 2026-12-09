@@ -14,9 +14,12 @@ the preparation was asked for: past it, a reader is told the run is lost
 
 The run writes its result once, at the end, and only while it is still the
 preparation's current run: a newer request replaces it, as research runs are
-replaced (see app.research.runner). Before it changes the intake, the
-estimate or the package it looks again, so that an intake removed meanwhile,
-or its number given to someone else, is left alone.
+replaced (see app.research.runner). It changes the intake and the estimate
+only while it holds the preparation's lock and has found itself still the
+current run (app.preparation.store.if_current): a newer request, or the
+removal of the intake, comes wholly before such a change or wholly after,
+so an intake removed meanwhile, or its number given to someone else, is
+left alone.
 
 Nothing a model wrote is logged here: errors by their type, the rest by
 counts.
@@ -24,10 +27,12 @@ counts.
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException
@@ -58,6 +63,7 @@ from app.research.findings import ResearchContext
 from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 SCHEMA = 1
 # How the time limit is shared: the part of it by which each stage must have
@@ -99,6 +105,8 @@ NOT_READ_IT_SETTLED = ("The agent could not read the purchase. It was not screen
                        "items or the kinds of purchase that need an extra approval: check both yourself. The "
                        "kind of purchase was guessed from its wording. Whether it will be accountable "
                        "property is left for you to answer.")
+INTAKE_NOT_UPDATED = ("The request could not be read or updated in PrincessFITARABot, so forms generated from it "
+                      "may not carry the IT answer and the kind of purchase given here. Check the forms.")
 IT_SETTLED_REASON = "A person answered this in the workflow app."
 IT_HARDWARE_REASON = "It was read as computer hardware or a computer peripheral."
 IT_DISAGREES = ("A person answered that this is {settled} purchase, and that answer is kept. The agent's own "
@@ -221,6 +229,22 @@ async def _still_mine(run: _Run) -> None:
         raise _Superseded
 
 
+async def _if_mine(run: _Run, fn: Callable[..., T], *args: object) -> T:
+    """Call ``fn`` in a worker thread, only if this run is still the preparation's own, and while it stays so.
+
+    For whatever the run changes that is not its own record: the intake and
+    the estimate. The check and the change are one step, made holding the
+    preparation's lock (app.preparation.store.if_current): removing an
+    intake removes its preparation, a new request gives it another run, and
+    either waits until ``fn`` has ended or has happened before it is called.
+    Raises ``_Superseded`` without calling ``fn`` when the run is not current.
+    """
+    try:
+        return await asyncio.to_thread(store.if_current, run.output_dir, run.intake_id, run.run_id, partial(fn, *args))
+    except store.NotCurrentError:
+        raise _Superseded from None
+
+
 # ── Steps 1 and 2 ────────────────────────────────────────────────────────────
 async def _itemise(run: _Run) -> itemise.ItemiseResult:
     """Step 1. Never raises: stopped for want of time, it falls back to the text itself, as on any failure."""
@@ -303,19 +327,29 @@ def _apply_reading(run: _Run, read: reading.ReadResult) -> bool | None:
     return is_it
 
 
-def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: reading.ReadResult) -> None:
+def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: reading.ReadResult) -> bool:
     """Write the IT answer and the kind into the intake, so the package gets the right forms.
 
     The IT answer, a person's or the reading, is written whatever the intake
     held: the workflow app sends "not IT" while the question is unanswered.
     With neither, the intake keeps what it had. The kind is written only
     where the intake's own was suggested, not chosen by a person.
+
+    Returns whether the intake now holds them. False when it could not be
+    read or written: forms made from it may then not match the answers, and
+    the run says so. Called holding the preparation's lock (see ``_if_mine``),
+    so no other run of the preparation writes the intake in between; the
+    intake has no lock of its own against its other writers.
     """
     sessions_dir = Path(output_dir) / "sessions"
     try:
         data = load_intake(intake_id, sessions_dir)
-    except (HTTPException, OSError, ValueError):
-        return                                        # removed meanwhile, or not to be read
+    except (HTTPException, OSError, ValueError) as e:
+        # Removed meanwhile, or not to be read.
+        logger.warning("The intake of a preparation could not be read: %s", type(e).__name__)
+        return False
+    if not isinstance(data, dict):
+        return False
     changed = False
     if is_it is not None and data.get("is_it_purchase") is not is_it:
         data["is_it_purchase"] = is_it
@@ -328,12 +362,22 @@ def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: r
             changed = True
     if changed:
         data["updated_at"] = now_iso()
-        save_intake(intake_id, data, sessions_dir)
+        try:
+            save_intake(intake_id, data, sessions_dir)
+        except OSError as e:
+            logger.warning("The intake of a preparation could not be written: %s", type(e).__name__)
+            return False
+    return True
 
 
 # ── Step 3 ───────────────────────────────────────────────────────────────────
 def _new_estimate(run: _Run, items: list[itemise.DraftItem], research_run_id: str) -> tuple[list[EstimateLine], list[str]]:
-    """Replace the intake's estimate with the items, marked for research. Returns the lines and those marked."""
+    """Replace the intake's estimate with the items, marked for research. Returns the lines and those marked.
+
+    Called holding the preparation's lock (see ``_if_mine``). A stored
+    estimate that cannot be read is replaced like any other: nothing of it
+    can be kept, and left in place it would stop this run and every later one.
+    """
     lines = [
         EstimateLine(id=uuid4().hex[:12], description=item.description, part_number=item.part_number,
                      manufacturer=item.manufacturer, quantity=item.quantity)
@@ -347,6 +391,11 @@ def _new_estimate(run: _Run, items: list[itemise.DraftItem], research_run_id: st
         return Estimate(intake_id=run.intake_id, lines=lines,
                         created_at=current.created_at if current else now, updated_at=now)
 
+    try:
+        estimate_store.load(run.output_dir, run.intake_id)
+    except ValueError as e:                 # not JSON, or not an estimate
+        logger.warning("The unreadable estimate of a preparation is replaced: %s", type(e).__name__)
+        estimate_store.delete(run.output_dir, run.intake_id)
     estimate_store.mutate(run.output_dir, run.intake_id, replace)
     return lines, started
 
@@ -644,14 +693,14 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     _apply_items(run, items)
     is_it = _apply_reading(run, read)
     # The intake carries the IT answer and the kind to the forms.
-    await _still_mine(run)
-    await asyncio.to_thread(_update_intake, run.output_dir, run.intake_id, is_it, read)
+    if not await _if_mine(run, _update_intake, run.output_dir, run.intake_id, is_it, read):
+        run.note(INTAKE_NOT_UPDATED)
 
     # 3 and 4, side by side: price research (existing) and the mandatory
     # sources. Both search for the same items, the lines of a fresh estimate.
     research_record = run.begin("research")
     research_run_id = uuid4().hex[:12]
-    lines, started = await asyncio.to_thread(_new_estimate, run, items.items, research_run_id)
+    lines, started = await _if_mine(run, _new_estimate, run, items.items, research_run_id)
     mandatory_record = run.begin("mandatory")
     searches = (
         asyncio.ensure_future(_research(run, research_record, lines, started, research_run_id)),
