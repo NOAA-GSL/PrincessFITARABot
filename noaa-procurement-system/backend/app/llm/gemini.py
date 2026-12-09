@@ -138,9 +138,15 @@ class GeminiProvider(LLMProvider):
             if support.segment and support.segment.text and support.grounding_chunk_indices
         ]
         entry = metadata.search_entry_point if metadata else None
-        # GroundingMetadata.web_search_queries (google-genai types, installed
-        # source read 2026-12-09): the queries of the search, set by the
-        # service. Not checked against a live reply that found nothing.
+        # GroundingMetadata.web_search_queries: the installed google-genai
+        # 2.23.0 types (read 2026-12-09) document it only as "Web search
+        # queries for the following-up web search", and search_entry_point as
+        # the "Google search entry for the following-up web searches", whose
+        # rendered_content is a "web content snippet that can be embedded in
+        # a web page". Neither is documented as a record of the searches that
+        # were executed for this reply. What is relied on: they are fields of
+        # the service's response, not text the model wrote. Not checked
+        # against a live reply that found nothing.
         queries = [
             query for query in (metadata.web_search_queries or [] if metadata else [])
             if isinstance(query, str) and query.strip()

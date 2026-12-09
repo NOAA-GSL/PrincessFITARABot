@@ -1,5 +1,6 @@
 """Shared pytest fixtures."""
 import asyncio
+import re
 import shutil
 from collections.abc import Generator
 from pathlib import Path
@@ -112,8 +113,11 @@ class FakeSearchProvider:
                 if isinstance(reply, Exception):
                     raise reply
                 return reply
-        # As a search that ran and found nothing: the service reports its query.
-        return SearchResult(text="No reliable price found.", search_queries=["a search"])
+        # As a search that ran and found nothing: the service reports its
+        # query, which names the mandatory source it was asked to check.
+        asked = re.search(r"^Mandatory source to check: ([^,\n]+),", prompt, re.MULTILINE)
+        query = f"{asked.group(1)} price" if asked else "a search"
+        return SearchResult(text="No reliable price found.", search_queries=[query])
 
 
 def grounded_reply(*sources: tuple[str, str, float]) -> SearchResult:

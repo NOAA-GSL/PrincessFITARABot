@@ -141,7 +141,7 @@ async def test_supports_with_no_text_or_no_pages_are_skipped() -> None:
 async def test_search_reports_the_queries_the_search_ran() -> None:
     response = _response("No reliable price found.", None, None, None, ["unicor label printer", " ", None, 5])
     result = await _provider(response).search("find a price")
-    # Only what is a query: these say a search was made, whatever the reply says.
+    # Only what is a query. They are the service's, not the model's text.
     assert result.search_queries == ["unicor label printer"]
 
 

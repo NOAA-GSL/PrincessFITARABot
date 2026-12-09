@@ -306,7 +306,7 @@ async def test_a_statement_is_never_cut(caplog) -> None:
 def test_the_checks_of_this_build_always_fit() -> None:
     # The longest sentence step 4 writes, for each of four rules, beside the longest source names.
     longest = mandatory.outcome_sentence("GSA Advantage", 99, 31, 23, 17)
-    assert len(longest) < 300
+    assert len(longest) < 350
     lines = _two_items([_src("s", f"https://{'s' * 100}{n}.example.com/", 5.0) for n in range(7)],
                        [_src("s", f"https://{'s' * 100}{n}.example.com/", 5.0) for n in range(2)])
     rows = vendor.build_rows(lines, [])

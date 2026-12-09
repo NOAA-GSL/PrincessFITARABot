@@ -1,16 +1,20 @@
 """Step 4: check the mandatory sources by web search, one search per source and item.
 
-Only what a source publishes on the open web can be found this way; a listing
-behind a sign-in is missed, and every outcome sentence says how the check was
-made. A price counts only when the search cites it to the source's own site.
+Only what a source publishes on the open web, and a search engine has
+indexed, can be found this way; a listing behind a sign-in is missed, and
+every outcome sentence says how the check was made. A price counts only when the search cites it to the source's own site.
 These prices are shown as price sources; they do not enter the estimate.
 
-The sentences go into a purchase file, so a source is said not to list an
-item only when the reply to its search was the one sentence the prompt gives
-for that, and the search service itself reports that a search was made: a
-model can write that sentence without searching. Any other reply without a price that counts (nothing at all, prose,
-a price the search did not back, a price somewhere else) settles nothing and
-is worded as unclear, never as absence.
+The sentences go into a purchase file. A search that finds no price shows
+only that the search engine gave none: the source is never said not to list
+an item. "A web search found no price for the item on the source" is said
+only when the reply to its search was the one sentence the prompt gives for
+that, and the search service's own record (not the model's text) names the
+source or its site in a search query or cites a page of the source's site: a
+model can write that sentence without searching, and a search for something
+else says nothing about this source. Any other reply without a price that
+counts (nothing at all, prose, a price the search did not back, a price
+somewhere else) settles nothing and is worded as unclear.
 """
 import asyncio
 import enum
@@ -159,8 +163,8 @@ class MandatoryResult:
     # before them one for the rules that could not be decided, when the
     # purchase was not read.
     sentences: list[str]
-    # The sentences that do not say every item is listed (not listed, unclear,
-    # not checked): each becomes a note flag.
+    # The sentences that do not say every item is listed (no price found,
+    # unclear, not checked): each becomes a note flag.
     notes: list[str]
     outcome: str
 
@@ -213,66 +217,97 @@ def says_nothing_found(text: str) -> bool:
     return said in (wanted, wanted.removesuffix("."))
 
 
-def ran_a_search(result: SearchResult) -> bool:
-    """Whether the search service, not the model's text, shows that a web search was made for a reply.
+def _joined(words: list[str], wanted: str) -> bool:
+    """Whether some run of ``words``, written together, is ``wanted``: "ability one" is "abilityone"."""
+    for start in range(len(words)):
+        run = ""
+        for word in words[start:]:
+            run += word
+            if run == wanted:
+                return True
+            if not wanted.startswith(run):
+                break
+    return False
 
-    Any of: the queries it ran, a page it read (a citation that names a
-    site), or the search suggestions it returns with a searched reply. None
-    of them is written by the model. Their absence does not prove that no
-    search ran; it means nothing shows that one did.
+
+def searched_for(rule: MandatoryRule, result: SearchResult) -> bool:
+    """Whether the search service's record of a reply, not the model's text, shows a search for this source.
+
+    Either of: a search query that names the source, its rule or its site
+    as whole words ("GSA Advantage", "gsaadvantage.gov", "Ability One";
+    not "unicorn" for UNICOR), or a citation of a page on the source's own
+    site. A query about something else, a citation of another site and the
+    search-suggestions HTML (a widget for display) show nothing about this
+    source. Their absence does not prove that no search ran; it means
+    nothing shows that one did. Neither is proof that this item was looked
+    for on the source: the sentence built on it claims only that a web
+    search found no price.
     """
+    if not rule.sites:
+        return False
+    names = {"".join(_words(name)) for name in (rule.said, rule.name)}
+    names |= {"".join(_words(site.split(".")[0])) for site in rule.sites}
     queries = result.search_queries
-    if isinstance(queries, list) and any(isinstance(query, str) and query.strip() for query in queries):
-        return True
-    if any(isinstance(citation, SearchCitation) and citation.domain for citation in result.citations or []):
-        return True
-    html = result.search_suggestions_html
-    return isinstance(html, str) and bool(html.strip())
+    for query in queries if isinstance(queries, list) else []:
+        if isinstance(query, str):
+            words = _words(query)
+            if any(_joined(words, name) for name in names if name):
+                return True
+    citations = result.citations
+    for citation in citations if isinstance(citations, list) else []:
+        domain = citation.domain if isinstance(citation, SearchCitation) else None
+        if isinstance(domain, str) and is_source_site(rule, domain.strip().lower().removeprefix("www.")):
+            return True
+    return False
 
 
 _BY_SEARCH = "(checked by web search)"
-_OPEN_WEB = "on the open web (checked by web search; listings behind a sign-in were not checked)"
+_NOT_SEEN = "(listings behind a sign-in, or not indexed by the search engine, were not seen)"
 
 
 def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed: int = 0) -> str:
     """What one rule's searches came to, in one sentence.
 
-    The items that are not found, unclear or failed are the ones whose search
-    answered that the source does not list them: only those are ever called
-    "not listed". ``unclear`` counts the searches whose reply settled
-    nothing, ``failed`` the ones that did not come back.
+    The items that are not found, unclear or failed are the ones for which
+    a search for the source answered that it found no price: only those are
+    ever said to have no price found, and never to be "not listed".
+    ``unclear`` counts the searches whose reply settled nothing, ``failed``
+    the ones that did not come back.
     """
     absent = items - found - unclear - failed
     if found == items:
         return f"{name} lists {'the item' if items == 1 else 'every item'} with a price {_BY_SEARCH}."
     if absent == items:
-        return f"{name} does not list {'the item' if items == 1 else 'any of the items'} with a price {_OPEN_WEB}."
+        which = "the item" if items == 1 else "any of the items"
+        return (f"A web search found no price for {which} on {name} {_NOT_SEEN}; "
+                f"check {name} directly if it must be used.")
     if unclear == items:
         return f"{name} could not be confirmed either way by web search; check {name} directly."
     if failed == items:
         return f"{name} could not be checked: the web search failed."
     # Several items that did not all end the same way.
-    if found and absent:
-        settled = f"{name} lists {found} with a price and does not list {absent} {_OPEN_WEB}"
-    elif found:
-        settled = f"{name} lists {found} with a price {_BY_SEARCH}"
-    elif absent:
-        settled = f"{name} does not list {absent} with a price {_OPEN_WEB}"
-    else:
+    if not found and not absent:
         return (
             f"Of the {items} items, {name} could not be confirmed either way by web search for {unclear} "
             f"and the web search failed for {failed}: check {name} directly."
         )
+    settled = []
+    if found:
+        settled.append(f"{name} lists {found} with a price {_BY_SEARCH}")
+    if absent:
+        settled.append(f"a web search found no price for {absent} on {name} {_NOT_SEEN}")
+    start = f"Of the {items} items, {'; '.join(settled)}"
     if not unclear and not failed:
-        return f"Of the {items} items, {settled}."
+        return f"{start}; check {name} directly if it must be used."
     open_ = []
     if unclear:
         open_.append(f"{unclear} could not be confirmed either way")
     if failed:
         open_.append(f"the web search failed for {failed}")
-    rest = unclear + failed
-    which = "that one" if rest == 1 else f"those {rest}"
-    return f"Of the {items} items, {settled}; {' and '.join(open_)}: check {name} directly for {which}."
+    # Every item without a price is one to check, the ones no price was found for among them.
+    rest = items - found
+    which = "" if rest == items else " for that one" if rest == 1 else f" for those {rest}"
+    return f"{start}; {' and '.join(open_)}: check {name} directly{which}."
 
 
 _HOST_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
@@ -341,8 +376,10 @@ def _reference(rule: MandatoryRule, value: object) -> str | None:
 
 class _Answer(enum.Enum):
     """What a search that came back with no price that counts says about the source."""
-    # The reply was the nothing-found sentence, and a search was made for it.
-    NOT_LISTED = "not listed"
+    # The reply was the nothing-found sentence, and the search service shows
+    # a search for the source: a web search found no price. Not "the source
+    # does not list it".
+    NOT_LISTED = "no price found"
     # Anything else: nothing was established either way.
     UNCLEAR = "unclear"
 
@@ -363,8 +400,9 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         length = len(result.text)
         if says_nothing_found(result.text):
             # The sentence alone is the model's word. Without a sign from the
-            # search service that it searched, nothing was established.
-            return _Answer.NOT_LISTED if ran_a_search(result) else _Answer.UNCLEAR
+            # search service that it searched for this source, nothing was
+            # established.
+            return _Answer.NOT_LISTED if searched_for(rule, result) else _Answer.UNCLEAR
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         # A price the search ties to more than one site is left out: another
         # page's price must not be taken for the source's on its citation.
@@ -384,10 +422,10 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         reference = _reference(rule, source.reference)
         if price is not None and reference is not None:
             return MandatoryFinding(rule.key, rule.said, line.id, price, reference)
-    # A reply that is not the nothing-found sentence after a search and gave
-    # no price that counts: that sentence with no sign of a search, empty, a price the search tied to no page, to another site or
-    # to several, another seller's price, a price out of bounds, the source's
-    # own price past the sources the research reads.
+    # A reply that is not the nothing-found sentence and gave no price that
+    # counts: empty, prose, a price the search tied to no page, to another
+    # site or to several, another seller's price, a price out of bounds, the
+    # source's own price past the sources the research reads.
     return _Answer.UNCLEAR
 
 
