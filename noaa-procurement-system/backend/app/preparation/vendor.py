@@ -131,11 +131,17 @@ def _front_page(site: str) -> str | None:
 
 
 def web_link(value: object) -> str:
-    """``value`` when it is a plain http or https address fit to store, else its site's front page, else ""."""
+    """``value`` when it is a plain http or https address fit to store, else its site's front page, else "".
+
+    Fit to store: unchanged by cleaning, and printable ASCII throughout.
+    The workflow app refuses a whole answer (every item, every price
+    source) for one link it cannot take, such as one with an unassigned
+    code point; an address written in ASCII is read alike by everything.
+    """
     site = _site(value)
     if not isinstance(value, str) or site is None:
         return ""
-    if clean(value, MAX_REFERENCE_LENGTH, normalise=False) == value:
+    if value.isascii() and value.isprintable() and clean(value, MAX_REFERENCE_LENGTH, normalise=False) == value:
         return value
     return _front_page(site) or ""
 

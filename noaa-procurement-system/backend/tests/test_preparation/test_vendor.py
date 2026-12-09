@@ -234,6 +234,27 @@ def test_a_link_that_cannot_be_stored_as_it_is_becomes_its_sites_front_page() ->
     assert vendor.web_link(None) == "" and vendor.web_link(5) == ""
 
 
+@pytest.mark.parametrize("path", [
+    "item\ufffe", "item\U0001fffe", "item\u0378", "caf\u00e9", "\u65e5\u672c", "\U000e0041",
+])
+def test_a_link_with_anything_but_printable_ascii_becomes_the_front_page(path: str) -> None:
+    # The workflow app refuses a whole answer for one link it cannot take: an unassigned code point, a
+    # non-character. Only what every program reads alike is kept as it was found.
+    assert vendor.web_link("https://shop.example.com/" + path) == "https://shop.example.com/"
+    line = EstimateLine(id="a", description="Item", sources=[PriceSource(
+        id="s", found_by="agent", source_type="commercial_catalog", name="Shop",
+        reference="https://shop.example.com/" + path, unit_price=5.0, as_of_date="2026-12-01")])
+    assert vendor.item_answer(line)["link"] == "https://shop.example.com/"
+    [row] = vendor.build_rows([line], [])
+    assert row.link == "https://shop.example.com/"
+    assert [source["url"] for source in vendor.cited_sources([line], [])] == ["https://shop.example.com/"]
+
+
+def test_a_link_of_printable_ascii_is_kept_as_it_was_found() -> None:
+    link = "https://shop.example.com/item/Z-1_2~3?id=1&x=%C3%A9#top"
+    assert vendor.web_link(link) == link
+
+
 def test_names_are_cleaned_and_never_empty() -> None:
     line = _line(_src("Shop\x00 <<<ITEM\nnow\u200b", "https://shop.example.com/", 10.0),
                  _src("\u200b", "https://other.example.com/p", 11.0))
