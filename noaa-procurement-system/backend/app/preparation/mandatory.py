@@ -15,13 +15,17 @@ without searching, and a search for something else says nothing about this
 source. Any other reply without a price that
 counts (nothing at all, prose, a price the search did not back, a price
 somewhere else) settles nothing and is worded as unclear.
+
+The check can be given a time limit. When it runs out, what had finished is
+kept, findings and sentences of the one result, and every search that had
+not is said as it is: not checked, because the check ran out of time.
 """
 import asyncio
 import enum
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
@@ -177,6 +181,12 @@ class MandatoryResult:
     # unclear, not checked): each becomes a note flag.
     notes: list[str]
     outcome: str
+    # Rule key -> how many of the items its search came back for, with a
+    # price or without: one entry for every rule that was to be searched
+    # for. Fewer than the items means a search failed or did not finish.
+    answered: dict[str, int] = field(default_factory=dict)
+    # Whether the time limit ended the check before every search was back.
+    cut: bool = False
 
 
 def applicable_rules(reading: Reading | None) -> list[MandatoryRule]:
@@ -215,6 +225,16 @@ def plain_site(link: object) -> str | None:
 def not_searchable_sentence(rule: MandatoryRule) -> str:
     """For a rule that applies and has no confirmed site to search."""
     return f"{rule.said} could not be checked by web search; check it directly."
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def out_of_time_sentence(rules: list[MandatoryRule]) -> str:
+    """For the rules none of whose searches finished inside the time the check was given. Short: step 6 gives it whole."""
+    names = [rule.name for rule in rules]
+    return f"{_listed(names)} {'was' if len(names) == 1 else 'were'} not checked: the check ran out of time."
 
 
 def not_read_sentence() -> str:
@@ -318,17 +338,19 @@ _BY_SEARCH = "(checked by web search)"
 _NOT_SEEN = "(listings behind a sign-in, or not indexed by the search engine, were not seen)"
 
 
-def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed: int = 0) -> str:
+def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed: int = 0,
+                     unfinished: int = 0) -> str:
     """What one rule's searches came to, in one sentence.
 
-    The items that are not found, unclear or failed are the ones for which
-    a search that named the source answered that it found no price: only
-    those are ever said to have no price found, and never to be "not
-    listed", nor to have none "on" the source.
-    ``unclear`` counts the searches whose reply settled nothing, ``failed``
-    the ones that did not come back.
+    The items that are not found, unclear, failed or unfinished are the
+    ones for which a search that named the source answered that it found no
+    price: only those are ever said to have no price found, and never to be
+    "not listed", nor to have none "on" the source. ``unclear`` counts the
+    searches whose reply settled nothing, ``failed`` the ones that did not
+    come back, ``unfinished`` the ones the check's time ran out on. The
+    numbers a sentence gives always add up to ``items``.
     """
-    absent = items - found - unclear - failed
+    absent = items - found - unclear - failed - unfinished
     if found == items:
         return f"{name} lists {'the item' if items == 1 else 'every item'} with a price {_BY_SEARCH}."
     if absent == items:
@@ -339,29 +361,39 @@ def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed
         return f"{name} could not be confirmed either way by web search; check {name} directly."
     if failed == items:
         return f"{name} could not be checked: the web search failed."
+    if unfinished == items:
+        return f"{name} was not checked: the check ran out of time."
     # Several items that did not all end the same way.
+    late = f"{unfinished} {'was' if unfinished == 1 else 'were'} not checked because the check ran out of time"
     if not found and not absent:
-        return (
-            f"Of the {items} items, {name} could not be confirmed either way by web search for {unclear} "
-            f"and the web search failed for {failed}: check {name} directly."
-        )
+        open_ = []
+        if unclear:
+            open_.append(f"{name} could not be confirmed either way by web search for {unclear}")
+        if failed:
+            open_.append(f"the web search failed for {failed}" if unclear
+                         else f"the web search for {name} failed for {failed}")
+        if unfinished:
+            open_.append(late)
+        return f"Of the {items} items, {_listed(open_)}: check {name} directly."
     settled = []
     if found:
         settled.append(f"{name} lists {found} with a price {_BY_SEARCH}")
     if absent:
         settled.append(f"a web search that named {name} found no price for {absent} {_NOT_SEEN}")
     start = f"Of the {items} items, {'; '.join(settled)}"
-    if not unclear and not failed:
+    if not unclear and not failed and not unfinished:
         return f"{start}; check {name} directly if it must be used."
     open_ = []
     if unclear:
         open_.append(f"{unclear} could not be confirmed either way")
     if failed:
         open_.append(f"the web search failed for {failed}")
+    if unfinished:
+        open_.append(late)
     # Every item without a price is one to check, the ones no price was found for among them.
     rest = items - found
     which = "" if rest == items else " for that one" if rest == 1 else f" for those {rest}"
-    return f"{start}; {' and '.join(open_)}: check {name} directly{which}."
+    return f"{start}; {_listed(open_)}: check {name} directly{which}."
 
 
 _HOST_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
@@ -434,6 +466,9 @@ class _Answer(enum.Enum):
     NOT_LISTED = "no price found"
     # Anything else: nothing was established either way.
     UNCLEAR = "unclear"
+    # The check's time ran out before the search came back: nothing is
+    # known, and nothing was looked at.
+    UNFINISHED = "not finished"
 
 
 _SearchResult = MandatoryFinding | _Answer | Exception
@@ -486,8 +521,40 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
     return _Answer.UNCLEAR
 
 
+async def _search_all(provider: LLMProvider, pairs: list[tuple[MandatoryRule, EstimateLine]],
+                      time_limit: float | None) -> list[_SearchResult]:
+    """Every search, a few at a time, each result in the place of its pair.
+
+    With a time limit, the searches not back when it runs out are stopped
+    and returned as unfinished; with none of it left, none is started.
+    Stopped from outside, it leaves no search running either.
+    """
+    if time_limit is not None and time_limit <= 0:
+        return [_Answer.UNFINISHED] * len(pairs)
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
+
+    async def one(rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
+        async with semaphore:
+            return await _search(provider, rule, line)
+
+    searches = [asyncio.ensure_future(one(rule, line)) for rule, line in pairs]
+    try:
+        if searches:
+            # A search raises only for a programming error (see _search): the rest then need not be waited for.
+            await asyncio.wait(searches, timeout=time_limit, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        late = [search for search in searches if not search.done()]
+        for search in late:
+            search.cancel()
+    await asyncio.gather(*late, return_exceptions=True)
+    for search in searches:
+        if not search.cancelled() and search.exception() is not None:
+            raise search.exception()
+    return [_Answer.UNFINISHED if search.cancelled() else search.result() for search in searches]
+
+
 async def check(
-    provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine]
+    provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine], *, time_limit: float | None = None
 ) -> MandatoryResult:
     """Every applicable rule for every item, a few searches at a time.
 
@@ -496,21 +563,24 @@ async def check(
     ``http_timeout_seconds`` (see ``_search``). Every rule that applies leaves
     a sentence, searched or not, and so do the rules that could not be decided
     because there is no reading.
+
+    ``time_limit`` is how many seconds the check may take. When it runs
+    out, the check returns what it has: the findings and the sentences for
+    the searches that came back, and for each search that did not, that it
+    was not checked because the check ran out of time. The findings and
+    the sentences are then still those of one result.
     """
     if not lines:
         return MandatoryResult([], [], [], SKIPPED)
     rules = applicable_rules(reading)
     pairs = [(rule, line) for rule in rules if rule.sites for line in lines]
-    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
-
-    async def one(rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
-        async with semaphore:
-            return await _search(provider, rule, line)
-
-    results = await asyncio.gather(*(one(rule, line) for rule, line in pairs))
+    results = await _search_all(provider, pairs, time_limit)
     findings: list[MandatoryFinding] = []
     sentences: list[str] = []
     notes: list[str] = []
+    answered: dict[str, int] = {}
+    # The rules none of whose searches finished: said together, last.
+    not_checked: list[MandatoryRule] = []
     if reading is None:
         sentences.append(not_read_sentence())
         notes.append(not_read_sentence())
@@ -523,14 +593,25 @@ async def check(
         found = [result for result in mine if isinstance(result, MandatoryFinding)]
         failed = [result for result in mine if isinstance(result, Exception)]
         unclear = [result for result in mine if result is _Answer.UNCLEAR]
+        unfinished = [result for result in mine if result is _Answer.UNFINISHED]
+        answered[rule.key] = len(mine) - len(failed) - len(unfinished)
         findings.extend(found)
-        sentence = outcome_sentence(rule.said, len(lines), len(found), len(unclear), len(failed))
+        if len(unfinished) == len(lines):
+            not_checked.append(rule)
+            continue
+        sentence = outcome_sentence(rule.said, len(lines), len(found), len(unclear), len(failed), len(unfinished))
         sentences.append(sentence)
         if len(found) < len(lines):
             notes.append(sentence)
+    if not_checked:
+        sentences.append(out_of_time_sentence(not_checked))
+        notes.append(out_of_time_sentence(not_checked))
     errors = [result for result in results if isinstance(result, Exception)]
-    if errors and len(errors) == len(results):
+    late = [result for result in results if result is _Answer.UNFINISHED]
+    if late and len(errors) + len(late) == len(results):
+        outcome = error_outcome(TimeoutError())
+    elif errors and len(errors) == len(results):
         outcome = error_outcome(errors[0])
     else:
         outcome = OK if findings else NO_ANSWER
-    return MandatoryResult(findings, sentences, notes, outcome)
+    return MandatoryResult(findings, sentences, notes, outcome, answered, bool(late))

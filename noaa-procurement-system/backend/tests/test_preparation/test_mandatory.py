@@ -1,5 +1,7 @@
 """Step 4: AbilityOne, UNICOR, GSA OS4 and CSP Enterprises, by web search."""
 import asyncio
+import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -423,6 +425,58 @@ def test_outcome_sentences_count_what_was_found_what_was_not_what_is_unclear_and
         assert mandatory.outcome_sentence("X", items, found, unclear, failed) == expected
 
 
+def test_outcome_sentences_say_what_was_not_checked_for_want_of_time() -> None:
+    late = "not checked because the check ran out of time"
+    # (items, found, unclear, failed, not finished)
+    for counts, expected in {
+        (1, 0, 0, 0, 1): "X was not checked: the check ran out of time.",
+        (3, 0, 0, 0, 3): "X was not checked: the check ran out of time.",
+        (2, 1, 0, 0, 1): "Of the 2 items, X lists 1 with a price (checked by web search); "
+                         f"1 was {late}: check X directly for that one.",
+        (3, 1, 0, 0, 2): "Of the 3 items, X lists 1 with a price (checked by web search); "
+                         f"2 were {late}: check X directly for those 2.",
+        (2, 0, 0, 0, 1): "Of the 2 items, a web search that named X found no price for 1 " + NOT_SEEN + "; "
+                         f"1 was {late}: check X directly.",
+        (2, 0, 1, 0, 1): f"Of the 2 items, X could not be confirmed either way by web search for 1 and 1 was {late}: "
+                         "check X directly.",
+        (2, 0, 0, 1, 1): f"Of the 2 items, the web search for X failed for 1 and 1 was {late}: check X directly.",
+        (4, 0, 1, 1, 2): "Of the 4 items, X could not be confirmed either way by web search for 1, the web search "
+                         f"failed for 1 and 2 were {late}: check X directly.",
+        (6, 1, 1, 1, 2): "Of the 6 items, X lists 1 with a price (checked by web search); a web search that named "
+                         "X found no price for 1 " + NOT_SEEN + "; 1 could not be confirmed either way, the web "
+                         f"search failed for 1 and 2 were {late}: check X directly for those 5.",
+    }.items():
+        assert mandatory.outcome_sentence("X", *counts) == expected
+
+
+def test_the_numbers_of_an_outcome_sentence_always_add_up_to_the_items() -> None:
+    for items in range(1, 6):
+        for found in range(items + 1):
+            for unclear in range(items - found + 1):
+                for failed in range(items - found - unclear + 1):
+                    for late in range(items - found - unclear - failed + 1):
+                        sentence = mandatory.outcome_sentence("X", items, found, unclear, failed, late)
+                        absent = items - found - unclear - failed - late
+                        assert ("not checked" in sentence) == (late > 0), sentence
+                        assert ("found no price" in sentence) == (absent > 0), sentence
+                        assert ("lists" in sentence) == (found > 0), sentence
+                        assert "does not list" not in sentence
+                        if not sentence.startswith("Of the "):
+                            # One thing is said of every item.
+                            assert items in (found, absent, unclear, failed, late), sentence
+                            continue
+                        counted, advice = re.split(r"[;:] check X directly", sentence)
+                        numbers = [int(n) for n in re.findall(r"\d+", counted)]
+                        assert numbers[0] == items and sum(numbers[1:]) == items, sentence
+                        assert sorted(numbers[1:]) == sorted(n for n in (found, absent, unclear, failed, late) if n)
+                        rest = items - found
+                        if unclear or failed or late:
+                            assert advice == ("." if rest == items else " for that one." if rest == 1
+                                              else f" for those {rest}."), sentence
+                        else:
+                            assert advice == " if it must be used.", sentence
+
+
 def test_no_outcome_sentence_says_not_listed_unless_a_search_said_so() -> None:
     for items in range(1, 6):
         for found in range(items + 1):
@@ -439,6 +493,7 @@ def test_no_outcome_sentence_says_not_listed_unless_a_search_said_so() -> None:
                     assert ("could not be confirmed either way" in sentence) == (unclear > 0), sentence
                     assert ("the web search failed" in sentence) == (failed > 0), sentence
                     assert ("check X directly" in sentence) == (found < items and failed < items), sentence
+                    assert "not checked" not in sentence and "out of time" not in sentence
                     assert ("if it must be used" in sentence) == (absent > 0 and not unclear and not failed)
                     assert "the other" not in sentence
 
@@ -855,3 +910,110 @@ async def test_every_finding_is_a_row_of_step_5(agent_provider, monkeypatch) -> 
         assert len(result.findings) == 1, reference
         rows = vendor.build_rows([LINE], result.findings)
         assert [(row.rule_key, row.type) for row in rows] == [("unicor", "Mandatory source")], reference
+
+
+# --- the time the check is given -------------------------------------------------------------------
+
+class _SomeSlow(FakeAgentProvider):
+    """Searches whose prompt holds one of ``slow`` do not come back in time."""
+    slow: tuple[str, ...] = ()
+
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+        if any(piece in prompt for piece in self.slow):
+            self.prompts.append(prompt)
+            await asyncio.sleep(30)
+        return await super().search(prompt, http_timeout_seconds=http_timeout_seconds)
+
+
+OUT_OF_TIME = "{names} not checked: the check ran out of time."
+
+
+async def test_a_check_that_runs_out_of_time_keeps_what_it_found_and_says_what_it_did_not_check() -> None:
+    provider = _SomeSlow()
+    provider.slow = ("Mandatory source to check: UNICOR",)
+    provider.replies["Mandatory source to check: AbilityOne"] = grounded_reply(("AbilityOne", "abilityone.gov", 395.0))
+    began = time.monotonic()
+    result = await mandatory.check(provider, READ, [LINE], time_limit=0.2)
+    assert time.monotonic() - began < 5
+    # The finding and the sentences are of one result: what finished is said as found, the rest as not checked.
+    assert [(f.rule_key, f.unit_price) for f in result.findings] == [("abilityone", 395.0)]
+    assert result.sentences == ["AbilityOne lists the item with a price (checked by web search).",
+                                OUT_OF_TIME.format(names="UNICOR was")]
+    assert result.notes == [OUT_OF_TIME.format(names="UNICOR was")]
+    assert (result.outcome, result.cut, result.answered) == (OK, True, {"abilityone": 1, "unicor": 0})
+    # Nothing is left running.
+    await asyncio.sleep(0)
+    assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()]
+
+
+async def test_a_rule_cut_short_for_some_items_counts_them() -> None:
+    provider = _SomeSlow()
+    provider.slow = ("Label rolls",)
+    provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(("UNICOR", "unicor.gov", 2.5))
+    result = await mandatory.check(provider, READ, [LINE, LINE2], time_limit=0.2)
+    late = "1 was not checked because the check ran out of time"
+    assert [(f.rule_key, f.line_id) for f in result.findings] == [("unicor", "l1")]
+    assert result.sentences == [
+        f"Of the 2 items, a web search that named AbilityOne found no price for 1 {NOT_SEEN}; {late}: "
+        "check AbilityOne directly.",
+        f"Of the 2 items, UNICOR lists 1 with a price (checked by web search); {late}: "
+        "check UNICOR directly for that one.",
+    ]
+    assert result.notes == result.sentences
+    assert (result.outcome, result.cut, result.answered) == (OK, True, {"abilityone": 1, "unicor": 1})
+
+
+async def test_a_check_with_nothing_finished_in_time_is_an_error_and_says_no_source_was_checked() -> None:
+    provider = _SomeSlow()
+    provider.slow = ("",)
+    result = await mandatory.check(provider, _reading(is_office_supplies=True, is_it_hardware=True), [LINE, LINE2],
+                                   time_limit=0.05)
+    assert result.findings == [] and result.outcome == "error:TimeoutError" and result.cut
+    # The sources are named as the rules are: a source is not said to list or lack anything.
+    assert result.sentences == [CSP_NOT_CHECKED, OUT_OF_TIME.format(names="GSA OS4, AbilityOne and UNICOR were")]
+    assert result.notes == result.sentences
+    assert result.answered == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
+    # The purchase not read is still said first.
+    result = await mandatory.check(provider, None, [LINE], time_limit=0.05)
+    assert result.sentences == [NOT_READ, OUT_OF_TIME.format(names="AbilityOne and UNICOR were")]
+
+
+async def test_no_time_at_all_starts_no_search(agent_provider) -> None:
+    for none in (0, -1.0):
+        result = await mandatory.check(agent_provider, READ, [LINE], time_limit=none)
+        assert agent_provider.prompts == []
+        assert result.sentences == [OUT_OF_TIME.format(names="AbilityOne and UNICOR were")]
+        assert (result.findings, result.outcome, result.cut) == ([], "error:TimeoutError", True)
+
+
+async def test_searches_that_failed_beside_ones_cut_short_are_said_as_failed(agent_provider) -> None:
+    provider = _SomeSlow()
+    provider.slow = ("Mandatory source to check: UNICOR",)
+    provider.replies["Mandatory source to check: AbilityOne"] = RuntimeError("down")
+    result = await mandatory.check(provider, READ, [LINE], time_limit=0.1)
+    assert result.sentences == [FAILED.format(name="AbilityOne"), OUT_OF_TIME.format(names="UNICOR was")]
+    assert result.outcome == "error:TimeoutError" and result.answered == {"abilityone": 0, "unicor": 0}
+
+
+async def test_a_check_given_time_enough_is_as_one_given_no_limit(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(("UNICOR", "unicor.gov", 2.5))
+    limited = await mandatory.check(agent_provider, READ, [LINE, LINE2], time_limit=30)
+    free = await mandatory.check(agent_provider, READ, [LINE, LINE2])
+    assert limited == free and not free.cut
+    assert free.answered == {"abilityone": 2, "unicor": 2}
+
+
+async def test_a_provider_that_cannot_take_the_http_limit_is_still_an_error_under_a_time_limit() -> None:
+    with pytest.raises(TypeError, match="http_timeout_seconds"):
+        await mandatory.check(_OldSignature(), READ, [LINE, LINE2], time_limit=30)
+    await asyncio.sleep(0)
+    assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()]
+
+
+async def test_a_check_stopped_from_outside_leaves_no_search_running() -> None:
+    provider = _SomeSlow()
+    provider.slow = ("",)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(mandatory.check(provider, READ, [LINE, LINE2], time_limit=30), 0.05)
+    await asyncio.sleep(0)
+    assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()]

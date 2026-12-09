@@ -613,17 +613,53 @@ async def test_slow_reading_steps_are_stopped_and_the_run_goes_on(
     assert prep.result["answers"]["items"][0]["description"] == WHAT
 
 
-async def test_a_mandatory_check_stopped_for_time_is_said_not_checked(
+async def test_a_mandatory_check_out_of_time_keeps_what_it_found_and_says_what_it_did_not_check(
         ready_to_run: Path, slow_searches: SlowSearches, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
     limit(monkeypatch, 4)
     monkeypatch.setattr(runner, "SEARCH_BY", 0.15)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.3)
     slow_searches.slow = "Mandatory source to check: UNICOR"
     answer_everything(slow_searches)
     prep = await run(ready_to_run)
     assert prep.status == "ready"
+    not_checked = "UNICOR was not checked: the check ran out of time."
+    # What the check had found for AbilityOne is kept, and the findings and the sentences are of one result:
+    # AbilityOne is the mandatory source its sentence says it is, and UNICOR is said not to have been checked.
+    assert notes(prep) == [CSP_NOT_SEARCHED, not_checked]
+    answers = prep.result["answers"]
+    assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market", "Mandatory source"]
+    assert answers["price_reasonable"] == (
+        "3 sources with a website priced the item, from $389.00 to $412.50. "
+        "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
+        f"{CSP_NOT_SEARCHED} AbilityOne lists the item with a price (checked by web search). {not_checked}")
+    assert "abilityone.gov" in json.dumps(prep.result["sources"])
+    assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "ok")
+    assert outcomes(prep)["forms"] == "ok"
+
+
+async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said_not_checked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, 4)
+    monkeypatch.setattr(runner, "SEARCH_BY", 0.15)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
+    given: list[float | None] = []
+
+    async def hangs(provider: object, found: object, lines: object, *, time_limit: float | None = None):
+        given.append(time_limit)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(mandatory, "check", hangs)
+    answer_everything(preparing)
+    began = time.monotonic()
+    prep = await run(ready_to_run)
+    assert time.monotonic() - began < 3
+    # The check was given its share of the time limit to end in by itself.
+    assert len(given) == 1 and 0 < given[0] <= 4 * 0.15
+    assert prep.status == "ready"
     not_checked = "AbilityOne and UNICOR were not checked: the check ran out of time."
-    # What the check had found for AbilityOne went with it: no finding, no mandatory row, no such reason.
+    # Whatever it had found went with it: no finding, no mandatory row, no such reason.
     assert notes(prep) == [CSP_NOT_SEARCHED, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market"]
@@ -633,7 +669,10 @@ async def test_a_mandatory_check_stopped_for_time_is_said_not_checked(
         f"{CSP_NOT_SEARCHED} {not_checked}")
     assert "abilityone" not in json.dumps(prep.result["sources"])
     assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "error:TimeoutError")
-    assert outcomes(prep)["forms"] == "ok"
+
+
+def test_the_check_is_stopped_from_outside_only_after_its_own_limit_and_before_the_forms() -> None:
+    assert 0 < runner.SEARCH_GRACE and runner.SEARCH_BY + runner.SEARCH_GRACE < runner.FORMS_BY
 
 
 async def test_research_stopped_for_time_keeps_what_it_found_and_says_what_it_did_not(
@@ -641,6 +680,7 @@ async def test_research_stopped_for_time_keeps_what_it_found_and_says_what_it_di
         monkeypatch: pytest.MonkeyPatch) -> None:
     limit(monkeypatch, 4)
     monkeypatch.setattr(runner, "SEARCH_BY", 0.15)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.3)
     slow_searches.slow = "Description: Label rolls"
     slow_searches.json_replies[itemise.ITEMISE_TASK] = TWO_ITEMS
     slow_searches.json_replies[reading.READ_TASK] = json.dumps(NOT_IT)
@@ -650,7 +690,12 @@ async def test_research_stopped_for_time_keeps_what_it_found_and_says_what_it_di
     assert [item["unit_price"] for item in prep.result["answers"]["items"]] == ["389.00", ""]
     assert runner.NOT_PRICED.format(item="Label rolls") in notes(prep)
     assert not [text for text in notes(prep) if text.startswith("No price was found")]
-    assert "AbilityOne and UNICOR were not checked: the check ran out of time." in notes(prep)
+    # The mandatory sources were searched for the first item (the reply, a price at CDW, settled nothing about
+    # them) and not, in the time, for the second.
+    assert [text for text in notes(prep) if "out of time" in text] == [
+        f"Of the 2 items, {name} could not be confirmed either way by web search for 1 and 1 was not checked "
+        f"because the check ran out of time: check {name} directly." for name in ("AbilityOne", "UNICOR")]
+    assert outcomes(prep)["mandatory"] == "no_answer"
     # Nothing is left waiting on a search nobody is running.
     statuses = {line.description: (line.research_status, line.research_note)
                 for line in estimate_store.load(ready_to_run, REF).lines}
@@ -665,6 +710,7 @@ async def test_every_step_out_of_time_is_the_time_limit_failure(
     limit(monkeypatch, 2)
     monkeypatch.setattr(runner, "READ_BY", 0.1)
     monkeypatch.setattr(runner, "SEARCH_BY", 0.3)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.2)
     slow_searches.delay = 30
     began = time.monotonic()
     prep = await run(ready_to_run)

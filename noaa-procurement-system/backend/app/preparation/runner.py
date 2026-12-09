@@ -68,6 +68,10 @@ SCHEMA = 1
 READ_BY = 0.35
 SEARCH_BY = 0.80
 FORMS_BY = 0.95
+# Step 4 ends by itself at SEARCH_BY, with what it has (see
+# app.preparation.mandatory.check). Should it not, the run stops it this much
+# of the time limit later.
+SEARCH_GRACE = 0.03
 # Steps that need the model. When all of them fail, the agent could not be reached.
 _MODEL_STEPS: tuple[StepName, ...] = ("itemise", "read", "research", "mandatory")
 # The intake has no construction kind; construction has a period of performance, like a service.
@@ -129,9 +133,6 @@ FORMS_UNFINISHED = ("The forms were still being generated when the preparation e
                     "shortly. If they are not, generate them in PrincessFITARABot's wizard.")
 FORMS_INCOMPLETE = ("The forms were generated, but a document is missing from the package. Check it in "
                     "PrincessFITARABot's wizard.")
-# For step 6 and a note, when step 4 was stopped for want of time. Short:
-# the statement gives these sentences whole.
-OUT_OF_TIME = "{names} {were} not checked: the check ran out of time."
 
 
 def get_provider() -> LLMProvider | None:
@@ -197,10 +198,6 @@ class _Run:
 
 def _yes_no(value: bool) -> str:
     return "Yes" if value else "No"
-
-
-def _listed(names: list[str]) -> str:
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _item(line: EstimateLine) -> str:
@@ -431,35 +428,47 @@ async def _research(run: _Run, record: StepRecord, lines: list[EstimateLine], st
 
 # ── Step 4 ───────────────────────────────────────────────────────────────────
 def _not_checked(found: reading.Reading | None, outcome: str) -> mandatory.MandatoryResult:
-    """What is said of the mandatory sources when their check was stopped for want of time.
+    """What is said of the mandatory sources when the run had to stop their check itself.
 
-    Whatever the check had found is lost with it, so nothing is said to
-    have been found or not found: every source it would have searched for
-    was "not checked". No findings, so that no source is called a mandatory
+    The check ends by itself when its time runs out and keeps what it
+    found. This is for a check that did not: whatever it had found is lost
+    with it, so nothing is said to have been found or not found. Every
+    source it would have searched for was "not checked", in the check's own
+    words for that. No findings, so that no source is called a mandatory
     one beside a sentence saying it was not checked.
     """
     rules = mandatory.applicable_rules(found)
     sentences = [mandatory.not_read_sentence()] if found is None else []
     sentences += [mandatory.not_searchable_sentence(rule) for rule in rules if not rule.sites]
-    names = [rule.name for rule in rules if rule.sites]
-    if names:
-        sentences.append(OUT_OF_TIME.format(names=_listed(names), were="was" if len(names) == 1 else "were"))
-    return mandatory.MandatoryResult([], sentences, list(sentences), outcome)
+    searched = [rule for rule in rules if rule.sites]
+    if searched:
+        sentences.append(mandatory.out_of_time_sentence(searched))
+    return mandatory.MandatoryResult([], sentences, list(sentences), outcome,
+                                     {rule.key: 0 for rule in searched}, True)
 
 
 async def _mandatory(run: _Run, record: StepRecord, found: reading.Reading | None,
                      lines: list[EstimateLine]) -> mandatory.MandatoryResult:
     """Step 4, inside its share of the time limit.
 
+    The check is given what is left of that share and ends by itself when
+    it runs out, with what it has: the findings and the sentences for what
+    finished, and "not checked" for what did not. The run stops it from
+    outside only if it has not ended a little later.
+
     A provider whose ``search`` cannot take the HTTP limit makes the check
     raise TypeError: a programming error, which is not caught here as a step
     that failed, so that it is never reported as a source "not checked".
     """
     try:
-        checked = await asyncio.wait_for(mandatory.check(run.provider, found, lines), run.time_left(SEARCH_BY))
+        checked = await asyncio.wait_for(
+            mandatory.check(run.provider, found, lines, time_limit=run.time_left(SEARCH_BY)),
+            run.time_left(SEARCH_BY + SEARCH_GRACE),
+        )
     except TimeoutError as e:
-        run.cut = True
         checked = _not_checked(found, error_outcome(e))
+    if checked.cut:
+        run.cut = True
     run.end(record, checked.outcome)
     return checked
 
