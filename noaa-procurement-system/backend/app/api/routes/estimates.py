@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
+from app import identity
 from app.config import Settings, get_settings
 from app.estimates import quote_price, store
 from app.estimates.merge import strip_prices
@@ -181,6 +182,7 @@ def seed_estimate(
     intake_id: str,
     request: EstimateSeedRequest,
     background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Create an estimate, from a quote's items or empty.
@@ -189,6 +191,9 @@ def seed_estimate(
     """
     output_dir = Path(settings.OUTPUT_DIR)
     _require_intake(intake_id, output_dir)
+    if request.quote_id:
+        # The lines are copied from the quote: it must be one this person may see.
+        identity.guard_quote(request.quote_id, user, settings)
     lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
     research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
     run_id = _new_id()

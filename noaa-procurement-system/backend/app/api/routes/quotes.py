@@ -173,12 +173,21 @@ async def update_quote(
     return QuoteAnalysisResponse(**metadata)
 
 
-@router.get("/quotes", response_model=QuoteListResponse, dependencies=[Depends(identity.guard_intake)])
+@router.get("/quotes", response_model=QuoteListResponse)
 async def list_quotes(
     intake_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteListResponse:
-    """List quotes for a given intake."""
+    """List quotes for a given intake.
+
+    With sign-in on, the intake must exist and be the caller's. Otherwise the
+    answer is an empty list, the same whether the intake is someone else's or
+    is not there: quotes outlive a deleted intake, and a 404 for one case only
+    would tell which numbers are in use.
+    """
+    if not identity.intake_allowed(intake_id, user, settings):
+        return QuoteListResponse(quotes=[], total=0)
     metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
     metadata_dir.mkdir(parents=True, exist_ok=True)
 

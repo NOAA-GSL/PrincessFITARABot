@@ -50,6 +50,21 @@ def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
 router = APIRouter()
 
 
+def _is_package_dir(base: Path, package_id: str) -> bool:
+    """Whether the id names a real directory sitting directly under packages/.
+
+    Asked before anything is removed: the id must be one plain name, and the
+    directory must not be "..", or a link that leads somewhere else.
+    """
+    package_dir = base / "packages" / package_id
+    return (
+        identity.plain_name(package_id)
+        and package_dir.is_dir()
+        and not package_dir.is_symlink()
+        and package_dir.resolve().parent == (base / "packages").resolve()
+    )
+
+
 @router.post("/packages/generate", response_model=PackageResponse)
 def generate_package(
     request: PackageGenerateRequest,
@@ -93,6 +108,14 @@ def generate_package(
 
     # Create package output directory
     output_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
+    # A directory left by an earlier intake of the same number holds someone
+    # else's documents. They are removed rather than handed over with the new ones.
+    owner = identity.owner_of(intake_data)
+    if (
+        owner and _is_package_dir(Path(settings.OUTPUT_DIR), package_id)
+        and identity.owner_of(identity.package_record(package_id, settings)) != owner
+    ):
+        shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Create initial package record
@@ -115,6 +138,10 @@ def generate_package(
         # by the background task.
         "checklist": [e.model_dump() for e in package_rules.build_checklist(intake_data)],
     }
+    # The package belongs to the intake's owner from now on, whoever asked for
+    # it and whoever holds the requisition number later.
+    if owner:
+        package_data["owner_email"] = owner
 
     # Save package metadata
     package_file = output_dir / "package.json"
@@ -453,9 +480,10 @@ def get_package(
     return PackageResponse(**pkg_data)
 
 
-@router.delete("/packages/{package_id}", response_model=SuccessResponse, dependencies=[Depends(identity.guard_package)])
+@router.delete("/packages/{package_id}", response_model=SuccessResponse)
 async def delete_package(
     package_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> SuccessResponse:
     """Delete a completed package, its source intake, and the linked quote.
@@ -463,46 +491,40 @@ async def delete_package(
     Cascading cleanup is intentional — once a package is removed the intake
     and the quote it consumed have no other consumers, and leaving them
     behind shows up as ghost rows on the dashboard.
+
+    The cleanup stops where the records stop belonging together: an intake
+    that now belongs to someone other than the package's owner stays, and so
+    does a quote that was uploaded for a different intake.
     """
     base = Path(settings.OUTPUT_DIR)
     package_dir = base / "packages" / package_id
 
-    # Everything below removes files. The id must be one plain name, and the
-    # directory must really sit directly under packages/ (not "..", not a link
-    # that leads somewhere else).
-    if (
-        not identity.plain_name(package_id)
-        or not package_dir.is_dir()
-        or package_dir.is_symlink()
-        or package_dir.resolve().parent != (base / "packages").resolve()
-    ):
+    # Everything below removes files.
+    if not _is_package_dir(base, package_id):
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
+    identity.guard_package(package_id, user, settings)
 
     # Read the package's metadata first to find the linked intake (and via it, the quote).
-    intake_id: str | None = None
-    quote_id: str | None = None
-    package_file = package_dir / "package.json"
-    if package_file.exists():
-        try:
-            pkg_data = json.loads(package_file.read_text())
-            intake_id = pkg_data.get("intake_id")
-        except (OSError, ValueError, AttributeError):
-            logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
-    # What the record names becomes file names too.
+    pkg_data = identity.package_record(package_id, settings)
+    if pkg_data is None and (package_dir / "package.json").exists():
+        logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
+    # What a record names becomes file names too: only a plain name is followed.
+    intake_id = (pkg_data or {}).get("intake_id")
     if not identity.plain_name(intake_id):
         intake_id = None
 
+    quote_id: str | None = None
     if intake_id:
-        intake_file = base / "sessions" / f"intake-{intake_id}.json"
-        if intake_file.exists():
-            try:
-                intake_data = json.loads(intake_file.read_text())
-                quote_id = intake_data.get("quote_id")
-            except (OSError, ValueError, AttributeError):
-                pass
-    # The intake's quote_id is text a client can set: only a real quote id is followed.
-    if not identity.quote_id_ok(quote_id):
-        quote_id = None
+        intake_data = identity.intake_record(intake_id, settings)
+        if intake_data is not None:
+            quote_id = intake_data.get("quote_id")
+            package_owner, intake_owner = identity.owner_of(pkg_data), identity.owner_of(intake_data)
+            if package_owner and intake_owner and package_owner != intake_owner:
+                intake_id = None            # the number has changed hands: not this package's intake
+        if intake_id and user is not None and not identity.is_admin(user, settings) and (
+            intake_data is None or not identity.can_access(intake_data, user, settings)
+        ):
+            intake_id = None                # not shown to be this person's
 
     # Remove package directory.
     shutil.rmtree(package_dir)
@@ -514,18 +536,16 @@ async def delete_package(
         estimate_store.delete(base, intake_id)
         sourcing_store.delete(base, intake_id)
 
-    # Remove linked quote metadata + the uploaded PDF.
-    if quote_id:
-        quote_meta = base / "quote-analysis" / f"{quote_id}.json"
-        if quote_meta.exists():
-            try:
-                quote_data = json.loads(quote_meta.read_text())
-                upload_path = quote_data.get("upload_path")
-                if upload_path:
-                    Path(upload_path).unlink(missing_ok=True)
-            except (json.JSONDecodeError, KeyError):
-                pass
-            quote_meta.unlink(missing_ok=True)
+    # Remove linked quote metadata + the uploaded PDF. The intake's quote_id is
+    # text a client can set, so the quote goes only when it is a real quote id
+    # and the quote itself says it was uploaded for this intake.
+    if intake_id and identity.quote_id_ok(quote_id):
+        quote_data = identity.quote_record(quote_id, settings)
+        if quote_data is not None and quote_data.get("intake_id") == intake_id:
+            upload_path = quote_data.get("upload_path")
+            if upload_path and isinstance(upload_path, str):
+                Path(upload_path).unlink(missing_ok=True)
+            (base / "quote-analysis" / f"{quote_id}.json").unlink(missing_ok=True)
 
     return SuccessResponse(message=f"Package {package_id} and its source intake/quote deleted")
 

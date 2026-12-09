@@ -32,6 +32,8 @@ from app.sourcing import store as sourcing_store
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+NUMBER_IN_USE = "That requisition number is already in use."
+
 
 def get_sessions_dir(settings: Settings = Depends(get_settings)) -> Path:
     """Get sessions directory path."""
@@ -155,7 +157,14 @@ async def create_intake(
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
     existing = identity.intake_record(intake_id, settings)
     if existing is not None and not identity.can_access(existing, user, settings):
-        raise HTTPException(status_code=409, detail="That requisition number is already in use.")
+        raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
+    # A number whose intake was deleted may still have a package and quotes
+    # under it. They are not handed to the next person who asks for the number.
+    if (
+        existing is None and user is not None and not identity.is_admin(user, settings)
+        and identity.left_behind_by_another(intake_id, user, settings)
+    ):
+        raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
     now = datetime.now(UTC).isoformat()
 
     # Initialize intake data with per-team defaults from defaults.json
@@ -224,6 +233,7 @@ async def get_intake(
 async def update_intake(
     intake_id: str,
     request: IntakeUpdate,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Update intake session data."""
@@ -234,6 +244,11 @@ async def update_intake(
 
     # Update with provided fields
     update_data = request.model_dump(exclude_unset=True)
+    # Linking a quote shows its vendor and prices on this intake, so it must be
+    # one this person may see. The link already stored is not asked about again.
+    new_quote_id = update_data.get("quote_id")
+    if new_quote_id and new_quote_id != previous_quote_id:
+        identity.guard_quote(new_quote_id, user, settings)
     # Ticks are managed only by PATCH /intake/{id}/checklist/{key}.
     update_data.pop("checklist_provided", None)
     code_reasons = {f"{field}_reason" for field in CLEARABLE_FIELDS}

@@ -1,5 +1,6 @@
 """Sign-in awareness for a shared deployment. With IDENTITY_HEADER unset nothing here restricts anything."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -24,11 +25,21 @@ def is_admin(user: str | None, settings: Settings) -> bool:
     return user is not None and user in {a.strip().lower() for a in settings.ADMIN_EMAILS}
 
 
+def owner_of(record: dict | None) -> str | None:
+    """A record's owner as ``current_user`` would give it, or None when it has none.
+
+    Not every owner was written from a sign-in header (the service API writes
+    them too), so the stored text is trimmed and lower-cased before it is compared.
+    """
+    owner = record.get("owner_email") if isinstance(record, dict) else None
+    return (owner.strip().lower() or None) if isinstance(owner, str) else None
+
+
 def can_access(record: dict | None, user: str | None, settings: Settings) -> bool:
     """Identity off: everyone. Otherwise the owner and admins; a record with no owner is admins-only."""
     if user is None or is_admin(user, settings):
         return True
-    return bool(record) and record.get("owner_email") == user
+    return owner_of(record) == user
 
 
 # Quote ids are made here (a short piece of a UUID); nothing else is one.
@@ -94,8 +105,45 @@ def package_allowed(package_id: str, user: str | None, settings: Settings) -> bo
         return True
     pkg = package_record(package_id, settings)
     if pkg is None:
-        return True                                   # the route reports its own 404
+        # Nothing says whose it is. A package that is not there at all is left to
+        # the route's own 404; a directory without a readable record is for
+        # administrators.
+        return not os.path.lexists(Path(settings.OUTPUT_DIR) / "packages" / package_id)
+    # The owner written at generation decides. The intake's id is its requisition
+    # number, which can be freed and used again by someone else; the package made
+    # for the earlier intake stays with the person it was made for.
+    stamped = owner_of(pkg)
+    if stamped:
+        return stamped == user
     return can_access(intake_record(str(pkg.get("intake_id") or ""), settings), user, settings)
+
+
+def intake_allowed(intake_id: str, user: str | None, settings: Settings) -> bool:
+    """Whether this person may be shown what belongs to the intake: it must exist and be theirs.
+
+    Identity off and administrators: always.
+    """
+    if user is None or is_admin(user, settings):
+        return True
+    record = intake_record(intake_id, settings)
+    return record is not None and can_access(record, user, settings)
+
+
+def left_behind_by_another(intake_id: str, user: str, settings: Settings) -> bool:
+    """Whether a package or a quote made for an earlier intake of this id is not provably this person's.
+
+    Deleting an intake leaves its package and quotes. Whoever then creates an
+    intake with the same number would be handed them.
+    """
+    base = Path(settings.OUTPUT_DIR)
+    package_id = f"pkg-{intake_id}"
+    if os.path.lexists(base / "packages" / package_id) and owner_of(package_record(package_id, settings)) != user:
+        return True
+    for path in (base / "quote-analysis").glob("*.json"):
+        quote = _read(path)
+        if quote is not None and quote.get("intake_id") == intake_id and owner_of(quote) != user:
+            return True
+    return False
 
 
 def guard_package(package_id: str, user: str | None = Depends(current_user),

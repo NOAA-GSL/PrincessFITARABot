@@ -49,6 +49,18 @@ def test_owner_and_admin_may_see_others_may_not(settings) -> None:
     assert identity.can_access({}, "admin@noaa.gov", settings)
 
 
+def test_a_stored_owner_is_compared_as_the_header_is_read(settings) -> None:
+    """Owners are also written by the service API and by hand, not only from the header."""
+    record = {"owner_email": "  Ann@NOAA.gov "}
+    assert identity.owner_of(record) == "ann@noaa.gov"
+    assert identity.can_access(record, "ann@noaa.gov", settings)
+    assert not identity.can_access(record, "bob@noaa.gov", settings)
+    for nobody in ({"owner_email": "  "}, {"owner_email": None}, {"owner_email": 7}, {}, None, []):
+        assert identity.owner_of(nobody) is None
+        assert not identity.can_access(nobody, "bob@noaa.gov", settings)
+        assert not identity.can_access(nobody, "", settings)
+
+
 def test_guard_intake_hides_other_peoples_intakes(settings, temp_output_dir: Path) -> None:
     (temp_output_dir / "sessions" / "intake-A.json").write_text(json.dumps({"id": "A", "owner_email": "ann@noaa.gov"}))
     identity.guard_intake("A", "ann@noaa.gov", settings)
