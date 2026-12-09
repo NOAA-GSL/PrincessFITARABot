@@ -296,15 +296,44 @@ package is still the package and `last_attempt_failed` is true; a first
 generation that ends that way is `failed`. Neither file is served as a
 document.
 
+The earlier package is given up in one case only: the new generation had
+already moved a file of its own into the folder when it failed or died. The
+folder then holds files of two generations and the package is `failed`. Before
+its first move a generation writes into the note what stood in the folder
+under each name, so one that ended, however it ended, without having moved
+anything leaves the earlier package as it was, with `last_attempt_failed`.
+The files in a package's folder, the ZIP included, are served only while the
+package is ready (also while it is generated again, when they are still the
+earlier package's); for a package that is `generating` or `failed` their
+addresses answer as for a file that is not there.
+
 The service API does not hand on documents that are about to be replaced.
 While a package that was ready is generated again it answers `ready: false`,
 `documents: []` and `regenerating: true` (its `status` is `generating`), and
-its document address answers as for a package that is not ready. When the
+its document address answers as for a package that is not ready. That holds
+from the moment the generation is asked for until it has ended, the moving-in
+of the new files included. When the
 generation has ended it answers `ready: true` again: with the new documents,
 or, after an attempt that failed or died, with the earlier ones and
 `last_attempt_failed: true`. What it reports is one reading: the amount, the
 path and the documents' hashes are of the same generation, and a package that
 changes while it is being read is read again.
+
+A document is fetched by a request of its own, and that request is not tied
+to the reading: a regeneration may complete between the reading and a fetch,
+or between two fetches, and the document sent is then the new generation's. A
+caller must check every document it fetches against the `sha256` the reading
+gave for it, and when one does not match, throw away what it has fetched and
+read the package again.
+
+A package is handed on whole or not at all. When a document that a ready
+package lists is no longer in its folder, or cannot be read, the service API
+answers `status: failed`, `ready: false` and `documents: []`, with
+`regenerating: false`, and its document address answers as for a package that
+is not ready: the same answer as after a generation that failed with no
+earlier package to keep, and the same remedy, generating the package again.
+(`last_attempt_failed` stays what the record says.) The record itself is not
+changed; the wizard goes on showing the package as it is recorded.
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to
