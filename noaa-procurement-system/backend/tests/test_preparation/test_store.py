@@ -137,3 +137,58 @@ def test_a_new_service_intake_starts_without_a_leftover_preparation(
         "return_url": "https://workflow.example.gov/procurement/7"})
     assert made.status_code == 200 and made.json()["created"] is True
     assert store.load(temp_output_dir, REF) is None
+
+
+# --- review of the store and the status model -----------------------------------------------
+
+def test_a_file_that_is_not_utf8_reads_as_none(tmp_path: Path) -> None:
+    (tmp_path / "preparations").mkdir()
+    (tmp_path / "preparations" / f"prep-{REF}.json").write_bytes(b'{"intake_id": "\xff\xfe"}')
+    assert store.load(tmp_path, REF) is None
+
+
+@pytest.mark.parametrize("amount", [
+    float("nan"), float("inf"), float("-inf"), "NaN", "Infinity", "-Infinity", "sNaN", "1e400", "x", "",
+])
+def test_money_refuses_what_is_not_an_amount(amount: float | str) -> None:
+    with pytest.raises(ValueError) as refused:  # noqa: PT011 - the type is the point
+        money(amount)
+    assert type(refused.value) is ValueError
+
+
+def test_a_time_to_compare_with_that_has_no_zone_is_read_as_utc() -> None:
+    prep = _prep(started_at="2026-12-07T00:00:00+00:00")
+    assert prep.is_stale(180, now=datetime(2026, 12, 7, 0, 4))
+    assert not prep.is_stale(180, now=datetime(2026, 12, 7, 0, 2))
+
+
+def test_a_leftover_preparation_is_gone_before_the_new_wizard_intake_is_written(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped between the two, there is never a new intake beside an old preparation."""
+    store.mutate(temp_output_dir, REF, lambda current: _prep())
+
+    def stops(*args: object) -> None:
+        raise RuntimeError("stopped here")
+
+    monkeypatch.setattr("app.api.routes.intake.save_intake", stops)
+    with pytest.raises(RuntimeError, match="stopped here"):
+        client.post("/api/intake", json={"requisition_number": REF, "procurement_name": "Printer"})
+    assert store.load(temp_output_dir, REF) is None
+
+
+def test_a_leftover_preparation_is_gone_before_the_new_service_intake_is_written(
+    client: TestClient, temp_output_dir: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "s3cret-test-token-0123456789-abcdefgh"
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", secret)
+    store.mutate(temp_output_dir, REF, lambda current: _prep())
+
+    def stops(*args: object) -> None:
+        raise RuntimeError("stopped here")
+
+    monkeypatch.setattr("app.api.routes.service.save_intake", stops)
+    with pytest.raises(RuntimeError, match="stopped here"):
+        client.post("/api/service/intakes", headers={"X-Service-Token": secret}, json={
+            "external_ref": REF, "owner_email": "ann@noaa.gov", "procurement_name": "Printer"})
+    assert store.load(temp_output_dir, REF) is None

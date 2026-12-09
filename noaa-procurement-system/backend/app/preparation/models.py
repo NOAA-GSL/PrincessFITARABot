@@ -6,7 +6,7 @@ app.api.routes.preparations.
 """
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -27,8 +27,18 @@ _CENT = Decimal("0.01")
 
 
 def money(value: float | Decimal | str) -> str:
-    """An amount as the workflow app shows it: dollars and cents, no symbol, no commas."""
-    return str(Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP))
+    """An amount as the workflow app shows it: dollars and cents, no symbol, no commas.
+
+    Raises ValueError for anything that is not a finite amount.
+    """
+    try:
+        amount = Decimal(str(value))
+        if not amount.is_finite():
+            raise InvalidOperation
+        return str(amount.quantize(_CENT, rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        # Not a number, not finite, or too large to be given in cents.
+        raise ValueError("Not an amount.") from None
 
 
 def now_iso() -> str:
@@ -90,7 +100,10 @@ class Preparation(BaseModel):
             return True
         if started.tzinfo is None:
             started = started.replace(tzinfo=UTC)
-        return ((now or datetime.now(UTC)) - started).total_seconds() > timeout_seconds
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        return (now - started).total_seconds() > timeout_seconds
 
     def public_view(self, timeout_seconds: float) -> dict[str, Any]:
         """The GET body. A lost run reads as having run out of time."""

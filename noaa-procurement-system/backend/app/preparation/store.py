@@ -50,11 +50,12 @@ def load(output_dir: Path, intake_id: str) -> Preparation | None:
     """
     path = Path(output_dir) / "preparations" / f"prep-{intake_id}.json"
     try:
-        text = path.read_text()
+        stored = path.read_bytes()
     except FileNotFoundError:
         return None
     try:
-        return Preparation.model_validate_json(text)
+        # From the bytes: a file that is not UTF-8 is unreadable like any other.
+        return Preparation.model_validate_json(stored)
     except (ValidationError, ValueError) as e:
         logger.warning("Unreadable preparation for intake %s (%s)", intake_id, type(e).__name__)
         return None

@@ -285,13 +285,15 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
         # of this id is never reported as this one's. What is removed here has
         # just been shown to be this owner's own (see above).
         _clear_leftover_package(output_dir, intake_id)
+        # The same for a leftover preparation: stopped between this and the
+        # write below, a new owner's intake never sits beside an old preparation.
+        preparation_store.delete(output_dir, intake_id)
     save_intake(intake_id, data, sessions_dir)
     if created:
-        # As when the wizard creates an intake: a new one starts with no estimate,
-        # sourcing results or preparation left behind by an earlier intake of the same id.
+        # As when the wizard creates an intake: a new one starts with no estimate
+        # or sourcing results left behind by an earlier intake of the same id.
         estimate_store.delete(output_dir, intake_id)
         sourcing_store.delete(output_dir, intake_id)
-        preparation_store.delete(output_dir, intake_id)
     logger.info("service: intake %s %s", intake_id, "created" if created else "updated")
     return {"id": intake_id, "created": created, "wizard_path": f"/new/{intake_id}"}
 
