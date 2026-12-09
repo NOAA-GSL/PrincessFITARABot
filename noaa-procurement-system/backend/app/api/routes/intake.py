@@ -255,13 +255,13 @@ async def create_intake(
     session_data.update(carried)
 
     # The ID is the requisition number, so this may replace an earlier intake.
-    # What was prepared for the earlier one goes before the new one is written:
-    # stopped between the two, a new intake never sits beside an old preparation.
+    # What was prepared or worked out for the earlier one goes before the new
+    # one is written: stopped between the two, a new intake never sits beside
+    # an old preparation, nor is it priced from the old one's estimate.
     preparation_store.delete(Path(settings.OUTPUT_DIR), intake_id)
-    save_intake(intake_id, session_data, sessions_dir)
-    # A new intake starts with no estimate rather than inheriting the old one.
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
     sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
+    save_intake(intake_id, session_data, sessions_dir)
 
     return IntakeResponse(
         id=intake_id,
