@@ -32,6 +32,14 @@ async def lifespan(app: FastAPI):
     if settings.RESEARCH_MODE == "agent" and research_mode != "agent":
         logger.warning("RESEARCH_MODE=agent but the LLM provider has no search; using manual entry")
 
+    if settings.IDENTITY_HEADER:
+        logger.warning(
+            "IDENTITY_HEADER is set: the %s request header is trusted as given, with no check of "
+            "its own. This backend must be reachable only through the sign-in proxy that sets it; "
+            "anyone who can reach it directly can be anyone.",
+            settings.IDENTITY_HEADER,
+        )
+
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
         Path(dir_path).mkdir(parents=True, exist_ok=True)

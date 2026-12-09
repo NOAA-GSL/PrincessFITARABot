@@ -46,8 +46,12 @@ class Settings(BaseSettings):
 
     # --- Shared deployment behind a sign-in proxy (all optional; unset = single-user behaviour) ---
     # Request header carrying the signed-in person's email, e.g. Cf-Access-Authenticated-User-Email.
-    # When set, every intake has an owner and a person sees only their own. The app must then be
-    # reachable only through the proxy that sets the header.
+    # When set, every intake has an owner and a person sees only their own.
+    # SECURITY: the header is trusted as given. Nothing here checks that the proxy sent it (no
+    # token or signature is verified), so anyone who can reach this backend directly can send
+    # the header and be anyone, an administrator included. The backend must be reachable ONLY
+    # through the sign-in proxy that sets the header (and that strips it from what clients
+    # send). A warning says so at startup.
     IDENTITY_HEADER: str | None = None
     # People who see every intake and may change Settings. JSON list in the environment.
     ADMIN_EMAILS: list[str] = []

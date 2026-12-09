@@ -26,6 +26,8 @@ def settings(monkeypatch: pytest.MonkeyPatch, temp_output_dir: Path):
 def test_identity_is_off_by_default() -> None:
     s = get_settings()
     assert s.IDENTITY_HEADER is None and s.SERVICE_API_TOKEN is None
+    # Whatever the developer's environment or .env sets, tests start from the single-user defaults.
+    assert s.ADMIN_EMAILS == [] and s.RETURN_URL_PREFIX is None
     assert identity.current_user(_request({}), s) is None
     assert identity.can_access({"owner_email": "a@noaa.gov"}, None, s) is True
 

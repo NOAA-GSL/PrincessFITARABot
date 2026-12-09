@@ -26,6 +26,21 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def single_user_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests start with the shared-deployment settings unset, whatever the environment says.
+
+    The developer's shell or ``.env`` may set them (a real IDENTITY_HEADER makes
+    every request without that header a 401). A test that wants sign-in or the
+    service API on sets them itself, on the same settings object.
+    """
+    settings = get_settings()
+    monkeypatch.setattr(settings, "IDENTITY_HEADER", None)
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", [])
+    monkeypatch.setattr(settings, "SERVICE_API_TOKEN", None)
+    monkeypatch.setattr(settings, "RETURN_URL_PREFIX", None)
+
+
 @pytest.fixture
 def example_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
     """Point the defaults loader at a temporary copy of ``defaults.example.json``.
