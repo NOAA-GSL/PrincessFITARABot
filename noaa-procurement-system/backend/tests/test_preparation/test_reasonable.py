@@ -42,11 +42,11 @@ def _doc(name: str, reference: str, price: float) -> PriceSource:
 
 
 def _written(lines: list[EstimateLine], findings: list[MandatoryFinding] | None = None,
-             sentences: list[str] | None = None) -> str | None:
+             sentences: list[str] | None = None, answered: dict[str, int] | None = None) -> str | None:
     """The statement for an estimate, by the way the runner gets it: rows, the choice, the evidence."""
     rows = vendor.build_rows(lines, findings or [])
     vendor.choose(rows, lines)
-    return reasonable.write(reasonable.evidence_from(rows, lines, sentences or []))
+    return reasonable.write(reasonable.evidence_from(rows, lines, sentences or [], answered))
 
 
 def _two_items(first: list[PriceSource], second: list[PriceSource]) -> list[EstimateLine]:
@@ -156,13 +156,40 @@ def test_partial_sources_only() -> None:
         [_src("Uline", "https://uline.com/rolls", 2.5)])
     # Each amount is for a different item: no count of "prices", no range, no vendor.
     assert _written(lines) == (
-        "No single source priced every item, so no vendor is suggested and no price for the whole purchase "
-        "was found. Prices were found for part of it: GSA Advantage (gsaadvantage.gov), $389.00 for 1 of the "
+        "No single source with a website priced every item, so no vendor is suggested. No price for the whole "
+        "purchase was found. Prices were found for part of it: GSA Advantage (gsaadvantage.gov), $389.00 for 1 of the "
         "2 items; Uline (uline.com), $30.00 for 1 of the 2 items. These amounts may cover different items "
         "and were not compared with one another.")
     assert _written(_two_items([_src("Uline", "https://uline.com/", 30.0)], [])) == (
-        "No single source priced every item, so no vendor is suggested and no price for the whole purchase "
-        "was found. A price was found for part of it: Uline (uline.com), $30.00 for 1 of the 2 items.")
+        "No single source with a website priced every item, so no vendor is suggested. No price for the whole "
+        "purchase was found. A price was found for part of it: Uline (uline.com), $30.00 for 1 of the 2 items.")
+
+
+def test_a_price_for_the_whole_purchase_from_a_source_with_no_website_is_not_said_to_be_missing() -> None:
+    quote = [_doc("Quote", "Quote 77", 10.0)], [_doc("Quote", "Quote 77", 2.5)]
+    lines = _two_items([*quote[0]], [*quote[1], _src("Uline", "https://uline.com/rolls", 2.5)])
+    text = _written(lines)
+    assert text == (
+        "No single source with a website priced every item, so no vendor is suggested. "
+        "A price for the whole purchase, $40.00, came only from a source with no website; check it. "
+        "A price was found for part of it: Uline (uline.com), $30.00 for 1 of the 2 items. "
+        "One price came from a source with no website and was not compared: Quote (no website), $40.00.")
+    assert "no price for the whole purchase" not in text.lower()
+    # A source with no website that priced only some of the items gave no price for the whole purchase.
+    lines = _two_items([*quote[0]], [_src("Uline", "https://uline.com/rolls", 2.5)])
+    assert _written(lines) == (
+        "No single source with a website priced every item, so no vendor is suggested. No price for the whole "
+        "purchase was found. A price was found for part of it: Uline (uline.com), $30.00 for 1 of the 2 items. "
+        "One price came from a source with no website and was not compared: Quote (no website), $10.00 for 1 "
+        "of the 2 items.")
+    # Two of them: both are said, and neither as the lowest.
+    lines = _two_items([*quote[0], _doc("Last year", "PO 1", 12.0)],
+                       [*quote[1], _doc("Last year", "PO 1", 2.5), _src("Uline", "https://uline.com/rolls", 2.5)])
+    assert ("so no vendor is suggested. Prices for the whole purchase, from $40.00 to $42.00, came only from "
+            "sources with no website; check them. A price was found") in _written(lines)
+    lines[0].sources[1].unit_price = 10.0
+    assert ("Prices for the whole purchase, each $40.00, came only from sources with no website; check them."
+            in _written(lines))
 
 
 def test_many_partial_sources_are_named_up_to_five() -> None:
@@ -305,8 +332,8 @@ async def test_a_statement_too_long_for_the_field_counts_its_sources_instead_of_
     text, outcome = await reasonable.statement(None, evidence)
     assert outcome == OK and len(text) <= reasonable.MAX_STATEMENT
     assert text == (
-        "No single source priced every item, so no vendor is suggested and no price for the whole purchase "
-        "was found. Prices for part of it were found at 7 sources. These amounts may cover different items "
+        "No single source with a website priced every item, so no vendor is suggested. No price for the whole "
+        "purchase was found. Prices for part of it were found at 7 sources. These amounts may cover different items "
         "and were not compared with one another. More than one price was found for the same item at 7 sources; "
         "one of them is used for each. Check these prices on the sites. "
         + " ".join(evidence.mandatory_sentences))
@@ -364,19 +391,25 @@ def test_a_check_that_priced_one_item_of_two_gives_no_mandatory_reason() -> None
         "One source with a website priced every item: UNICOR (unicor.gov), $30.00. "
         "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced every item. "
         "UNICOR was found with a price for 1 of the 2 items when it was checked as a mandatory source; "
-        "the other price on this site came from the price research. " + sentence)
+        "the other price on unicor.gov came from the price research. " + sentence)
     lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {"l1": 10.0}, other=50.0)
     assert _written(lines, findings, [sentence]) == (
         "2 sources with a website priced every item, from $30.00 to $150.00. "
         "UNICOR (unicor.gov) at $30.00 is suggested because it is the lowest price among the sources with a website "
         "that priced every item. UNICOR was found with a price for 1 of the 2 items when it was checked as a "
-        "mandatory source; the other price on this site came from the price research. " + sentence)
-    # Dearer than another source, it is not suggested, and nothing is said of it but the check's own sentence.
+        "mandatory source; the other price on unicor.gov came from the price research. " + sentence)
+    # Dearer than another source, it is not suggested; its row still shows a price for an item the check's
+    # sentence says no price was found for, so where that price came from is said all the same.
     lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {"l1": 10.0}, other=5.0)
     assert _written(lines, findings, [sentence]) == (
         "2 sources with a website priced every item, from $15.00 to $30.00. "
         "CDW (cdw.com) at $15.00 is suggested because it is the lowest price among the sources with a website "
-        "that priced every item. " + sentence)
+        "that priced every item. UNICOR was found with a price for 1 of the 2 items when it was checked as a "
+        "mandatory source; the other price on unicor.gov came from the price research. " + sentence)
+    # (The site is named: the sentence does not follow one about UNICOR, and "this site" would be CDW's.)
+    # A row that holds nothing but what the check found needs no such sentence.
+    lines, findings = _unicor({}, {"l1": 10.0}, other=5.0)
+    assert "came from the price research" not in _written(lines, findings, [sentence])
 
 
 def test_the_same_for_gsa_advantage_and_three_items() -> None:
@@ -388,7 +421,7 @@ def test_the_same_for_gsa_advantage_and_three_items() -> None:
         "2 sources with a website priced every item, from $3.00 to $30.00. "
         "GSA Advantage (gsaadvantage.gov) at $30.00 is suggested because it is a GSA source. "
         "GSA Advantage was found with a price for 1 of the 3 items when the mandatory source GSA OS4 was "
-        "checked; the other prices on this site came from the price research.")
+        "checked; the other prices on gsaadvantage.gov came from the price research.")
 
 
 @pytest.mark.parametrize("research", [{}, {"l1": 10.0}, {"l2": 10.0}, {"l1": 10.0, "l2": 10.0}])
@@ -410,8 +443,10 @@ def test_a_source_is_suggested_as_mandatory_only_on_the_checks_own_prices_for_ev
         assert vendor.answer_row(chosen, lines)["price"] == "21.00"
         assert "UNICOR (unicor.gov) at $21.00 is suggested" in text or "UNICOR (unicor.gov), $21.00." in text
         assert "found no price" not in text and "came from the price research" not in text
-    elif chosen is not None and chosen.site == "unicor.gov" and checked:
-        assert "UNICOR was found with a price for 1 of the 2 items when it was checked as a mandatory source" in text
+    elif checked and set(research) - set(checked):
+        # Beside what the check priced, the row holds a price of the research: which is which is said.
+        assert ("UNICOR was found with a price for 1 of the 2 items when it was checked as a mandatory source; "
+                "the other price on unicor.gov came from the price research.") in text
     else:
         assert "when it was checked as a mandatory source" not in text
 
@@ -497,3 +532,124 @@ def test_a_mark_on_a_source_that_cannot_be_suggested_is_not_evidence() -> None:
     vendor.choose(rows, [line])
     assert [r.chosen for r in reasonable.evidence_from(rows, [line], []).rows] == [False, True]
     assert [vendor.answer_row(r, [line])["chosen"] for r in rows] == ["", "Yes"]
+
+
+# --- a price the research found on a mandatory source's site, and what the check of that source found ----------
+
+NOT_MANDATORY = ("The price research found {what} on {site}; the mandatory-source check of {said} did not {find}, "
+                 "so {site} is not treated as a mandatory source here. Check {said} directly.")
+UNICOR_NOT_FOUND = NOT_MANDATORY.format(what="a price", site="unicor.gov", said="UNICOR", find="find it")
+BOTH = {"abilityone": 1, "unicor": 1}
+
+
+def test_a_research_price_on_a_mandatory_sources_site_the_check_did_not_find_is_said_not_to_make_it_one() -> None:
+    line = EstimateLine(id="l1", description="Desk", sources=[_src("UNICOR", "https://www.unicor.gov/desk", 10.0)])
+    sentence = mandatory.outcome_sentence("UNICOR", 1, 0)
+    assert _written([line], [], [sentence], BOTH) == (
+        "One source with a website priced the item: UNICOR (unicor.gov), $10.00. "
+        "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced the item. "
+        f"{UNICOR_NOT_FOUND} {sentence}")
+    # Not suggested, it is said all the same: its row stands beside the sentence that no price was found.
+    line.sources.append(_src("CDW", "https://cdw.com/desk", 5.0))
+    assert _written([line], [], [sentence], BOTH) == (
+        "2 sources with a website priced the item, from $5.00 to $10.00. CDW (cdw.com) at $5.00 is suggested "
+        "because it is the lowest price among the sources with a website that priced the item. "
+        f"{UNICOR_NOT_FOUND} {sentence}")
+    # A lower price with no website is said next to the suggestion it is lower than, before this.
+    line.sources.append(_doc("Last year", "PO 1", 1.0))
+    assert ("that priced the item. A lower price, $1.00, came from a source with no website; check it. "
+            f"{UNICOR_NOT_FOUND} {sentence}") in _written([line], [], [sentence], BOTH)
+    line.sources.pop()
+    # A site that is not a mandatory source's own is not spoken of.
+    assert "mandatory-source check" not in _written([line.model_copy(update={"sources": line.sources[1:]})], [], [], BOTH)
+    for other in ("https://unicor.gov.evil.example/", "https://unicor-store.com/", "https://notunicor.gov/"):
+        elsewhere = EstimateLine(id="l1", description="Desk", sources=[_src("UNICOR", other, 10.0)])
+        assert "mandatory-source check" not in _written([elsewhere], [], [sentence], BOTH)
+
+
+@pytest.mark.parametrize(("research", "what", "them"), [
+    ({"l1": 10.0, "l2": 10.0}, "prices for every item", "them"),
+    ({"l2": 10.0}, "a price for 1 of the 2 items", "it"),
+])
+def test_how_many_items_the_research_priced_there_is_said(research: dict, what: str, them: str) -> None:
+    lines, findings = _unicor(research, {}, other=1.0)
+    text = _written(lines, findings, [], {"unicor": 2})
+    assert NOT_MANDATORY.format(what=what, site="unicor.gov", said="UNICOR", find=f"find {them}") in text
+    lines = [EstimateLine(id=f"l{n}", description="x", sources=[_src("U", "https://shop.unicor.gov/x", 1.0)] * (n < 3))
+             for n in range(4)]
+    assert NOT_MANDATORY.format(what="prices for 3 of the 4 items", site="shop.unicor.gov", said="UNICOR",
+                                find="find them") in _written(lines, [], [], {"unicor": 4})
+
+
+@pytest.mark.parametrize("back", [0, 1])
+def test_a_check_that_did_not_come_back_for_every_item_is_not_said_to_have_looked_and_found_nothing(back: int) -> None:
+    # Its searches failed, or it ran out of time: it "did not confirm" the price, which is all that is known.
+    lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {}, other=1.0)
+    for sentence in (mandatory.outcome_sentence("UNICOR", 2, 0, 0, 2 - back),
+                     mandatory.outcome_sentence("UNICOR", 2, 0, 0, 0, 2 - back)):
+        text = _written(lines, findings, [sentence], {"unicor": back})
+        assert NOT_MANDATORY.format(what="prices for every item", site="unicor.gov", said="UNICOR",
+                                    find="confirm them") in text
+        assert "did not find" not in text and text.endswith(sentence)
+
+
+def test_a_source_that_was_not_checked_for_this_purchase_is_not_said_to_have_been() -> None:
+    line = EstimateLine(id="l1", description="Paper", sources=[
+        _src("GSA Advantage", "https://gsaadvantage.gov/paper", 10.0, SourceType.GSA_ADVANTAGE)])
+    plain = ("One source with a website priced the item: GSA Advantage (gsaadvantage.gov), $10.00. "
+             "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source with a website that "
+             "priced the item, and it is a GSA source.")
+    # GSA OS4 did not apply (not office supplies), or the purchase was not read: no check of it was made.
+    assert _written([line], [], [], BOTH) == plain
+    assert _written([line], [], [], None) == plain
+    assert _written([line], [], [], {}) == plain
+    # Checked, and the check found no price where the research found one.
+    sentence = mandatory.outcome_sentence("GSA Advantage", 1, 0)
+    assert _written([line], [], [sentence], {**BOTH, "gsa_os4": 1}) == (
+        f"{plain} The price research found a price on gsaadvantage.gov; the check of GSA Advantage for the "
+        "mandatory source GSA OS4 did not find it, so gsaadvantage.gov is not treated as a mandatory source "
+        f"here. Check GSA Advantage directly. {sentence}")
+
+
+def test_a_price_on_another_host_of_a_source_the_check_priced_elsewhere() -> None:
+    lines = [EstimateLine(id="l1", description="Desk", sources=[_src("UNICOR", "https://outlet.unicor.gov/a", 20.0)])]
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://store.unicor.gov/item")]
+    sentence = mandatory.outcome_sentence("UNICOR", 1, 1)
+    # The check found the item, on another host: of this one it is said only that the check found nothing there,
+    # and nobody is sent to check a source that was checked and is suggested.
+    assert _written(lines, found, [sentence], BOTH) == (
+        "2 sources with a website priced the item, from $12.00 to $20.00. "
+        "UNICOR (store.unicor.gov) at $12.00 is suggested because it is a mandatory source. "
+        "The price research found a price on outlet.unicor.gov; the mandatory-source check of UNICOR did not "
+        "find it there, so outlet.unicor.gov is not treated as a mandatory source here. " + sentence)
+
+
+def test_counted_instead_of_named_the_sites_of_mandatory_sources_are_counted_too() -> None:
+    line = EstimateLine(id="l1", description="Desk", sources=[
+        _src("UNICOR", "https://www.unicor.gov/desk", 10.0), _src("AbilityOne", "https://abilityone.gov/d", 11.0)])
+    rows = vendor.build_rows([line], [])
+    vendor.choose(rows, [line])
+    evidence = reasonable.evidence_from(rows, [line], [], BOTH)
+    assert reasonable.write(evidence).count("is not treated as a mandatory source here.") == 2
+    assert reasonable.write(evidence, named=False).endswith(
+        "that priced the item. The price research found prices on 2 sites of mandatory sources that the "
+        "mandatory-source check did not confirm; they are not treated as mandatory sources here.")
+    one = reasonable.evidence_from(rows[:1], [line], [], BOTH)
+    assert reasonable.write(one, named=False).endswith(
+        "The price research found a price on one site of a mandatory source that the mandatory-source check "
+        "did not confirm; it is not treated as a mandatory source here.")
+
+
+# --- the length of the field ---------------------------------------------------------------------
+
+async def test_a_statement_exactly_as_long_as_the_field_is_given_and_one_character_longer_is_not() -> None:
+    rows = _rows(CDW_ROW)[1:2]
+    base = len(reasonable.write(reasonable.evidence_from(rows, LINES, [])))
+    fits = "x" * (reasonable.MAX_STATEMENT - base - 2) + "."
+    evidence = reasonable.evidence_from(rows, LINES, [fits])
+    assert len(reasonable.write(evidence)) == reasonable.MAX_STATEMENT == 2000
+    assert await reasonable.statement(None, evidence) == (reasonable.write(evidence), OK)
+    evidence = reasonable.evidence_from(rows, LINES, ["x" + fits])
+    assert len(reasonable.write(evidence)) == reasonable.MAX_STATEMENT + 1
+    # Nothing in it can be counted instead of named, and it is not cut.
+    assert await reasonable.statement(None, evidence) == (None, NO_ANSWER)

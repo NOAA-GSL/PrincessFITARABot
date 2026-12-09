@@ -495,7 +495,9 @@ async def test_no_source_priced_every_item(ready_to_run: Path, preparing: FakeAg
     assert "third_party" not in prep.result["reasons"]
     assert vendor.partial_note(*_rows(ready_to_run)) in notes(prep)
     assert runner.NO_VENDOR.format(every="every item") in notes(prep)
-    assert answers["price_reasonable"].startswith("No single source priced every item, so no vendor is suggested")
+    assert answers["price_reasonable"].startswith(
+        "No single source with a website priced every item, so no vendor is suggested. "
+        "No price for the whole purchase was found.")
     assert outcomes(prep)["vendor"] == "no_answer"
     # Every item has a price, so the forms are made all the same.
     assert outcomes(prep)["forms"] == "ok"
@@ -504,6 +506,26 @@ async def test_no_source_priced_every_item(ready_to_run: Path, preparing: FakeAg
 def _rows(output_dir: Path) -> tuple[list[vendor.PriceRow], list[EstimateLine]]:
     lines = estimate_store.load(output_dir, REF).lines
     return vendor.build_rows(lines, []), lines
+
+
+async def test_a_research_price_on_a_mandatory_sources_site_is_reconciled_with_what_its_check_found(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    preparing.json_replies[itemise.ITEMISE_TASK] = ITEMS_REPLY
+    preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = grounded_reply(("UNICOR", "unicor.gov", 250.0))
+    prep = await run(ready_to_run)
+    answers = prep.result["answers"]
+    # The research found a price on unicor.gov; the check of UNICOR found none. Both are in the file, so the
+    # statement says which is which: the runner hands step 6 what the check came back for.
+    assert answers["price_sources"] == [{"source": "UNICOR (unicor.gov)", "type": "Open market", "price": "250.00",
+                                         "link": "https://unicor.gov/", "chosen": "Yes"}]
+    assert answers["price_reasonable"] == (
+        "One source with a website priced the item: UNICOR (unicor.gov), $250.00. "
+        "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced the item. "
+        "The price research found a price on unicor.gov; the mandatory-source check of UNICOR did not find it, "
+        "so unicor.gov is not treated as a mandatory source here. Check UNICOR directly. "
+        f"{CSP_NOT_SEARCHED} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
 
 
 async def test_the_vendor_s_website_is_the_site_of_the_row_not_of_its_link(
