@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     PREPARATION_TIMEOUT_SECONDS: float = 180
     # Items researched per preparation; a request naming more gets a note.
     PREPARATION_MAX_ITEMS: int = Field(default=10, ge=1)
+    # The micropurchase threshold, in dollars: the most one unit may cost in a price taken from
+    # a mandatory source (a larger one is not kept). The workflow app has a threshold of its own.
+    MICROPURCHASE_THRESHOLD: float = Field(default=10_000, gt=0, allow_inf_nan=False)
 
     # File paths
     TEMPLATES_DIR: str = "/app/templates"

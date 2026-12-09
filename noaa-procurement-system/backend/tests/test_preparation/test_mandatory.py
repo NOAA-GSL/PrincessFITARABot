@@ -5,7 +5,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
+from app.config import Settings, get_settings
 from app.llm.base import SearchCitation, SearchResult
 from app.models.estimate import MAX_UNIT_PRICE, EstimateLine
 from app.preparation import mandatory
@@ -14,6 +16,12 @@ from app.preparation.reading import Reading
 from app.research import findings
 from app.research import prompt as research_prompt
 from tests.conftest import FakeAgentProvider, grounded_reply
+
+@pytest.fixture(autouse=True)
+def default_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The micropurchase threshold as shipped, whatever the developer's environment sets."""
+    monkeypatch.setattr(get_settings(), "MICROPURCHASE_THRESHOLD", 10_000)
+
 
 LINE = EstimateLine(id="l1", description="Thermal label printer {4in}", part_number="ZD421", manufacturer="Zebra")
 LINE2 = EstimateLine(id="l2", description="Label rolls", quantity=12)
@@ -252,7 +260,7 @@ async def test_the_first_price_on_the_sources_own_site_is_the_one_kept(agent_pro
         ("unicor", 250.0, "https://unicor.gov/")]
 
 
-@pytest.mark.parametrize("price", ["0.00", "0.004", "25000.01", "1000000000.01", "9" * 400])
+@pytest.mark.parametrize("price", ["0.00", "0.004", "10000.01", "25000.00", "1000000000.01", "9" * 400])
 async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price: str) -> None:
     sentence = f"UNICOR lists it at ${price} per unit."
     reply = grounded_reply(("UNICOR", "unicor.gov", 1.0))
@@ -266,7 +274,7 @@ async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price:
 
 @pytest.mark.parametrize("price", [
     float("nan"), float("inf"), float("-inf"), -5.0, 0.0, 0.001, MAX_UNIT_PRICE * 2, "395.00", True, None, [395.0], 10**400,
-    mandatory.MAX_CARD_UNIT_PRICE + 0.01, MAX_UNIT_PRICE, 0.0099,
+    10_000.01, 25_000, MAX_UNIT_PRICE, 0.0099,
 ])
 async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypatch, price: object) -> None:
     source = SimpleNamespace(name="UNICOR", unit_price=price, reference="https://unicor.gov/item")
@@ -312,7 +320,7 @@ async def test_an_address_too_long_to_keep_becomes_the_sites_front_page(agent_pr
 
 @pytest.mark.parametrize(("found", "kept"), [
     (2.499, 2.5), (19.999, 20.0), (2.675, 2.68), (0.014, 0.01), (0.01, 0.01), (5, 5.0), (1234.5, 1234.5),
-    (24999.999, 25000.0), (mandatory.MAX_CARD_UNIT_PRICE, 25000.0),
+    (9999.999, 10000.0), (10_000, 10000.0),
 ])
 async def test_a_price_is_kept_to_the_cent(agent_provider, monkeypatch, found: float, kept: float) -> None:
     source = SimpleNamespace(name="UNICOR", unit_price=found, reference="https://unicor.gov/item")
@@ -331,8 +339,34 @@ async def test_a_price_with_parts_of_a_cent_in_a_reply_is_kept_to_the_cent(agent
     assert [f.unit_price for f in result.findings] == [2.5]
 
 
-def test_the_most_a_price_can_be_is_what_a_card_could_pay_for() -> None:
-    assert mandatory.MIN_UNIT_PRICE < mandatory.MAX_CARD_UNIT_PRICE == 25_000 < MAX_UNIT_PRICE
+def test_the_most_a_price_can_be_is_the_micropurchase_threshold_a_setting(monkeypatch) -> None:
+    monkeypatch.delenv("MICROPURCHASE_THRESHOLD", raising=False)
+    assert mandatory.MIN_UNIT_PRICE < Settings(_env_file=None).MICROPURCHASE_THRESHOLD == 10_000 < MAX_UNIT_PRICE
+    assert not hasattr(mandatory, "MAX_CARD_UNIT_PRICE")
+    for no_threshold in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, MICROPURCHASE_THRESHOLD=no_threshold)
+
+
+@pytest.mark.parametrize(("threshold", "kept"), [(3_500, [3500.0]), (3_499.99, []), (15_000, [3500.0])])
+async def test_a_price_is_kept_up_to_the_threshold_that_is_set(agent_provider, monkeypatch, threshold: float,
+                                                              kept: list[float]) -> None:
+    monkeypatch.setattr(get_settings(), "MICROPURCHASE_THRESHOLD", threshold)
+    source = SimpleNamespace(name="UNICOR", unit_price=3500.0, reference="https://unicor.gov/item")
+    monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.unit_price for f in result.findings] == kept
+
+
+async def test_a_price_between_the_default_threshold_and_a_raised_one_is_kept_when_it_is_raised(
+        agent_provider, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "MICROPURCHASE_THRESHOLD", 15_000)
+    source = SimpleNamespace(name="UNICOR", unit_price=12_000, reference="https://unicor.gov/item")
+    monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.unit_price for f in result.findings] == [12000.0]
 
 
 # --- who the sentence says the seller is ----------------------------------------

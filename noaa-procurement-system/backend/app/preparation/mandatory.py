@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
+from app.config import get_settings
 from app.llm.base import LLMProvider, SearchResult
 from app.models.estimate import EstimateLine
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome
@@ -54,10 +55,9 @@ SEARCH_TIMEOUT_SECONDS: float = 60
 SEARCH_HTTP_TIMEOUT_SECONDS: float = 55
 # The least a price can be (app.models.estimate.Price).
 MIN_UNIT_PRICE = 0.01
-# The most one unit can cost and still be something this step's purchases
-# buy: well above what a purchase card pays for, far below the estimate's own
-# bound. A larger price is more likely misread than real, and is not kept.
-MAX_CARD_UNIT_PRICE = 25_000
+# The most one unit can cost is a setting, the micropurchase threshold
+# (MICROPURCHASE_THRESHOLD): what this step's purchases are bought under. A
+# larger price is more likely misread than real, and is not kept.
 _CENT = Decimal("0.01")
 # A longer address is replaced by the front page of its site.
 MAX_REFERENCE_LENGTH = 2000
@@ -434,13 +434,14 @@ def _price(value: object) -> float | None:
     """A price to the cent, or None when it is not an amount this step keeps.
 
     Nothing about it is taken on trust: it must be a finite number from a
-    cent to MAX_CARD_UNIT_PRICE. Parts of a cent are rounded, half up, as
-    the amount was written.
+    cent to the micropurchase threshold (the MICROPURCHASE_THRESHOLD
+    setting). Parts of a cent are rounded, half up, as the amount was
+    written.
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     # False for NaN, and for an integer too large to be a float.
-    if not MIN_UNIT_PRICE <= value <= MAX_CARD_UNIT_PRICE:
+    if not MIN_UNIT_PRICE <= value <= get_settings().MICROPURCHASE_THRESHOLD:
         return None
     return float(Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP))
 
