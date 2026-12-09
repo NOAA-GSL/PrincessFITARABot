@@ -229,7 +229,6 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     _check_return_url(body.return_url, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sessions_dir = output_dir / "sessions"
-    sessions_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC).isoformat()
     intake_id = body.external_ref
     created = not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
@@ -246,6 +245,17 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
             status_code=409,
             detail="That reference is already in use by an intake that belongs to someone else.",
         )
+    # A reference with no intake may still have a package or quotes under it,
+    # left by an earlier intake of the same id. The same rule as in the wizard
+    # (identity.left_behind_by_another): unless every one of them is stamped for
+    # this owner, the reference is not handed over and nothing on disk changes.
+    if created and identity.left_behind_by_another(intake_id, body.owner_email, settings):
+        logger.info("service: intake %s refused, what is left under it is not this owner's", intake_id)
+        raise HTTPException(
+            status_code=409,
+            detail="That reference still has a package or quotes under it that are not known to be this owner's.",
+        )
+    sessions_dir.mkdir(parents=True, exist_ok=True)
 
     if created:
         tm, off = defaults.contacts()["task_manager"], defaults.office()
@@ -271,7 +281,8 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     data["updated_at"] = now
     if created:
         # Before the intake exists, so that a package left by an earlier intake
-        # of this id is never reported as this one's.
+        # of this id is never reported as this one's. What is removed here has
+        # just been shown to be this owner's own (see above).
         _clear_leftover_package(output_dir, intake_id)
     save_intake(intake_id, data, sessions_dir)
     if created:
@@ -306,7 +317,11 @@ def _no_intake(intake_id: str) -> HTTPException:
 
 
 def _clear_leftover_package(output_dir: Path, intake_id: str) -> None:
-    """Remove what an earlier intake of this id left at packages/pkg-{id}."""
+    """Remove what an earlier intake of this id left at packages/pkg-{id}.
+
+    Only for a leftover already shown to be the same owner's: the caller asks
+    ``identity.left_behind_by_another`` first and refuses the request otherwise.
+    """
     package_id = f"pkg-{intake_id}"
     leftover = output_dir / "packages" / package_id
     if _is_package_dir(output_dir, package_id):
@@ -318,9 +333,10 @@ def _clear_leftover_package(output_dir: Path, intake_id: str) -> None:
 def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | None, Path]:
     """The intake's package record (None when there is none that can be read) and its folder.
 
-    A package that names another intake, or records an owner other than the
-    intake's (it was made for an earlier intake of the same id, for someone
-    else), is not this intake's: its documents must not be attached to this request.
+    A package that names another intake, or does not record the intake's owner
+    as its own (it was made for an earlier intake of the same id, for someone
+    else, or nothing says for whom), is not this intake's: its documents must
+    not be attached to this request.
     """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
     try:
@@ -329,8 +345,7 @@ def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | N
         return None, package_dir
     if not isinstance(pkg, dict) or pkg.get("intake_id") != intake_id:
         return None, package_dir
-    made_for = identity.owner_of(pkg)
-    if made_for and made_for != identity.owner_of(intake):
+    if identity.owner_of(pkg) != identity.owner_of(intake):
         return None, package_dir
     return pkg, package_dir
 

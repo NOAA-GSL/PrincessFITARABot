@@ -367,7 +367,13 @@ def documents_for_zip(documents: list) -> list:
 
 
 def _read_intake(pkg_data: dict, output_dir: Path) -> dict | None:
-    """The package's intake as it is stored now, or None when it is gone or unreadable."""
+    """The package's intake as it is stored now, or None when it is gone, unreadable or no longer its own.
+
+    The intake's id is its requisition number, which can come to be held by
+    someone else while this package stays with the person it was made for.
+    When both records name an owner and the two differ, the intake found under
+    the number is another person's: nothing of it is shown with this package.
+    """
     intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
     if not intake_file.exists():
         return None
@@ -378,6 +384,9 @@ def _read_intake(pkg_data: dict, output_dir: Path) -> dict | None:
         return None
     if not isinstance(intake, dict):
         logger.warning("Intake %s is not a JSON object", pkg_data["intake_id"])
+        return None
+    package_owner, intake_owner = identity.owner_of(pkg_data), identity.owner_of(intake)
+    if package_owner and intake_owner and package_owner != intake_owner:
         return None
     return intake
 

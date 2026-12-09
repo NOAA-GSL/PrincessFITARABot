@@ -28,6 +28,7 @@ def on(monkeypatch: pytest.MonkeyPatch, example_defaults: Path) -> None:
 
 
 def _package(output_dir: Path, status: str = "completed", **changes: object) -> Path:
+    """A package as generation leaves it for NEW's owner: stamped with that owner (``owner_email=...`` for none)."""
     pkg = output_dir / "packages" / "pkg-PROC-2026-0001"
     pkg.mkdir(parents=True)
     (pkg / "son.pdf").write_bytes(b"%PDF-1.4 statement")
@@ -42,6 +43,7 @@ def _package(output_dir: Path, status: str = "completed", **changes: object) -> 
         "id": "pkg-PROC-2026-0001", "intake_id": "PROC-2026-0001", "requisition_number": "PROC-2026-0001",
         "procurement_name": "Laptops", "status": status, "documents": docs, "created_at": "2026-12-01T00:00:00",
         "purchase_path": "micropurchase", "total_amount": 4200.0, "validation_issues": [],
+        "owner_email": "ann@noaa.gov",
         "validation_warnings": ["No estimated delivery date; FITARA shows TBD."], **changes}
     (pkg / "package.json").write_text(json.dumps({k: v for k, v in record.items() if v is not ...}))
     return pkg
@@ -560,9 +562,13 @@ def test_a_repeat_post_still_leaves_the_it_answer_alone(client: TestClient, on: 
 def test_a_package_left_by_another_owner_is_not_this_intakes_package(
     client: TestClient, on: None, temp_output_dir: Path
 ) -> None:
-    """The reference was someone else's requisition number once; their package is still on disk."""
-    _package(temp_output_dir, owner_email="bob@noaa.gov")
+    """Someone else's package is on disk under the intake's id (the number was theirs once).
+
+    The package appears after the intake: a create over it is refused outright
+    (tests/test_api/test_number_changes_hands.py).
+    """
     assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    _package(temp_output_dir, owner_email="bob@noaa.gov")
     got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
     assert got.status_code == 200 and got.json()["package"] is None
     doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
@@ -729,7 +735,7 @@ def test_a_package_that_names_another_intake_is_not_this_intakes(
 def test_create_does_not_report_a_package_left_under_the_reference(
     client: TestClient, on: None, temp_output_dir: Path, tmp_path: Path
 ) -> None:
-    """Same id, no owner on it, ready: everything the read route would accept."""
+    """Same id, the same owner on it, ready: everything the read route would accept."""
     leftover = _package(temp_output_dir)
     assert tmp_path in leftover.parents                 # what create removes is inside this test's own folder
     assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
@@ -747,11 +753,14 @@ def test_create_removes_a_leftover_link_but_not_what_it_points_at(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "keep.pdf").write_bytes(SECRET_FILE)
+    # What the link shows is stamped for the same owner; anything else is refused, link and all.
+    (elsewhere / "package.json").write_text(json.dumps({"id": "pkg-PROC-2026-0001", "owner_email": "ann@noaa.gov"}))
     link = temp_output_dir / "packages" / "pkg-PROC-2026-0001"
     assert tmp_path in link.parents and tmp_path in elsewhere.parents
     link.symlink_to(elsewhere, target_is_directory=True)
     assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
     assert not link.is_symlink() and (elsewhere / "keep.pdf").read_bytes() == SECRET_FILE
+    assert (elsewhere / "package.json").is_file()
     assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"] is None
 
 

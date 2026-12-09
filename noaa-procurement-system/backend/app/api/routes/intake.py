@@ -1,6 +1,7 @@
 """Intake wizard API endpoints."""
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -170,6 +171,13 @@ async def create_intake(
     # exception to "not yours answers as not there". Without it they could not
     # be told why their own number cannot be used.
     if existing is not None and not identity.can_access(existing, user, settings):
+        raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
+    # A file that is there but cannot be read has an owner nobody can name: it
+    # is not free for the taking. An administrator may start it over.
+    if (
+        existing is None and user is not None and not identity.is_admin(user, settings)
+        and os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
+    ):
         raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
     # A number whose intake was deleted may still have a package and quotes
     # under it. They are not handed to the next person who asks for the number.
