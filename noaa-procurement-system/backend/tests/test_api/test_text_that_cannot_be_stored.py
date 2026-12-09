@@ -114,14 +114,21 @@ def test_a_body_with_text_that_cannot_be_stored_is_422_and_stores_nothing(
     assert _files(tmp_path) == before
 
 
+@pytest.mark.parametrize("where", ["a field", "a field the settings do not have", "a name inside a section"])
 def test_settings_with_text_that_cannot_be_stored_are_422_and_the_file_is_as_it_was(
-    quiet: TestClient, example_defaults: Path
+    quiet: TestClient, example_defaults: Path, where: str
 ) -> None:
+    """The whole body is looked at, as for every other body: also what the settings would not keep."""
     before = example_defaults.read_bytes()
     body = _valid_payload()
     assert quiet.put("/api/defaults", json=body).status_code == 200      # the body is otherwise one that is accepted
     accepted = example_defaults.read_bytes()
-    body["office"]["name"] = S
+    if where == "a field":
+        body["office"]["name"] = S
+    elif where == "a field the settings do not have":
+        body["note"] = S
+    else:
+        body["office"][S] = "x"
     r = _send(quiet, "PUT", "/api/defaults", body)
     assert r.status_code == 422, r.text
     assert example_defaults.read_bytes() == accepted and before

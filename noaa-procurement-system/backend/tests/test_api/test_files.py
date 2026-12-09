@@ -77,7 +77,11 @@ def test_the_record_and_dot_names_in_a_package_are_not_served(
         r = client.get(f"/api/files/packages/pkg-PR-1/{name}", headers=headers)
         assert (r.status_code, r.json()) == (404, missing.json()), name
         assert "generation" not in r.text
-    # Reached another way, it is the same file and the same answer.
+    # Reached another way, it is the same file and the same answer: by a link under a name of its own...
+    (pkg / "alias.pdf").symlink_to(pkg / "package.json")
+    r = client.get("/api/files/packages/pkg-PR-1/alias.pdf", headers=headers)
+    assert (r.status_code, r.json()) == (404, missing.json()) and "generation" not in r.text
+    # ...and by a path that climbs back to it.
     r = client.get("/api/files/packages/pkg-PR-1/deeper/..%2Fpackage.json", headers=headers)
     assert r.status_code == 404 and "generation" not in r.text
     # The documents themselves are served as before, and so is the record's own view.
