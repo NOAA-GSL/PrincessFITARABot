@@ -33,7 +33,8 @@ def _left(folder: Path, age_seconds: float) -> Path:
     (folder / "sub").mkdir()
     (folder / "sub" / "x").write_bytes(b"x")
     then = time.time() - age_seconds
-    os.utime(folder, (then, then))
+    for path in (folder / "sub" / "x", folder / "sub", folder / "IGCE-PR-9.xlsx", folder):
+        os.utime(path, (then, then))
     return folder
 
 
@@ -59,6 +60,20 @@ def test_startup_removes_what_a_dead_generation_left(out: Path, caplog: pytest.L
     assert (package / "IGCE-PR-9.xlsx").is_file() and (package / "package.json").is_file()
     said = [r.getMessage() for r in caplog.records if ".building" in r.getMessage()]
     assert len(said) == 1 and "2" in said[0] and "PR-9" not in said[0]
+
+
+@pytest.mark.parametrize("written", ["IGCE-PR-9.xlsx", "sub/x", "sub"])
+def test_a_folder_is_as_old_as_the_newest_thing_in_it(out: Path, written: str) -> None:
+    """Writing a document does not change the time of the folder it is in: a long generation is still running."""
+    building = out / "packages" / ".building"
+    running = _left(building / "pkg-PR-9-0123456789abcdef", packages.STALE_BUILD_SECONDS + 60)
+    now = time.time()
+    os.utime(running / written, (now, now))
+    dead = _left(building / "pkg-PR-8-0123456789abcdef", packages.STALE_BUILD_SECONDS + 60)
+    with TestClient(app):
+        pass
+    assert running.is_dir() and (running / "IGCE-PR-9.xlsx").is_file() and (running / "sub" / "x").is_file()
+    assert not dead.exists()
 
 
 def test_startup_with_nothing_left_says_nothing_and_makes_nothing(out: Path, caplog: pytest.LogCaptureFixture) -> None:

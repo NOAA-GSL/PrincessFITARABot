@@ -100,13 +100,27 @@ def package_lock(base: Path, package_id: str) -> Iterator[None]:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+def _newest_change(folder: Path) -> float:
+    """When the folder, or anything inside it, was last written. Links are not followed."""
+    newest = folder.stat().st_mtime
+    for root, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            try:
+                newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
 def sweep_building(base: Path) -> int:
     """Remove what generations that never finished left under packages/.building. Returns how many folders went.
 
     Called at startup. A generation's folder is removed by the generation
     itself, whatever its outcome; one that is still there long after was left
     by a process that died. A recent one may belong to a generation running
-    in another replica and is left alone. Lock files stay, as in the stores.
+    in another replica and is left alone: its age is that of the newest thing
+    in it, since writing a document into it does not change the folder's own
+    time. Lock files stay, as in the stores.
     """
     building = base / "packages" / BUILDING
     removed = 0
@@ -117,7 +131,7 @@ def sweep_building(base: Path) -> int:
     cutoff = datetime.now(UTC).timestamp() - STALE_BUILD_SECONDS
     for entry in entries:
         try:
-            if entry.is_symlink() or not entry.is_dir() or entry.stat().st_mtime > cutoff:
+            if entry.is_symlink() or not entry.is_dir() or _newest_change(entry) > cutoff:
                 continue
             shutil.rmtree(entry)
             removed += 1
