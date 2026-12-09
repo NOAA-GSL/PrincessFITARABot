@@ -72,15 +72,26 @@ def generate_package(
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
-    """Generate a procurement package from intake data.
+    """Generate a procurement package from intake data, for someone who may see the intake.
 
-    A direct call (not through FastAPI) must pass ``user=None`` explicitly:
-    left out, ``user`` is the ``Depends`` marker and the owner check answers 404.
+    Only FastAPI calls this. Code that starts a generation calls ``start_package``.
+    """
+    identity.guard_intake(request.intake_id, user, settings, f"Intake not found: {request.intake_id}")
+    return start_package(request, background_tasks, settings)
+
+
+def start_package(
+    request: PackageGenerateRequest, background_tasks: BackgroundTasks, settings: Settings
+) -> PackageResponse:
+    """Record a new package for the intake and queue its documents.
+
+    A plain function with no ``Depends`` defaults, for callers inside the app.
+    It does NOT check who is asking: the route above does that, and any other
+    caller must have settled it already (the service API has its own token).
     """
     # The id becomes a file name and a directory name: one plain name or nothing.
     if not identity.plain_name(request.intake_id):
         raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
-    identity.guard_intake(request.intake_id, user, settings, f"Intake not found: {request.intake_id}")
     # Load intake data
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{request.intake_id}.json"
@@ -361,7 +372,7 @@ def _read_intake(pkg_data: dict, output_dir: Path) -> dict | None:
     try:
         intake = json.loads(intake_file.read_text())
     except (OSError, ValueError) as e:
-        logger.warning("Couldn't read intake %s: %s", pkg_data["intake_id"], e)
+        logger.warning("Couldn't read intake %s (%s)", pkg_data["intake_id"], type(e).__name__)
         return None
     if not isinstance(intake, dict):
         logger.warning("Intake %s is not a JSON object", pkg_data["intake_id"])
@@ -402,7 +413,8 @@ def _merge_checklist(pkg_data: dict, intake: dict | None) -> None:
             raise TypeError(f"checklist is a {type(stored).__name__}, not a list")
         entries = [ChecklistEntry(**c) for c in stored]
     except (ValidationError, TypeError) as exc:
-        logger.warning("Ignoring unreadable checklist on package %s: %s", pkg_data.get("id"), exc)
+        # Type only: a validation error's text repeats what the record holds.
+        logger.warning("Ignoring unreadable checklist on package %s (%s)", pkg_data.get("id"), type(exc).__name__)
         pkg_data["checklist"] = None
         return
     if intake is None:
@@ -440,7 +452,7 @@ async def list_packages(
             _merge_checklist(pkg_data, intake)
             packages.append(PackageResponse(**pkg_data))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
-            logger.warning("Skipping unreadable package %s: %s", pkg_dir.name, e)
+            logger.warning("Skipping unreadable package %s (%s)", pkg_dir.name, type(e).__name__)
             continue
 
     packages.sort(key=lambda x: x.created_at, reverse=True)

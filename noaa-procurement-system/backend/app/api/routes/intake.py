@@ -53,7 +53,7 @@ def load_intake(intake_id: str, sessions_dir: Path) -> dict:
         try:
             save_intake(intake_id, data, sessions_dir)
         except OSError as exc:
-            logger.warning("could not persist migration of intake %s: %s", intake_id, exc)
+            logger.warning("could not persist migration of intake %s (%s)", intake_id, type(exc).__name__)
     return data
 
 
@@ -134,7 +134,8 @@ async def list_intakes(
                 continue
             records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
         except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
-            logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
+            # Type only: a validation error's text repeats what the intake holds.
+            logger.warning("Skipping unreadable intake %s (%s)", intake_file.name, type(e).__name__)
             continue
 
     records.sort(key=lambda r: r.updated_at, reverse=True)

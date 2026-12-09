@@ -1,4 +1,5 @@
 """Estimates, sourcing, packages, quotes, files and settings follow the intake's owner."""
+import inspect
 import io
 import json
 import shutil
@@ -9,7 +10,7 @@ from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
 
 from app import defaults as defaults_module
-from app.api.routes.packages import generate_package
+from app.api.routes.packages import start_package
 from app.config import get_settings
 from app.models import PackageGenerateRequest
 
@@ -101,29 +102,58 @@ def temp_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     defaults_module.invalidate_cache()
 
 
+def _valid_settings(current: dict) -> dict:
+    """The example file's settings with its placeholders (XXX-XXX-XXXX and the like) filled in, so PUT accepts them."""
+    payload = json.loads(json.dumps(current))
+    for contact in payload["contacts"].values():
+        contact.update(name="Pat Lee", phone="303-555-0100", email="pat.lee@noaa.gov")
+    return payload
+
+
 def test_settings_are_for_administrators(client: TestClient, temp_defaults: Path) -> None:
     before = temp_defaults.read_bytes()
-    current = client.get("/api/defaults", headers=ANN)
+    current = client.get("/api/defaults", headers=ADMIN)
     assert current.status_code == 200
-    assert client.put("/api/defaults", json=current.json(), headers=ANN).status_code == 403
+    payload = _valid_settings(current.json())
+    assert client.put("/api/defaults", json=payload, headers=ANN).status_code == 403
     assert temp_defaults.read_bytes() == before
-    # The same body from an administrator is not refused for who they are.
-    assert client.put("/api/defaults", json=current.json(), headers=ADMIN).status_code != 403
+    # The same body from an administrator is saved.
+    assert client.put("/api/defaults", json=payload, headers=ADMIN).status_code == 200
+    assert temp_defaults.read_bytes() != before
 
 
-def test_generate_called_directly_needs_user_none(client: TestClient, anns: Path) -> None:
-    """A direct call skips FastAPI, so ``user`` must be passed; None means no owner check."""
+def test_reading_settings_needs_a_signed_in_person(client: TestClient, temp_defaults: Path) -> None:
+    r = client.get("/api/defaults")
+    assert (r.status_code, r.json()) == (401, {"detail": "Not signed in"})
+    assert client.get("/api/defaults", headers=ANN).status_code == 200          # anyone signed in may read them
+
+
+def test_reading_settings_with_sign_in_off_is_as_before(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, temp_defaults: Path
+) -> None:
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", None)
+    assert client.get("/api/defaults").status_code == 200
+
+
+def test_the_route_checks_the_owner_and_the_plain_function_does_not(client: TestClient, anns: Path) -> None:
+    """``start_package`` is for callers that have done their own check (the service API).
+
+    It takes no ``Depends`` defaults, so calling it directly cannot go wrong by
+    leaving an argument out; the owner check lives in the route around it.
+    """
+    for name, parameter in inspect.signature(start_package).parameters.items():
+        assert parameter.default is inspect.Parameter.empty, name
     request = PackageGenerateRequest(intake_id="PR-9", convert_to_pdf=False)
-    settings = get_settings()
-    # Left out, ``user`` is the Depends marker, which is not None: the owner check answers 404.
+    # No owner check: it gets as far as generation, which stops because this
+    # intake's estimate has no lines ("estimate not ready", 409).
     with pytest.raises(HTTPException) as e:
-        generate_package(request, BackgroundTasks(), settings=settings)
-    assert e.value.status_code == 404
-    # With user=None the call gets past the owner check. This intake's estimate
-    # has no lines, so generation itself stops at "estimate not ready" (409).
-    with pytest.raises(HTTPException) as e:
-        generate_package(request, BackgroundTasks(), user=None, settings=settings)
+        start_package(request, BackgroundTasks(), get_settings())
     assert e.value.status_code == 409
+    # The route: the same 409 for the owner, "not found" for anyone else.
+    body = {"intake_id": "PR-9", "convert_to_pdf": False}
+    assert client.post("/api/packages/generate", json=body, headers=ANN).status_code == 409
+    theirs = client.post("/api/packages/generate", json=body, headers=BOB)
+    assert (theirs.status_code, theirs.json()) == (404, {"detail": "Intake not found: PR-9"})
 
 
 def test_identity_off_changes_nothing(client: TestClient, monkeypatch: pytest.MonkeyPatch, anns: Path) -> None:

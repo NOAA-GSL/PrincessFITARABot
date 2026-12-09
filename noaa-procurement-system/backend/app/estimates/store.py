@@ -111,7 +111,7 @@ def derived_estimated_value(output_dir: Path, intake_id: str) -> tuple[bool, str
     except (ValidationError, ValueError) as e:
         # An unreadable estimate must not hide its intake from lists. Report it
         # as present but not ready so nothing can be generated from it.
-        logger.warning("Unreadable estimate for intake %s: %s", intake_id, e)
+        logger.warning("Unreadable estimate for intake %s (%s)", intake_id, type(e).__name__)
         return True, None
     if estimate is None:
         return False, None
@@ -119,6 +119,6 @@ def derived_estimated_value(output_dir: Path, intake_id: str) -> tuple[bool, str
         response = EstimateResponse.from_estimate(estimate)
     except ArithmeticError as e:
         # Amounts too large to total (a file edited by hand). Same treatment.
-        logger.warning("Estimate for intake %s cannot be totalled: %s", intake_id, e)
+        logger.warning("Estimate for intake %s cannot be totalled (%s)", intake_id, type(e).__name__)
         return True, None
     return True, f"{response.base_year_total:.2f}" if response.ready else None

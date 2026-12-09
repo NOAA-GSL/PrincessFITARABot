@@ -274,10 +274,12 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
         return _Outcome("failed", TIMED_OUT)
     except UnreadableReply:
         return _Outcome("failed", "The research reply could not be read")
-    except Exception:
+    except Exception as e:
         # A background task has nowhere to raise to: record the failure on the
-        # line so the user sees it and can retry.
-        logger.exception("Research failed for line %s", line.id)
+        # line so the user sees it and can retry. Logged by type, without the
+        # traceback: a provider's error can quote the prompt, which names the
+        # item and the vendor.
+        logger.error("Research failed for line %s (%s)", line.id, type(e).__name__)
         return _Outcome("failed", "Research failed")
     html = result.search_suggestions_html
     return _Outcome(

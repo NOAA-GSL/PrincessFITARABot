@@ -28,9 +28,12 @@ def _strip_comments(obj: Any) -> Any:
     return obj
 
 
-@router.get("/defaults")
+@router.get("/defaults", dependencies=[Depends(identity.current_user)])
 async def get_defaults() -> dict[str, Any]:
     """Return the modeled subset of defaults.json with `_comment` keys stripped.
+
+    With sign-in on, for signed-in people only (401 without the header): the
+    settings hold names, phone numbers and addresses.
 
     NOTE: this endpoint does NOT validate the on-disk values against `Defaults`.
     A fresh checkout has placeholder values in `defaults.example.json` (e.g.

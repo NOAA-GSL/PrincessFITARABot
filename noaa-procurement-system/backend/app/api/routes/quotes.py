@@ -214,7 +214,12 @@ async def list_quotes(
                 continue
             quotes.append(QuoteAnalysisResponse(**data))
         except (json.JSONDecodeError, KeyError, ValidationError) as e:
-            logger.warning("Skipping unreadable quote metadata %s: %s", metadata_file.name, e)
+            # Type and count only: a validation error's text repeats the quote's content.
+            count = e.error_count() if isinstance(e, ValidationError) else 1
+            logger.warning(
+                "Skipping unreadable quote metadata %s (%s, %d error%s)",
+                metadata_file.name, type(e).__name__, count, "" if count == 1 else "s",
+            )
             continue
 
     quotes.sort(key=lambda q: q.uploaded_at or "", reverse=True)
