@@ -1,7 +1,10 @@
 """Quote upload and analysis API endpoints."""
 import json
 import logging
+import os
+import re
 import time
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +27,60 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The stored upload is named {quote id}-{file name}: 32 characters and a dash go in front.
+MAX_UPLOAD_NAME_BYTES = 200
+
+
+def _upload_name(sent: str | None) -> str:
+    """The name to store an upload under: the last part of the name the browser sent.
+
+    A browser may send a whole path, with either kind of separator. Only its
+    final component is used, and one that is empty or could not be a file name
+    is refused: the upload is never written anywhere but the quotes folder.
+    """
+    name = re.split(r"[/\\]", sent or "")[-1]
+    try:
+        too_long = len(name.encode()) > MAX_UPLOAD_NAME_BYTES
+    except UnicodeEncodeError:
+        too_long = True
+    if not name or too_long or any(unicodedata.category(c) == "Cc" for c in name):
+        raise HTTPException(status_code=422, detail="That file name cannot be used.")
+    return name
+
+
+def _store_new_quote(content: bytes, filename: str, settings: Settings) -> tuple[str, Path, Path]:
+    """Write the upload under a new quote id and claim that id's record. Returns id, upload path, record path.
+
+    Both files are created, never opened over one that is there: should an id
+    ever come up twice, the earlier quote and its upload stay as they are and
+    another id is drawn.
+    """
+    upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    while True:
+        quote_id = uuid.uuid4().hex
+        file_path, metadata_file = upload_dir / f"{quote_id}-{filename}", metadata_dir / f"{quote_id}.json"
+        if os.path.lexists(file_path) or os.path.lexists(metadata_file):
+            continue
+        try:
+            with open(metadata_file, "x"):
+                pass
+        except FileExistsError:
+            continue
+        try:
+            with open(file_path, "xb") as f:
+                f.write(content)
+        except FileExistsError:
+            metadata_file.unlink()
+            continue
+        except BaseException:
+            metadata_file.unlink(missing_ok=True)
+            file_path.unlink(missing_ok=True)
+            raise
+        return quote_id, file_path, metadata_file
+
 
 def _guard(quote_id: str, user: str | None, settings: Settings) -> None:
     """Someone else's quote answers exactly as one that is not there (see identity.guard_intake)."""
@@ -41,7 +98,8 @@ async def upload_quote(
     if intake_id:
         # With sign-in on, a quote is uploaded for an intake that exists and is the caller's.
         identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
-    if not file.filename.lower().endswith(".pdf"):
+    filename = _upload_name(file.filename)
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
     # A quote uploaded for an intake belongs to that intake's owner, whoever
@@ -49,14 +107,9 @@ async def upload_quote(
     intake = identity.intake_record(intake_id, settings) if intake_id else None
     owner = identity.owner_of(intake) if intake is not None else user
 
-    quote_id = str(uuid.uuid4())[:8]
-
-    # Save the PDF
-    upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    file_path = upload_dir / f"{quote_id}-{file.filename}"
+    # Save the PDF under a new id
     content = await file.read()
-    file_path.write_bytes(content)
+    quote_id, file_path, metadata_file = _store_new_quote(content, filename, settings)
 
     # Persist metadata
     now = datetime.now(UTC).isoformat()
@@ -64,7 +117,7 @@ async def upload_quote(
         "quote_id": quote_id,
         "status": "uploaded",
         "intake_id": intake_id,
-        "filename": file.filename,
+        "filename": filename,
         "file_size": len(content),
         "uploaded_at": now,
         "upload_path": str(file_path),
@@ -75,13 +128,11 @@ async def upload_quote(
     }
     if owner:
         metadata["owner_email"] = owner         # as on an intake: written only when there is one
-    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
-    metadata_dir.mkdir(parents=True, exist_ok=True)
-    (metadata_dir / f"{quote_id}.json").write_text(json.dumps(metadata, indent=2))
+    metadata_file.write_text(json.dumps(metadata, indent=2))
 
     return QuoteUploadResponse(
         id=quote_id,
-        filename=file.filename,
+        filename=filename,
         file_size=len(content),
         mime_type="application/pdf",
         upload_path=str(file_path),

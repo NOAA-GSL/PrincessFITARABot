@@ -372,12 +372,9 @@ def generate_package_documents(
             with open(package_file, "w") as f:
                 json.dump(package_data, f, indent=2)
     finally:
-        # Whatever was built and not moved in. The folder beside the packages goes too once it is empty.
+        # Whatever was built and not moved in. The folder it was built under stays:
+        # another generation may be about to make its own there.
         shutil.rmtree(staging, ignore_errors=True)
-        try:
-            staging.parent.rmdir()
-        except OSError:
-            pass
 
 
 def create_document_record(file_path: Path, name: str, settings: Settings) -> dict:

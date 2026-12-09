@@ -164,7 +164,10 @@ async def create_intake(
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
     # The id names the intake's file and its package's directory. An empty one
     # would also make its owner the owner of every package that names no intake.
-    if not identity.plain_name(intake_id):
+    # An intake that is already stored under the id may be started over whatever
+    # its number holds; a new one is held to more (identity.new_intake_id_ok).
+    is_new = identity.plain_name(intake_id) and not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
+    if not identity.plain_name(intake_id) or (is_new and not identity.new_intake_id_ok(intake_id)):
         raise HTTPException(status_code=422, detail="That requisition number cannot be used.")
     existing = identity.intake_record(intake_id, settings)
     # The one place that tells a person a number is someone else's: an accepted

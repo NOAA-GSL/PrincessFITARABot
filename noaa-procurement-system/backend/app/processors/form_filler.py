@@ -49,6 +49,11 @@ class NOAAFormFiller:
         self.output_dir = Path(output_dir)
         self.templates_dir = Path(templates_dir)
         self.req_num = intake_data.get("requisition_number", "UNKNOWN")
+        # The number as it goes into a document's file name. It is free text:
+        # a path separator or a control character in it becomes a dash, as "/"
+        # does in the intake's id, so every document is written directly
+        # inside the output directory.
+        self.file_ref = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "-", str(self.req_num))
 
         # Cache for AI-generated narrative content (description / purpose_mission /
         # impact) — generated once per package and reused across forms (IAA-B,
@@ -84,7 +89,7 @@ class NOAAFormFiller:
             logger.warning(f"IGCE template not found: {template}")
             return None
 
-        output = self.output_dir / f"IGCE-{self.req_num}.xlsx"
+        output = self.output_dir / f"IGCE-{self.file_ref}.xlsx"
         shutil.copy(template, output)
 
         try:
@@ -495,7 +500,7 @@ class NOAAFormFiller:
             logger.warning("Statement of Need template not found")
             return None
 
-        output = self.output_dir / f"Statement_Of_Need-{self.req_num}.docx"
+        output = self.output_dir / f"Statement_Of_Need-{self.file_ref}.docx"
         shutil.copy(template, output)
 
         try:
@@ -663,7 +668,7 @@ class NOAAFormFiller:
             logger.warning(f"IAA Attachment B template not found: {template}")
             return None
 
-        output = self.output_dir / f"IAA_Attachment_B-{self.req_num}.docx"
+        output = self.output_dir / f"IAA_Attachment_B-{self.file_ref}.docx"
         shutil.copy(template, output)
 
         try:
@@ -1033,7 +1038,7 @@ class NOAAFormFiller:
             logger.warning("Brand/Sole Source template not found")
             return None
 
-        output = self.output_dir / f"Brand_Or_Sole_Source-{self.req_num}.docx"
+        output = self.output_dir / f"Brand_Or_Sole_Source-{self.file_ref}.docx"
         shutil.copy(template, output)
 
         try:
@@ -1193,7 +1198,7 @@ class NOAAFormFiller:
             logger.warning("Section 508 template not found")
             return None
 
-        output = self.output_dir / f"Section508_Checklist-{self.req_num}.pdf"
+        output = self.output_dir / f"Section508_Checklist-{self.file_ref}.pdf"
 
         try:
             from fillpdf import fillpdfs
@@ -1329,7 +1334,7 @@ class NOAAFormFiller:
             logger.warning("NOAALink template not found")
             return None
 
-        output = self.output_dir / f"NOAALink_Worksheet-{self.req_num}.pdf"
+        output = self.output_dir / f"NOAALink_Worksheet-{self.file_ref}.pdf"
 
         try:
             from fillpdf import fillpdfs
@@ -1554,7 +1559,7 @@ class NOAAFormFiller:
             logger.warning("FITARA template not found")
             return None
 
-        output = self.output_dir / f"FITARA_Checklist-{self.req_num}.pdf"
+        output = self.output_dir / f"FITARA_Checklist-{self.file_ref}.pdf"
 
         try:
             from fillpdf import fillpdfs
@@ -1774,7 +1779,7 @@ class NOAAFormFiller:
             logger.warning(f"IT Compliance Checklist template not found: {template}")
             return None
 
-        output = self.output_dir / f"IT_Compliance_Checklist-{self.req_num}.pdf"
+        output = self.output_dir / f"IT_Compliance_Checklist-{self.file_ref}.pdf"
 
         try:
             from fillpdf import fillpdfs
@@ -1936,27 +1941,27 @@ class NOAAFormFiller:
         package, the list is the documents the generator produces for this
         intake: the same decision, from ``package_rules.generates``.
         """
-        req = self.req_num
+        ref = self.file_ref              # the names the files really have
         if package_rules.wanted_documents(self.data) is None:
             names = [
-                f"IGCE-{req}.xlsx",
-                f"Statement_Of_Need-{req}.docx / .pdf",
-                f"Brand_Or_Sole_Source-{req}.docx / .pdf (if applicable)",
-                f"Section508_Checklist-{req}.pdf",
-                f"NOAALink_Worksheet-{req}.pdf",
-                f"FITARA_Checklist-{req}.pdf",
-                f"IT_Compliance_Checklist-{req}.pdf",
+                f"IGCE-{ref}.xlsx",
+                f"Statement_Of_Need-{ref}.docx / .pdf",
+                f"Brand_Or_Sole_Source-{ref}.docx / .pdf (if applicable)",
+                f"Section508_Checklist-{ref}.pdf",
+                f"NOAALink_Worksheet-{ref}.pdf",
+                f"FITARA_Checklist-{ref}.pdf",
+                f"IT_Compliance_Checklist-{ref}.pdf",
             ]
         else:
             documents = [
-                ("IGCE", f"IGCE-{req}.xlsx"),
-                ("Statement of Need", f"Statement_Of_Need-{req}.docx / .pdf"),
-                ("IAA Attachment B", f"IAA_Attachment_B-{req}.docx / .pdf"),
-                ("Brand/Sole Source", f"Brand_Or_Sole_Source-{req}.docx / .pdf"),
-                ("Section 508", f"Section508_Checklist-{req}.pdf"),
-                ("NOAALink", f"NOAALink_Worksheet-{req}.pdf"),
-                ("FITARA Checklist", f"FITARA_Checklist-{req}.pdf"),
-                ("IT Compliance Checklist", f"IT_Compliance_Checklist-{req}.pdf"),
+                ("IGCE", f"IGCE-{ref}.xlsx"),
+                ("Statement of Need", f"Statement_Of_Need-{ref}.docx / .pdf"),
+                ("IAA Attachment B", f"IAA_Attachment_B-{ref}.docx / .pdf"),
+                ("Brand/Sole Source", f"Brand_Or_Sole_Source-{ref}.docx / .pdf"),
+                ("Section 508", f"Section508_Checklist-{ref}.pdf"),
+                ("NOAALink", f"NOAALink_Worksheet-{ref}.pdf"),
+                ("FITARA Checklist", f"FITARA_Checklist-{ref}.pdf"),
+                ("IT Compliance Checklist", f"IT_Compliance_Checklist-{ref}.pdf"),
             ]
             names = [text for name, text in documents if package_rules.generates(self.data, name)]
         return "\n".join(f"{number}. {text}" for number, text in enumerate(names, start=1))

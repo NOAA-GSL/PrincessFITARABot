@@ -35,7 +35,11 @@ async def download_file(
         if not inside_package or not identity.package_allowed(parts[1], user, settings):
             raise HTTPException(status_code=404, detail="File not found")
 
-    if not candidate.is_file():
+    try:
+        found = candidate.is_file()
+    except OSError:                         # a name too long to be any file's
+        found = False
+    if not found:
         raise HTTPException(status_code=404, detail="File not found")
 
     return FileResponse(path=candidate, filename=candidate.name)

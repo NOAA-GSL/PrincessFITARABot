@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 from fastapi import Depends, HTTPException, Request
@@ -51,20 +52,54 @@ def can_access(record: dict | None, user: str | None, settings: Settings) -> boo
     return owner_of(record) == user
 
 
-# Quote ids are made here (a short piece of a UUID); nothing else is one.
+# Quote ids are made here (a UUID's 32 hex digits; earlier ones are its first 8); nothing else is one.
 _QUOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+# An id is the middle of longer file names (intake-{id}.json and the temporary
+# file it is written through, estimate-{id}.lock, pkg-{id}.zip), and a file
+# name holds 255 bytes. Longer than this and no record can be stored under it.
+MAX_NAME_BYTES = 200
+
+
+def _separators(sep: str, altsep: str | None) -> frozenset[str]:
+    """What splits a path here, and NUL. "/" always: ids also travel in URLs."""
+    return frozenset({"/", "\x00", sep, altsep or sep})
+
+
+# A backslash is an ordinary character in a file name where it does not split
+# a path, and records made with one in their number must stay reachable. Where
+# it does split a path it is refused like "/".
+_SEPARATORS = _separators(os.sep, os.altsep)
 
 
 def plain_name(value: object) -> bool:
-    """Whether an id can safely become one file or directory name.
+    """Whether an id can safely be one file or directory name: a record could be stored under it.
 
     Ids arrive in URLs, request bodies and stored records. One that is empty,
     is ``.`` or ``..``, or holds a path separator or a NUL would name something
-    other than the record it claims to be. Requisition numbers are free text
-    and become intake and package ids, so anything else is allowed.
+    other than the record it claims to be; one that is too long, or is not
+    text that can be written down, names nothing at all. Requisition numbers
+    are free text and become intake and package ids, so anything else is
+    allowed here. A NEW number is held to more: see ``new_intake_id_ok``.
     """
-    return (isinstance(value, str) and value not in ("", ".", "..")
-            and not any(c in value for c in "/\\\x00"))
+    if not isinstance(value, str) or value in ("", ".", "..") or any(c in value for c in _SEPARATORS):
+        return False
+    try:
+        return len(value.encode()) <= MAX_NAME_BYTES
+    except UnicodeEncodeError:              # half of a surrogate pair, from a JSON escape
+        return False
+
+
+def new_intake_id_ok(value: object) -> bool:
+    """Whether a new intake may be given this id (its requisition number, made into one name).
+
+    More than ``plain_name`` asks of an id that already exists: no backslash
+    (a path separator on some systems), no control character (the number is
+    printed in documents, file names and logs), and short enough that its
+    package's id is a plain name too.
+    """
+    return (plain_name(value) and plain_name(f"pkg-{value}") and "\\" not in value
+            and not any(unicodedata.category(c) == "Cc" for c in value))
 
 
 def package_name(value: object) -> bool:
@@ -116,7 +151,9 @@ def guard_intake(intake_id: str, user: str | None, settings: Settings, detail: s
     status, same body, same validation errors first - so nothing tells which
     requisition numbers are in use. Identity off: nothing is checked.
     """
-    if not intake_allowed(intake_id, user, settings):
+    # An id that cannot be a file name is no intake's, sign-in or not: the same
+    # answer, before anything tries to open a file by it.
+    if not plain_name(intake_id) or not intake_allowed(intake_id, user, settings):
         raise HTTPException(status_code=404, detail=detail)
 
 
@@ -181,6 +218,8 @@ def guard_package(package_id: str, user: str | None, settings: Settings, detail:
 
 def guard_quote(quote_id: str, user: str | None, settings: Settings, detail: str) -> None:
     """As ``guard_intake``, for a quote: it must exist and be this person's."""
+    if not quote_id_ok(quote_id):           # no quote's id, sign-in or not
+        raise HTTPException(status_code=404, detail=detail)
     if user is None or is_admin(user, settings):
         return
     record = quote_record(quote_id, settings)

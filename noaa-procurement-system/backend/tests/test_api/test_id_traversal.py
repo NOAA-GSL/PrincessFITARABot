@@ -5,6 +5,7 @@ record it names. All of it happens inside pytest's temporary directory: each
 test checks where OUTPUT_DIR points before it sends anything.
 """
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -94,10 +95,16 @@ def test_generate_takes_only_a_plain_intake_id(client: TestClient, out: Path, in
 
 
 def test_plain_name() -> None:
-    for good in ("pkg-PR-1", "PR 9 (rev 2)", "a.b", ".hidden", "PR#9"):
+    for good in ("pkg-PR-1", "PR 9 (rev 2)", "a.b", ".hidden", "PR#9", "A" * 200):
         assert identity.plain_name(good)
-    for bad in ("", ".", "..", "a/b", "../x", "a\\b", "a\x00b", None, 3):
+    for bad in ("", ".", "..", "a/b", "../x", "a\x00b", "A" * 201, "a\ud800b", None, 3):
         assert not identity.plain_name(bad)
+    # A backslash is refused where it splits a path (tests/test_api/test_ids_and_file_names.py) and in a new
+    # number; a record already stored under an id that holds one must stay reachable.
+    assert identity.plain_name("a\\b") == (os.sep != "\\")
+    for new in ("a\\b", "a\nb", "a\tb", "A" * 197):
+        assert not identity.new_intake_id_ok(new)
+    assert identity.new_intake_id_ok("PR#9-(rev-2)") and identity.new_intake_id_ok("A" * 196)
 
 
 def test_quote_ids_are_held_to_the_generated_shape(out: Path) -> None:
