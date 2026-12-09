@@ -307,6 +307,22 @@ package is ready (also while it is generated again, when they are still the
 earlier package's); for a package that is `generating` or `failed` their
 addresses answer as for a file that is not there.
 
+**Copying or restoring the output directory.** The note tells the files apart
+by inode number, size and time of writing, and a copy gives every file a new
+inode. A folder in which every file the note names has another inode but
+still its size and its time of writing, to the nanosecond, is taken to be a
+copy of the folder the note was written in: nothing was moved, and the
+earlier package stays the package. So copy or restore the output directory
+with a tool that keeps modification times in full (`cp -a`, `rsync -a`, a
+volume snapshot). After a copy that did not keep them, or kept them only to
+the second (as many archive formats and object stores do), a package that
+had such a note beside it (a generation was publishing, or had died while
+publishing, when the copy was taken) cannot be told from one with files of
+two generations, and reads `failed`: the safe side, and the remedy is to
+generate it again. The same can happen when a restore onto the same disk
+happens to give a file the inode number it had. Packages with no such note
+are not affected by a copy at all.
+
 The service API does not hand on documents that are about to be replaced.
 While a package that was ready is generated again it answers `ready: false`,
 `documents: []` and `regenerating: true` (its `status` is `generating`), and
@@ -327,13 +343,27 @@ gave for it, and when one does not match, throw away what it has fetched and
 read the package again.
 
 A package is handed on whole or not at all. When a document that a ready
-package lists is no longer in its folder, or cannot be read, the service API
-answers `status: failed`, `ready: false` and `documents: []`, with
+package lists is no longer in its folder, the service API answers
+`status: failed`, `ready: false` and `documents: []`, with
 `regenerating: false`, and its document address answers as for a package that
 is not ready: the same answer as after a generation that failed with no
 earlier package to keep, and the same remedy, generating the package again.
+Its `issues` then end with "A document of this package could not be read on
+the server; generate the package again if this persists."
 (`last_attempt_failed` stays what the record says.) The record itself is not
-changed; the wizard goes on showing the package as it is recorded.
+changed; the wizard goes on showing the package as it is recorded. The same
+answer is given when the record lists a document, under a plain file name,
+that cannot be handed on for another reason: its address in the record leads
+out of the package's folder, or the entry does not say what the document is
+called or what type it is.
+
+A document that is there but cannot be read just now (the disk or the network
+share answered with an error) is another matter: it says nothing about the
+package. The service API takes the reading again, and when that still fails
+it answers **HTTP 503** with a `detail` text and no package at all, on the
+read and on the document address alike. A caller must treat a 503 as "ask
+again later" and keep what it has stored: it must not record the package as
+failed or as not ready.
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to
