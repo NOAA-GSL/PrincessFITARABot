@@ -14,6 +14,10 @@ logger = logging.getLogger(__name__)
 # thread after the caller has stopped waiting (app.preparation.common waits
 # this long too).
 JSON_HTTP_TIMEOUT_SECONDS = 60
+# The HTTP limit of a search, for the same reason. A little longer than the
+# longest wait of a caller (app.research.runner.LINE_TIMEOUT_SECONDS), so the
+# caller's own limit still decides what a slow search is reported as.
+SEARCH_HTTP_TIMEOUT_SECONDS = 100
 
 
 class GeminiProvider(LLMProvider):
@@ -71,6 +75,9 @@ class GeminiProvider(LLMProvider):
         Documentation source: google-genai 2.23.0 types (GoogleSearch,
         GroundingMetadata, GroundingSupport) and live calls to Vertex AI.
         Last verified: 2026-10-02
+        The HTTP limit is per request, as in generate_json:
+        GenerateContentConfig.http_options, HttpOptions.timeout in
+        milliseconds (installed source, verified 2026-12-09).
         """
         # The SDK call blocks; keep it off the event loop.
         return await asyncio.to_thread(self._search, prompt)
@@ -86,6 +93,7 @@ class GeminiProvider(LLMProvider):
                 tools=[types.Tool(google_search=types.GoogleSearch())],
                 max_output_tokens=4000,
                 temperature=0,
+                http_options=types.HttpOptions(timeout=SEARCH_HTTP_TIMEOUT_SECONDS * 1000),
             ),
         )
         candidates = response.candidates or []

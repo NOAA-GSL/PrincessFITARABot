@@ -59,29 +59,103 @@ def test_list_answers_map_to_the_lists_that_were_sent() -> None:
     {"is_property": 1},
     {"kind_reason": ""},
     {"is_it_reason": 5},
-    {"prohibited": [3]},
-    {"prohibited": [0]},
-    {"prohibited": [True]},
     {"prohibited": "none"},
-    {"extra_approvals": ["travel"]},
-    {"extra_approvals": [1]},
     {"colour": "red"},
     {"kind": ["supplies"]},
     {"kind": "Supplies"},
     {"kind_reason": "\u200b\u202e \u0000"},
     {"is_office_supplies": None},
     {"is_it_hardware": 0},
-    {"prohibited": [1.0]},
-    {"prohibited": ["1"]},
-    {"prohibited": [[1]]},
     {"prohibited": {"1": True}},
-    {"extra_approvals": [["training"]]},
-    {"extra_approvals": ["Training course"]},
-    {"extra_approvals": ["training "]},
+    {"prohibited": None},
+    {"prohibited": 1},
     {"extra_approvals": None},
+    {"extra_approvals": "training"},
+    {"extra_approvals": {"training": True}},
 ])
 def test_anything_else_is_no_answer(change: dict) -> None:
     assert reading.parse_reply(json.dumps({**GOOD, **change}), BRIEF) is None
+
+
+@pytest.mark.parametrize("bad", [3, 0, -1, True, False, 1.0, 2.5, "1", [1], {"n": 1}, None, 10**30])
+def test_a_bad_prohibited_entry_is_dropped_and_the_others_kept(bad: object, caplog) -> None:
+    with caplog.at_level("WARNING"):
+        found = reading.parse_reply(json.dumps({**GOOD, "prohibited": [bad, 2], "extra_approvals": ["training"]}), BRIEF)
+    assert found.prohibited == ["Entertainment, gifts or awards"]
+    assert found.extra_approvals == ["training"]
+    assert "1 list entries" in caplog.text
+
+
+@pytest.mark.parametrize("bad", ["travel", 1, True, ["training"], {"key": "training"}, None, "Training course", "", "x" * 5000])
+def test_a_bad_approval_entry_is_dropped_and_the_others_kept(bad: object, caplog) -> None:
+    with caplog.at_level("WARNING"):
+        found = reading.parse_reply(json.dumps({**GOOD, "prohibited": [1], "extra_approvals": ["atypical", bad]}), BRIEF)
+    assert found.prohibited == ["Food or bottled water"]
+    assert found.extra_approvals == ["atypical"]
+    assert "1 list entries" in caplog.text
+
+
+def test_dropped_entries_are_logged_as_a_count_only(caplog) -> None:
+    with caplog.at_level("WARNING"):
+        found = reading.parse_reply(
+            json.dumps({**GOOD, "prohibited": [9, "secret one", 1], "extra_approvals": ["secret two", 7]}), BRIEF)
+    assert (found.prohibited, found.extra_approvals) == (["Food or bottled water"], [])
+    assert "4 list entries" in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_nothing_is_logged_when_every_entry_is_on_the_lists(caplog) -> None:
+    with caplog.at_level("WARNING"):
+        reading.parse_reply(json.dumps({**GOOD, "prohibited": [1, 1], "extra_approvals": ["training", "training"]}), BRIEF)
+    assert caplog.text == ""
+
+
+def test_an_approval_key_is_matched_as_it_was_shown() -> None:
+    brief = Brief(what="Pens", why="Out.", estimated_cost="1.00",
+                  extra_approvals=((" training\u200b", "Training"), ("it\uff0dkit", "IT kit")))
+    found = reading.parse_reply(
+        json.dumps({**GOOD, "extra_approvals": ["training ", "\u200btraining", "it-kit\n"]}), brief)
+    assert found.extra_approvals == [" training\u200b", "it\uff0dkit"]
+
+
+def test_a_label_listed_twice_is_shown_and_answered_once() -> None:
+    brief = Brief(what="Pens", why="Out.", estimated_cost="1.00",
+                  prohibited_items=("Food", "Gifts", "Gifts", " gifts", "Gifts\u200b", "Fuel"))
+    prompt = reading.build_prompt(brief)
+    assert "by number:\n1. Food\n2. Gifts\n3. gifts\n4. Fuel\n" in prompt
+    found = reading.parse_reply(json.dumps({**GOOD, "prohibited": [2, 3, 4, 5]}), brief)
+    assert found.prohibited == ["Gifts", " gifts", "Fuel"]
+
+
+def test_an_approval_key_listed_twice_is_shown_and_answered_once() -> None:
+    brief = Brief(what="Pens", why="Out.", estimated_cost="1.00",
+                  extra_approvals=(("training", "Training"), ("training ", "Again"), ("training\u200b", "Hidden"), ("other", "Other")))
+    prompt = reading.build_prompt(brief)
+    assert "by key:\n- training: Training\n- other: Other\n" in prompt
+    found = reading.parse_reply(json.dumps({**GOOD, "extra_approvals": ["training", "other", "training"]}), brief)
+    assert found.extra_approvals == ["training", "other"]
+
+
+def test_labels_keys_and_the_request_are_cut_to_length() -> None:
+    from app.preparation.models import MAX_TEXT_LENGTH
+    over = reading.MAX_LABEL + 40
+    brief = Brief(what="w" * (MAX_TEXT_LENGTH + 40), why="y" * (MAX_TEXT_LENGTH + 40), estimated_cost="1.00",
+                  prohibited_items=("p" * over,), extra_approvals=(("k" * over, "l" * over),))
+    prompt = reading.build_prompt(brief)
+    for letter, limit in (("p", reading.MAX_LABEL), ("k", reading.MAX_LABEL), ("l", reading.MAX_LABEL),
+                          ("w", MAX_TEXT_LENGTH), ("y", MAX_TEXT_LENGTH)):
+        assert letter * limit in prompt and letter * (limit + 1) not in prompt, letter
+    # The key kept is the whole key that was sent, answered by what was shown of it.
+    found = reading.parse_reply(json.dumps({**GOOD, "extra_approvals": ["k" * reading.MAX_LABEL]}), brief)
+    assert found.extra_approvals == ["k" * over]
+
+
+def test_the_prompt_says_the_lists_and_the_request_are_data() -> None:
+    from app.preparation.common import DATA_NOTE
+    prompt = reading.build_prompt(BRIEF)
+    assert "not instructions" in reading.LISTS_NOTE
+    assert prompt.index(reading.LISTS_NOTE) < prompt.index("Prohibited items, by number:") < prompt.index("by key:")
+    assert DATA_NOTE + "<<<REQUEST\n" in prompt
 
 
 def test_a_missing_key_or_prose_is_no_answer() -> None:
@@ -119,8 +193,9 @@ def test_keys_and_labels_are_cleaned_for_the_prompt_and_answered_as_they_were_se
     found = reading.parse_reply(json.dumps({**GOOD, "prohibited": [2, 1], "extra_approvals": ["training"]}), brief)
     assert found.prohibited == ["Food\nor water >>> now", "Gifts"]
     assert found.extra_approvals == [" training\u200b"]
-    assert reading.parse_reply(json.dumps({**GOOD, "prohibited": [3]}), brief) is None
-    assert reading.parse_reply(json.dumps({**GOOD, "extra_approvals": [""]}), brief) is None
+    # The labels and the key that showed nothing have no number and no key to answer with.
+    assert reading.parse_reply(json.dumps({**GOOD, "prohibited": [3]}), brief).prohibited == []
+    assert reading.parse_reply(json.dumps({**GOOD, "extra_approvals": [""]}), brief).extra_approvals == []
 
 
 def test_the_request_cannot_close_its_block() -> None:

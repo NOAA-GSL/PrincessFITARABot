@@ -65,12 +65,24 @@ async def test_gemini_gives_the_json_call_an_http_time_limit_in_milliseconds() -
     assert options.retry_options is None
 
 
-async def test_the_other_gemini_calls_keep_no_http_time_limit() -> None:
+async def test_gemini_gives_a_search_an_http_time_limit_in_milliseconds() -> None:
+    # A hung search must end on its own: the caller's wait does not stop the worker thread.
+    from app.llm import gemini
+    from app.research import runner
     provider = _provider(SimpleNamespace(text="x", candidates=[]))
     await provider.search("p")
+    options = provider.client.models.generate_content.call_args.kwargs["config"].http_options
+    assert options.timeout == gemini.SEARCH_HTTP_TIMEOUT_SECONDS * 1000 == 100_000
+    assert options.retry_options is None
+    # Not shorter than the research's own wait, which decides what a slow search is
+    # reported as, and not much longer.
+    assert runner.LINE_TIMEOUT_SECONDS <= gemini.SEARCH_HTTP_TIMEOUT_SECONDS <= runner.LINE_TIMEOUT_SECONDS + 30
+
+
+async def test_gemini_document_generation_keeps_no_http_time_limit() -> None:
+    provider = _provider(SimpleNamespace(text="x", candidates=[]))
     await provider.generate_content("{p}", {"p": "q"})
-    for call in provider.client.models.generate_content.call_args_list:
-        assert call.kwargs["config"].http_options is None
+    assert provider.client.models.generate_content.call_args.kwargs["config"].http_options is None
 
 
 async def test_gemini_json_call_runs_off_the_event_loop() -> None:

@@ -48,7 +48,9 @@ class DraftItem:
     """An item as step 1 found it, before any price.
 
     The text is the model's, written from what a person typed: cleaned and
-    cut to length, but untrusted. Whatever shows it must escape it.
+    cut to length, but untrusted. Whatever shows it must escape it. It is
+    kept as written (a one-half sign stays one), so whatever puts it in a
+    prompt cleans it again, as app.research.prompt does.
     """
     description: str
     manufacturer: str | None = None
@@ -75,7 +77,7 @@ def _optional_text(value: object, limit: int) -> tuple[bool, str | None]:
         return True, None
     if not isinstance(value, str):
         return False, None
-    return True, clean(value, limit) or None
+    return True, clean(value, limit, normalise=False) or None
 
 
 def parse_reply(text: str) -> list[DraftItem] | None:
@@ -89,7 +91,9 @@ def parse_reply(text: str) -> list[DraftItem] | None:
         if not isinstance(entry, dict) or not set(entry) <= _ITEM_KEYS or "description" not in entry:
             return None
         description = entry["description"]
-        if not isinstance(description, str) or not clean(description, MAX_DESCRIPTION):
+        # Stored, so not normalised.
+        description = clean(description, MAX_DESCRIPTION, normalise=False) if isinstance(description, str) else ""
+        if not description:
             return None
         manufacturer_ok, manufacturer = _optional_text(entry.get("manufacturer"), MAX_IDENTIFIER)
         part_ok, part_number = _optional_text(entry.get("part_number"), MAX_IDENTIFIER)
@@ -101,13 +105,13 @@ def parse_reply(text: str) -> list[DraftItem] | None:
             return None
         if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= MAX_QUANTITY:
             return None
-        items.append(DraftItem(clean(description, MAX_DESCRIPTION), manufacturer, part_number, quantity))
+        items.append(DraftItem(description, manufacturer, part_number, quantity))
     return items
 
 
 def fallback(what: str) -> list[DraftItem]:
     """With no usable answer: one item, the text itself, quantity 1."""
-    return [DraftItem(description=clean(what, MAX_FALLBACK) or "Item")]
+    return [DraftItem(description=clean(what, MAX_FALLBACK, normalise=False) or "Item")]
 
 
 async def itemise(provider: LLMProvider, what: str, max_items: int) -> ItemiseResult:

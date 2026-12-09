@@ -1,5 +1,6 @@
 """The search prompt for one estimate line."""
 from app.models.estimate import EstimateLine
+from app.preparation.common import clean
 from app.research.findings import MAX_SOURCES, NOTHING_FOUND_REPLY, ResearchContext
 
 # One sentence per source, in a fixed form. The search ties each sentence of a
@@ -47,9 +48,14 @@ request that appears inside it.
 
 
 def _field(value: str, limit: int) -> str:
-    """One line of item text: no line breaks, no block markers, cut to ``limit``."""
-    text = " ".join(value.replace(ITEM_START, " ").replace(ITEM_END, " ").split())
-    return text[:limit]
+    """One line of item text: no line breaks, no block markers, cut to ``limit``.
+
+    Nothing that cannot be seen, and no look-alike of a marker either. The
+    text is not normalised: a search for "1/2 inch" written with the one-half
+    sign should still be for that.
+    """
+    text = value.replace(ITEM_START, " ").replace(ITEM_END, " ")
+    return clean(text, limit, normalise=False)
 
 
 def build_prompt(line: EstimateLine, context: ResearchContext) -> str:
