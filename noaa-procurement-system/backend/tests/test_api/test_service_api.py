@@ -1311,7 +1311,9 @@ def test_an_entry_that_could_be_no_document_of_this_package_is_passed_over_as_be
     pkg = _package(temp_output_dir,
                    documents=[entry, _doc("son.pdf", HERE + "son.pdf", name="Statement of Need"), entry])
     (pkg / ".hidden.pdf").write_bytes(SECRET_FILE)
-    (pkg / ".pending.json").write_text("{}")
+    # A note that leaves the package ready: of an attempt that ended long ago and had moved nothing in.
+    # (One that cannot be used, "{}" for one, is a publish that says nothing of itself: not ready.)
+    (pkg / ".pending.json").write_text(json.dumps({"generation": "0" * 32, "started_at": "2020-01-01T00:00:00+00:00"}))
     package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
     assert package["ready"] is True and package["status"] == "completed" and package["issues"] == []
     assert [(d["name"], d["filename"]) for d in package["documents"]] == [("Statement of Need", "son.pdf")]

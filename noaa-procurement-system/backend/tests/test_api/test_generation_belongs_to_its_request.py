@@ -787,10 +787,10 @@ def test_a_completed_record_that_cannot_be_written_leaves_the_earlier_package_wh
     files = {name: content for name, content in _snapshot(pkg).items() if name != "package.json"}
     real = packages.json_file.write_atomic
 
-    def fails_for_a_completed_record(path: Path, data: object) -> None:
+    def fails_for_a_completed_record(path: Path, data: object, **how: bool) -> None:
         if isinstance(data, dict) and data.get("status") == "completed" and not data.get("last_attempt_failed"):
             raise OSError(28, "No space left on device")
-        real(path, data)
+        real(path, data, **how)
 
     monkeypatch.setattr(packages.json_file, "write_atomic", fails_for_a_completed_record)
     assert _generate(client, ANN, "PROC-1").status_code == 200

@@ -314,9 +314,40 @@ def _record_of(package_dir: Path) -> dict | None:
 
 
 def _pending_of(package_dir: Path) -> dict | None:
-    """The note of the generation the package is waiting for, or None when it is waiting for none."""
-    pending = _read(package_dir / PENDING)
-    return pending if pending is not None and isinstance(pending.get("generation"), str) else None
+    """The note of the generation the package is waiting for, or None when there is no note.
+
+    None is said only when the filesystem says that nothing is under the
+    note's name. A note that is there and cannot be used (it is empty or cut
+    short, as a host that went down while it was written can leave it; it is
+    no JSON object; it does not say which generation it is of) is not "no
+    note": a publish may have begun to move its files in, and that note was
+    all that said so. It reads as a publish that says nothing about itself
+    (``_unusable_note``). One that cannot be read just now raises the
+    ``OSError``, as in ``_read``.
+    """
+    path = package_dir / PENDING
+    try:
+        pending = json.loads(path.read_text())
+    except (*NOT_THERE, IsADirectoryError):     # a folder under the name is no note, now or later
+        return None
+    except (ValueError, RecursionError):        # not JSON, or not text
+        return _unusable_note(package_dir)
+    if not isinstance(pending, dict) or not isinstance(pending.get("generation"), str):
+        return _unusable_note(package_dir)
+    return pending
+
+
+def _unusable_note(package_dir: Path) -> dict:
+    """What a note that is there and cannot be used is read as: a publish that says nothing about itself.
+
+    ``publishing`` with nothing said of what stood in the folder counts as
+    moved (``_moved_in``), and with no time of asking nothing vouches for a
+    generation still running (``_is_stale``): a record that says ready is
+    not the package, and the generation did not finish. It names no
+    generation, so it is no generation's own note either.
+    """
+    logger.warning("Package %s: the note of its generation is there and cannot be used", package_dir.name)
+    return {"publishing": True}
 
 
 def _is_ready(record: dict) -> bool:
@@ -458,7 +489,8 @@ def _as_it_stands(record: dict, pending: dict | None, package_dir: Path) -> dict
     Never written from here except by ``settle_unfinished``.
     """
     ready = _is_ready(record)
-    if pending is not None and ready and record.get("generation") == pending["generation"]:
+    of = pending.get("generation") if pending is not None else None
+    if ready and isinstance(of, str) and record.get("generation") == of:
         pending = None      # the generation that made this record; its note could not be removed
     if pending is None:
         if record.get("status") == PackageStatus.GENERATING.value and _is_stale(record.get("created_at")):
@@ -517,7 +549,7 @@ def _still_latest(package_dir: Path, generation: str, owner: str | None) -> dict
     except OSError as e:
         logger.warning("Package %s: the note of its generation could not be read (%s)", package_dir.name, type(e).__name__)
         return None
-    if pending is None or pending["generation"] != generation or identity.owner_of(pending) != owner:
+    if pending is None or pending.get("generation") != generation or identity.owner_of(pending) != owner:
         return None
     return pending
 
@@ -679,7 +711,9 @@ def start_package(
         if not stays:
             json_file.write_atomic(output_dir / "package.json", package_data)
         # From here the package waits for this generation and for no other.
-        json_file.write_atomic(output_dir / PENDING, pending)
+        # On the disk before anything is done on the strength of it (durable):
+        # a note a host going down left half-written says nothing any more.
+        json_file.write_atomic(output_dir / PENDING, pending, durable=True)
 
     # Queue background generation
     background_tasks.add_task(
@@ -857,7 +891,8 @@ def generate_package_documents(
             # are not its own, or over its own files, none of them touched.
             before = {entry.name: _fingerprint(output_dir / entry.name)
                       for entry in staging.iterdir() if entry.name != "package.json"}
-            json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True, "before": before})
+            json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True, "before": before},
+                                   durable=True)
             _publish(staging, output_dir, moved)
 
     except Exception as e:

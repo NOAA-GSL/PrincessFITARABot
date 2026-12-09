@@ -359,10 +359,10 @@ def _a_publish_that_moved_nothing_and_never_said_so(
                 raise OSError(5, "Input/output error")
             real_replace(src, dst, **kwargs)
 
-        def the_record_cannot_be_written(path: Path, data: object) -> None:
+        def the_record_cannot_be_written(path: Path, data: object, **how: bool) -> None:
             if Path(path) == pkg / "package.json":
                 raise OSError(28, "No space left on device")
-            real_write(path, data)
+            real_write(path, data, **how)
 
         monkeypatch.setattr(os, "replace", nothing_can_be_moved_in)
         monkeypatch.setattr(packages.json_file, "write_atomic", the_record_cannot_be_written)
