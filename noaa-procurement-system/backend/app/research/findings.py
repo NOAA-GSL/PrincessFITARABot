@@ -245,16 +245,18 @@ def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
     """The one site a sentence can be cited to, or None when that is not clear."""
     sites = _attributed_sites(sentence, result)
     if not sites:
-        logger.info("Dropped a price from %r: not attributed to a page by the search",
-                    sentence.site)
+        # Lengths and counts only: the name is the model's text.
+        logger.info("Dropped a price from a site named in %d characters: "
+                    "not attributed to a page by the search", len(sentence.site))
         return None
     if len(sites) == 1:
         return sites[0]
     named = [site for site in sites if _names_site(sentence.site, site.domain)]
     if len(named) != 1:
         logger.info(
-            "Dropped a price from %r: attributed to %s, and %d of them match its name",
-            sentence.site, ", ".join(site.domain for site in sites), len(named),
+            "Dropped a price from a site named in %d characters: "
+            "attributed to %d sites, and %d of them match its name",
+            len(sentence.site), len(sites), len(named),
         )
         return None
     return named[0]

@@ -534,3 +534,22 @@ def test_resolve_redirect_needs_a_redirect_to_a_web_address(
         httpx, "get", lambda url, **k: httpx.Response(302, headers={"location": "/local"})
     )
     assert real_resolve_redirect(REDIRECT) is None
+
+
+# --- what is logged ---------------------------------------------------------
+
+def test_a_dropped_price_is_logged_without_the_models_text(caplog) -> None:
+    # The site name is the model's own text and can repeat what the item or a page said.
+    name = "Secret Shop quoting the request"
+    unattributed = _result((name, "$5.00", "example.com"))
+    unattributed.supports = []
+    two_sites = _result((name, "$6.00", "example.com"))
+    two_sites.citations.append(_cite("other.example", 1))
+    two_sites.supports[0].citation_indices = [0, 1]
+    with caplog.at_level("DEBUG", logger="app.research.findings"):
+        assert _build(unattributed) == [] and _build(two_sites) == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 2 and all("Dropped a price" in m for m in messages), messages
+    assert all(f"{len(name)} characters" in m for m in messages), messages
+    assert "2 sites" in messages[1]
+    assert "Secret" not in caplog.text and "request" not in caplog.text
