@@ -136,17 +136,21 @@ async def test_nothing_found_is_done_with_a_note(tmp_path: Path, fake_provider) 
     assert len(fake_provider.prompts) == 2
 
 
-async def test_nothing_found_logs_the_reply(tmp_path: Path, fake_provider, caplog) -> None:
+async def test_nothing_found_logs_the_length_of_the_reply_and_not_its_text(
+    tmp_path: Path, fake_provider, caplog
+) -> None:
     _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
-    fake_provider.replies["Rack server"] = SearchResult(text="No reliable price found.")
+    reply = "Secret Corp lists it at $5.00 per unit."      # a price sentence the search tied to no page
+    fake_provider.replies["Rack server"] = SearchResult(text=reply)
     started = _start(tmp_path)
 
-    with caplog.at_level("INFO", logger="app.research.runner"):
+    with caplog.at_level("DEBUG"):
         await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
-    assert any(
-        "l1" in r.message and "No reliable price found." in r.message for r in caplog.records
-    ), [r.message for r in caplog.records]
+    messages = [r.getMessage() for r in caplog.records if r.name == "app.research.runner"]
+    assert f"No sources for line l1 from a reply of {len(reply)} characters" in messages, messages
+    # Nothing a model wrote reaches the log, from this module or the one that reads the reply.
+    assert "Secret" not in caplog.text and "$5.00" not in caplog.text
 
 
 async def test_one_failing_line_does_not_stop_the_others(tmp_path: Path, fake_provider) -> None:
