@@ -39,8 +39,9 @@ class SearchResult:
     # The web search queries the provider's response carries for this reply.
     # They come from the search service, not from the model's text, but the
     # provider may not document them as the searches it executed (see
-    # app.llm.gemini). Empty when it reports none: that does not prove no
-    # search ran.
+    # app.llm.gemini: present on the one live nothing-found reply checked,
+    # 2026-12-09, still not documented as executed queries). Empty when it
+    # reports none: that does not prove no search ran.
     search_queries: list[str] = field(default_factory=list)
 
 

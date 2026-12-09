@@ -145,8 +145,13 @@ class GeminiProvider(LLMProvider):
         # rendered_content is a "web content snippet that can be embedded in
         # a web page". Neither is documented as a record of the searches that
         # were executed for this reply. What is relied on: they are fields of
-        # the service's response, not text the model wrote. Not checked
-        # against a live reply that found nothing.
+        # the service's response, not text the model wrote. Checked against
+        # one live reply that found nothing (2026-12-09, gemini-2.5-flash, a
+        # mandatory-source prompt for a made-up item): web_search_queries
+        # was present, four queries that each named the source and the item;
+        # there were no citations and no supports, and rendered_content was
+        # present. That is one reply: the SDK still does not document the
+        # field as the queries that were executed.
         queries = [
             query for query in (metadata.web_search_queries or [] if metadata else [])
             if isinstance(query, str) and query.strip()

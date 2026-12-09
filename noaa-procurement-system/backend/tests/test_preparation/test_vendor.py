@@ -641,15 +641,15 @@ def test_a_check_that_priced_every_item_makes_the_row_mandatory_with_its_own_pri
 
 
 def test_a_research_row_on_a_subdomain_is_not_the_mandatory_sources_row() -> None:
-    lines = _two([_src("Reseller", "https://resellers.abilityone.com/a", 99.0), _src("CDW", "https://cdw.com/a", 5.0)],
-                 [_src("Reseller", "https://resellers.abilityone.com/b", 49.5), _src("CDW", "https://cdw.com/b", 2.5)])
-    found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 3.0, "https://www.abilityone.com/item")]
+    lines = _two([_src("Reseller", "https://resellers.abilityone.gov/a", 99.0), _src("CDW", "https://cdw.com/a", 5.0)],
+                 [_src("Reseller", "https://resellers.abilityone.gov/b", 49.5), _src("CDW", "https://cdw.com/b", 2.5)])
+    found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 3.0, "https://www.abilityone.gov/item")]
     rows = vendor.build_rows(lines, found)
     assert [(r.source, r.type, r.rule_key, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
-        ("resellers.abilityone.com", "Open market", None, "https://resellers.abilityone.com/a", "198.00"),
+        ("resellers.abilityone.gov", "Open market", None, "https://resellers.abilityone.gov/a", "198.00"),
         ("CDW (cdw.com)", "Open market", None, "https://cdw.com/a", "10.00"),
         # What the check found is a row of its own: one item of two, so not a mandatory row and never chosen.
-        ("AbilityOne (abilityone.com)", "Open market", "abilityone", "https://www.abilityone.com/item", "3.00"),
+        ("AbilityOne (abilityone.gov)", "Open market", "abilityone", "https://www.abilityone.gov/item", "3.00"),
     ]
     assert vendor.choose(rows, lines) is rows[1]
     assert len({r.key for r in rows}) == 3
@@ -671,16 +671,6 @@ def test_findings_on_a_site_and_its_subdomain_are_one_row() -> None:
         rows = vendor.build_rows(lines, order)
         assert [(r.key, r.source, r.type, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
             ("site:unicor.gov", "UNICOR (unicor.gov)", "Mandatory source", order[0].reference, "14.00")]
-
-
-def test_findings_of_one_source_on_two_of_its_sites_are_two_rows_and_neither_is_mandatory() -> None:
-    lines = _two([], [])
-    found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 12.0, "https://abilityone.gov/item"),
-             MandatoryFinding("abilityone", "AbilityOne", "l2", 1.0, "https://abilityone.com/item")]
-    rows = vendor.build_rows(lines, found)
-    assert [(r.source, r.type) for r in rows] == [
-        ("AbilityOne (abilityone.gov)", "Open market"), ("AbilityOne (abilityone.com)", "Open market")]
-    assert vendor.choose(rows, lines) is None
 
 
 def test_a_second_research_price_is_still_noted_when_the_check_priced_the_item() -> None:

@@ -108,9 +108,11 @@ RULES: tuple[MandatoryRule, ...] = (
     MandatoryRule("csp", "CSP Enterprises",
                   "the Department of Commerce enterprise source for IT hardware",
                   (), _it_hardware, needs_reading=True),
+    # Its site is https://www.abilityone.gov/ and no other (confirmed
+    # 2026-12-09): abilityone.com and abilityone.org are not taken for it.
     MandatoryRule("abilityone", "AbilityOne",
                   "the AbilityOne Program, products made by people who are blind or have significant disabilities",
-                  ("abilityone.gov", "abilityone.com", "abilityone.org"), _every_item),
+                  ("abilityone.gov",), _every_item),
     MandatoryRule("unicor", "UNICOR",
                   "UNICOR, Federal Prison Industries",
                   ("unicor.gov",), _every_item),
@@ -206,15 +208,22 @@ def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
     )
 
 
+_NOTHING_FOUND = NOTHING_FOUND_REPLY.casefold().removesuffix(".")
+# The sentence once or more, each time whole: a full stop ends every one but
+# the last, which may lack it.
+_ONLY_NOTHING_FOUND = re.compile(rf"(?:{re.escape(_NOTHING_FOUND)}\. ?)*{re.escape(_NOTHING_FOUND)}\.?")
+
+
 def says_nothing_found(text: str) -> bool:
     """Whether a reply is the nothing-found sentence and nothing else.
 
     Only the spacing, the capitals and the full stop at the end may differ.
-    A reply that holds the sentence among other text does not count.
+    The sentence said again, once or more, with or without space between
+    ("No reliable price found.No reliable price found.", as a live reply
+    came on 2026-12-09), is still only the sentence. A reply that holds the
+    sentence among other text does not count.
     """
-    said = " ".join(text.split()).casefold()
-    wanted = NOTHING_FOUND_REPLY.casefold()
-    return said in (wanted, wanted.removesuffix("."))
+    return _ONLY_NOTHING_FOUND.fullmatch(" ".join(text.split()).casefold()) is not None
 
 
 def _joined(words: list[str], wanted: str) -> bool:

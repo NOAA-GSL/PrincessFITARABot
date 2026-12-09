@@ -77,6 +77,11 @@ def test_what_counts_as_the_sources_own_site() -> None:
     assert not mandatory.is_source_site(rules["gsa_os4"], "gsa.gov")
     assert not mandatory.is_source_site(rules["gsa_os4"], "www.gsa.gov")
     assert rules["gsa_os4"].sites == ("gsaadvantage.gov",)
+    # AbilityOne's site is https://www.abilityone.gov/ and no other (confirmed 2026-12-09).
+    assert rules["abilityone"].sites == ("abilityone.gov",)
+    assert mandatory.is_source_site(rules["abilityone"], "www.abilityone.gov")
+    for domain in ("abilityone.com", "www.abilityone.com", "abilityone.org", "shop.abilityone.org"):
+        assert not mandatory.is_source_site(rules["abilityone"], domain), domain
 
 
 def test_a_site_whose_name_is_only_like_the_sources_is_not_the_source() -> None:
@@ -327,7 +332,8 @@ def test_which_names_name_the_source() -> None:
         ("unicor", "UNICOR"), ("unicor", "unicor"), ("unicor", "UNICOR (Federal Prison Industries)"),
         ("unicor", "The UNICOR Online Store"), ("unicor", "unicor.gov"), ("unicor", "www.UNICOR.gov"),
         ("unicor", " UNICOR "), ("abilityone", "AbilityOne"), ("abilityone", "Ability One"),
-        ("abilityone", "The AbilityOne Program"), ("abilityone", "abilityone.com"),
+        ("abilityone", "The AbilityOne Program"), ("abilityone", "abilityone.gov"),
+        ("abilityone", "www.AbilityOne.gov"),
         ("gsa_os4", "GSA Advantage"), ("gsa_os4", "GSA Advantage!"), ("gsa_os4", "GSAAdvantage"),
         ("gsa_os4", "gsaadvantage.gov"), ("gsa_os4", "GSA OS4"),
     ):
@@ -337,6 +343,8 @@ def test_which_names_name_the_source() -> None:
         ("unicor", "A reseller of UNICOR goods"), ("unicor", "unicor.gov.evil.example"), ("unicor", "The"),
         ("unicor", None), ("unicor", 5), ("unicor", "AbilityOne"), ("abilityone", "One"), ("abilityone", "Ability"),
         ("gsa_os4", "GSA"), ("gsa_os4", "Advantage"), ("gsa_os4", "gsa.gov"), ("csp", "CSP Enterprises"),
+        # Not AbilityOne's sites: its site is abilityone.gov.
+        ("abilityone", "abilityone.com"), ("abilityone", "abilityone.org"),
     ):
         assert not mandatory.names_source(rules[key], name), name
 
@@ -433,15 +441,37 @@ def test_the_longest_outcome_sentences_leave_room_in_the_statement_of_step_6() -
     assert len(mandatory.RULES) * 350 <= reasonable.MAX_STATEMENT * 7 // 10
 
 
+# The reply of the live check of 2026-12-09 (rule UNICOR, a made-up item, gemini-2.5-flash): the sentence twice.
+LIVE_NOTHING_FOUND = "No reliable price found.No reliable price found."
+
+
 def test_only_the_whole_nothing_found_sentence_says_nothing_was_found() -> None:
     for text in ("No reliable price found.", "  No reliable price found.\n", "no reliable price found",
-                 "No reliable\nprice  found."):
+                 "No reliable\nprice  found.",
+                 # The sentence again and again, and nothing else, is still only the sentence.
+                 LIVE_NOTHING_FOUND, "No reliable price found. No reliable price found.",
+                 "No reliable price found.\n\nNO RELIABLE PRICE FOUND.\nNo reliable price found",
+                 "No reliable price found." * 5):
         assert mandatory.says_nothing_found(text), text
     for text in ("", " ", "No reliable price", "No reliable price found. UNICOR lists it at $5.00 per unit.",
                  "No reliable price found for this exact item, but UNICOR sells one like it.",
                  "I searched. No reliable price found.", "No reliable price found..", "No reliable price found!",
-                 '"No reliable price found."', "No reliable price fou"):
+                 '"No reliable price found."', "No reliable price fou",
+                 "No reliable price found.No reliable price", "No reliable price found No reliable price found.",
+                 "No reliable price found.No reliable price found.UNICOR lists it at $5.00 per unit.",
+                 "No reliable price found. No reliable price found, but UNICOR may sell it.",
+                 "No reliable price found.. No reliable price found.", ".", "No reliable price found.,No reliable price found."):
         assert not mandatory.says_nothing_found(text), text
+
+
+async def test_the_live_reply_of_the_sentence_twice_is_no_price_found(agent_provider) -> None:
+    # As the live check came back: four queries naming the source and the item, no citations.
+    agent_provider.replies["Mandatory source to check: UNICOR"] = SearchResult(
+        text=LIVE_NOTHING_FOUND, search_suggestions_html="<div>x</div>",
+        search_queries=["UNICOR quantum flux capacitor", "unicor.gov quantum flux capacitor price",
+                        "UNICOR federal prison industries flux capacitor", "buy flux capacitor UNICOR"])
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.sentences[1] == NOT_LISTED.format(name="UNICOR")
 
 
 @pytest.mark.parametrize("text", [
@@ -720,7 +750,7 @@ def test_a_query_names_a_source_by_its_name_its_rule_or_its_site() -> None:
     for key, query in (
         ("gsa_os4", "GSA Advantage copy paper"), ("gsa_os4", "gsaadvantage.gov copy paper"),
         ("gsa_os4", "copy paper GSA OS4"), ("gsa_os4", "site:www.gsaadvantage.gov paper"),
-        ("abilityone", "Ability One pens"), ("abilityone", "pens abilityone.com"), ("unicor", "UNICOR desk"),
+        ("abilityone", "Ability One pens"), ("abilityone", "pens abilityone.gov"), ("unicor", "UNICOR desk"),
     ):
         assert mandatory.searched_for(rules[key], SearchResult(text="x", search_queries=[query])), query
     for key, query in (
