@@ -17,6 +17,8 @@ LINE = EstimateLine(id="l1", description="Thermal label printer {4in}", part_num
 LINE2 = EstimateLine(id="l2", description="Label rolls", quantity=12)
 NOT_LISTED = ("{name} does not list the item with a price on the open web "
               "(checked by web search; listings behind a sign-in were not checked).")
+UNCLEAR = "{name} could not be confirmed either way by web search; check {name} directly."
+FAILED = "{name} could not be checked: the web search failed."
 
 
 def _reading(**flags: bool) -> Reading:
@@ -119,7 +121,9 @@ async def test_a_listing_on_another_site_is_not_the_source(agent_provider) -> No
     agent_provider.replies["Mandatory source to check: AbilityOne"] = grounded_reply(("Amazon", "amazon.com", 300.0))
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
-    assert result.notes == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+    # A price somewhere else says nothing about the source itself.
+    assert result.sentences == [UNCLEAR.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+    assert result.notes == result.sentences
 
 
 async def test_the_sources_name_on_another_site_is_not_the_source(agent_provider) -> None:
@@ -128,12 +132,15 @@ async def test_the_sources_name_on_another_site_is_not_the_source(agent_provider
         ("UNICOR", "unicorn-deals.com", 300.0), ("UNICOR", "amazon.com", 280.0))
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.notes == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 async def test_a_price_the_search_ties_to_no_page_is_not_a_finding(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
+    # The model said yes and the search backed nothing: that is not "no".
+    assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 async def test_the_first_price_on_the_sources_own_site_is_the_one_kept(agent_provider) -> None:
@@ -153,6 +160,7 @@ async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price:
     agent_provider.replies[mandatory.MANDATORY_TASK] = reply
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 @pytest.mark.parametrize("price", [
@@ -161,8 +169,10 @@ async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price:
 async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypatch, price: object) -> None:
     source = SimpleNamespace(unit_price=price, reference="https://unicor.gov/item")
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
+    assert not any("does not list" in s for s in result.sentences)
 
 
 @pytest.mark.parametrize("reference", [
@@ -174,13 +184,16 @@ async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypat
 async def test_only_a_plain_web_address_on_the_sources_site_is_returned(agent_provider, monkeypatch, reference: object) -> None:
     source = SimpleNamespace(unit_price=5.0, reference=reference)
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == []
+    assert result.notes == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
 async def test_a_plain_web_address_is_returned_as_it_was_found(agent_provider, monkeypatch) -> None:
     sources = [SimpleNamespace(unit_price=5, reference="http://www.unicor.gov/item?id=1")]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert [(f.rule_key, f.unit_price, f.reference) for f in result.findings] == [
         ("unicor", 5.0, "http://www.unicor.gov/item?id=1")]
@@ -190,30 +203,117 @@ async def test_a_plain_web_address_is_returned_as_it_was_found(agent_provider, m
 async def test_an_address_too_long_to_keep_becomes_the_sites_front_page(agent_provider, monkeypatch) -> None:
     sources = [SimpleNamespace(unit_price=5.0, reference="https://shop.unicor.gov/" + "a" * 5000)]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert [f.reference for f in result.findings] == ["https://shop.unicor.gov/"]
 
 
-def test_outcome_sentences_count_what_was_found_what_was_not_and_what_failed() -> None:
-    tail = " on the open web (checked by web search; listings behind a sign-in were not checked)"
-    for (items, found, failed), expected in {
-        (1, 1, 0): "X lists the item with a price (checked by web search).",
-        (3, 3, 0): "X lists every item with a price (checked by web search).",
-        (1, 0, 1): "X could not be checked: the web search failed.",
-        (1, 0, 0): "X does not list the item with a price" + tail + ".",
-        (3, 0, 0): "X does not list any of the items with a price" + tail + ".",
-        (3, 0, 2): "X does not list 1 of the 3 items with a price" + tail + "; the web search failed for the other 2.",
-        (3, 1, 0): "X lists 1 of the 3 items with a price (checked by web search).",
-        (3, 1, 2): "X lists 1 of the 3 items with a price (checked by web search); the web search failed for the other 2.",
-        (4, 1, 2): "X lists 1 of the 4 items with a price (checked by web search); the web search failed for 2 of the other 3.",
+def test_outcome_sentences_count_what_was_found_what_was_not_what_is_unclear_and_what_failed() -> None:
+    web = " on the open web (checked by web search; listings behind a sign-in were not checked)"
+    # (items, found, unclear, failed): what is left over is what the source said it does not list.
+    for (items, found, unclear, failed), expected in {
+        (1, 1, 0, 0): "X lists the item with a price (checked by web search).",
+        (3, 3, 0, 0): "X lists every item with a price (checked by web search).",
+        (1, 0, 0, 0): "X does not list the item with a price" + web + ".",
+        (3, 0, 0, 0): "X does not list any of the items with a price" + web + ".",
+        (1, 0, 1, 0): "X could not be confirmed either way by web search; check X directly.",
+        (3, 0, 3, 0): "X could not be confirmed either way by web search; check X directly.",
+        (1, 0, 0, 1): "X could not be checked: the web search failed.",
+        (3, 0, 0, 3): "X could not be checked: the web search failed.",
+        (3, 1, 0, 0): "Of the 3 items, X lists 1 with a price and does not list 2" + web + ".",
+        (3, 1, 2, 0): "Of the 3 items, X lists 1 with a price (checked by web search); "
+                      "2 could not be confirmed either way: check X directly for those 2.",
+        (3, 1, 0, 2): "Of the 3 items, X lists 1 with a price (checked by web search); "
+                      "the web search failed for 2: check X directly for those 2.",
+        (3, 0, 0, 2): "Of the 3 items, X does not list 1 with a price" + web + "; "
+                      "the web search failed for 2: check X directly for those 2.",
+        (2, 0, 0, 1): "Of the 2 items, X does not list 1 with a price" + web + "; "
+                      "the web search failed for 1: check X directly for that one.",
+        (2, 0, 1, 0): "Of the 2 items, X does not list 1 with a price" + web + "; "
+                      "1 could not be confirmed either way: check X directly for that one.",
+        (2, 0, 1, 1): "Of the 2 items, X could not be confirmed either way by web search for 1 "
+                      "and the web search failed for 1: check X directly.",
+        (5, 1, 1, 2): "Of the 5 items, X lists 1 with a price and does not list 1" + web + "; "
+                      "1 could not be confirmed either way and the web search failed for 2: "
+                      "check X directly for those 3.",
     }.items():
-        assert mandatory.outcome_sentence("X", items, found, failed) == expected
+        assert mandatory.outcome_sentence("X", items, found, unclear, failed) == expected
 
 
-async def test_an_unreadable_reply_is_not_found_and_not_an_error(agent_provider) -> None:
+def test_no_outcome_sentence_says_not_listed_unless_a_search_said_so() -> None:
+    for items in range(1, 6):
+        for found in range(items + 1):
+            for unclear in range(items - found + 1):
+                for failed in range(items - found - unclear + 1):
+                    sentence = mandatory.outcome_sentence("X", items, found, unclear, failed)
+                    absent = items - found - unclear - failed
+                    assert ("does not list" in sentence) == (absent > 0), sentence
+                    assert ("could not be confirmed either way" in sentence) == (unclear > 0), sentence
+                    assert ("the web search failed" in sentence) == (failed > 0), sentence
+                    assert ("check X directly" in sentence) == (unclear > 0 or 0 < failed < items), sentence
+                    assert "the other" not in sentence
+
+
+def test_the_longest_outcome_sentence_fits_what_step_6_keeps_of_one() -> None:
+    from app.preparation import reasonable
+    longest = max(len(rule.name) for rule in mandatory.RULES)
+    sentence = mandatory.outcome_sentence("X" * longest, 1000, 250, 250, 250)
+    assert len(sentence) <= reasonable.MAX_SENTENCE
+
+
+def test_only_the_whole_nothing_found_sentence_says_nothing_was_found() -> None:
+    for text in ("No reliable price found.", "  No reliable price found.\n", "no reliable price found",
+                 "No reliable\nprice  found."):
+        assert mandatory.says_nothing_found(text), text
+    for text in ("", " ", "No reliable price", "No reliable price found. UNICOR lists it at $5.00 per unit.",
+                 "No reliable price found for this exact item, but UNICOR sells one like it.",
+                 "I searched. No reliable price found.", "No reliable price found..", "No reliable price found!",
+                 '"No reliable price found."', "No reliable price fou"):
+        assert not mandatory.says_nothing_found(text), text
+
+
+@pytest.mark.parametrize("text", [
+    "",                                                     # nothing came back
+    "   \n",
+    "I could not tell.",                                    # prose
+    "No reliable price",                                    # cut short
+    "No reliable price found, but UNICOR may sell one like it.",
+    "No reliable price found.\nUNICOR lists it at $5.00 per unit.",
+    "UNICOR lists it for $5.00 per unit.",                  # a price sentence, not quite in the form
+    "UNICOR sells it at $5.00 each.",
+    "UNICOR lists it at $5.00 per unit.",                   # in the form, but the search backed nothing
+])
+async def test_a_reply_that_settles_nothing_is_unclear_not_absent(agent_provider, text: str) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=text)
+    result = await mandatory.check(agent_provider, None, [LINE])
+    assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.sentences == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+    assert result.notes == result.sentences
+
+
+async def test_the_sources_own_price_after_three_others_is_unclear_not_absent(agent_provider) -> None:
+    # The research reads at most three sources of a reply, so the fourth is never seen.
+    agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(
+        ("CDW", "cdw.com", 1.0), ("Newegg", "newegg.com", 2.0), ("Staples", "staples.com", 3.0),
+        ("UNICOR", "unicor.gov", 4.0))
+    result = await mandatory.check(agent_provider, None, [LINE])
+    assert result.findings == []
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+
+
+async def test_only_the_nothing_found_sentence_is_reported_as_not_listed(agent_provider) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text=" no reliable price found\n")
+    result = await mandatory.check(agent_provider, None, [LINE])
+    assert result.outcome == NO_ANSWER
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
+    assert result.notes == result.sentences
+
+
+async def test_an_unreadable_reply_is_unclear_and_not_an_error(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="I could not tell.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.findings == [] and result.outcome == NO_ANSWER
+    assert not any("does not list" in s for s in result.sentences)
 
 
 async def test_an_unreadable_reply_is_logged_by_its_length_only(agent_provider, caplog) -> None:
@@ -255,11 +355,27 @@ async def test_some_items_listed(agent_provider) -> None:
     result = await mandatory.check(agent_provider, None, [LINE, LINE2])
     assert [(f.rule_key, f.line_id) for f in result.findings] == [("unicor", "l2")]
     assert result.sentences == [
-        "AbilityOne does not list any of the items with a price on the open web "
+        # UNICOR's price for the rolls says nothing about AbilityOne.
+        "Of the 2 items, AbilityOne does not list 1 with a price on the open web "
+        "(checked by web search; listings behind a sign-in were not checked); "
+        "1 could not be confirmed either way: check AbilityOne directly for that one.",
+        "Of the 2 items, UNICOR lists 1 with a price and does not list 1 on the open web "
         "(checked by web search; listings behind a sign-in were not checked).",
-        "UNICOR lists 1 of the 2 items with a price (checked by web search).",
     ]
     assert len(result.notes) == 2
+
+
+async def test_some_items_unclear(agent_provider) -> None:
+    agent_provider.replies["Label rolls"] = SearchResult(text="Maybe.")
+    result = await mandatory.check(agent_provider, None, [LINE, LINE2])
+    assert result.outcome == NO_ANSWER and result.findings == []
+    assert result.sentences == [
+        f"Of the 2 items, {name} does not list 1 with a price on the open web "
+        "(checked by web search; listings behind a sign-in were not checked); "
+        f"1 could not be confirmed either way: check {name} directly for that one."
+        for name in ("AbilityOne", "UNICOR")
+    ]
+    assert result.notes == result.sentences
 
 
 async def test_a_search_that_failed_is_not_reported_as_not_listed(agent_provider) -> None:
@@ -267,12 +383,10 @@ async def test_a_search_that_failed_is_not_reported_as_not_listed(agent_provider
     result = await mandatory.check(agent_provider, None, [LINE, LINE2])
     assert result.outcome == NO_ANSWER and result.findings == []
     assert result.sentences == [
-        "AbilityOne does not list 1 of the 2 items with a price on the open web "
+        f"Of the 2 items, {name} does not list 1 with a price on the open web "
         "(checked by web search; listings behind a sign-in were not checked); "
-        "the web search failed for the other 1.",
-        "UNICOR does not list 1 of the 2 items with a price on the open web "
-        "(checked by web search; listings behind a sign-in were not checked); "
-        "the web search failed for the other 1.",
+        f"the web search failed for 1: check {name} directly for that one."
+        for name in ("AbilityOne", "UNICOR")
     ]
     assert result.notes == result.sentences
 
@@ -285,8 +399,8 @@ async def test_found_and_failed_together_say_both(agent_provider) -> None:
     assert result.outcome == OK
     assert result.sentences == [
         "AbilityOne could not be checked: the web search failed.",
-        "UNICOR lists 1 of the 2 items with a price (checked by web search); "
-        "the web search failed for the other 1.",
+        "Of the 2 items, UNICOR lists 1 with a price (checked by web search); "
+        "the web search failed for 1: check UNICOR directly for that one.",
     ]
 
 
@@ -367,5 +481,6 @@ async def test_reading_a_reply_fails_without_ending_the_step(agent_provider, mon
     def broken(*args: object, **kwargs: object) -> list:
         raise ValueError("secret reply text")
     monkeypatch.setattr(mandatory, "build_sources", broken)
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, None, [LINE])
     assert result.outcome == "error:ValueError"

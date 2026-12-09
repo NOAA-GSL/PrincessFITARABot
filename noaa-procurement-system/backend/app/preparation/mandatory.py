@@ -4,8 +4,15 @@ Only what a source publishes on the open web can be found this way; a listing
 behind a sign-in is missed, and every outcome sentence says how the check was
 made. A price counts only when the search cites it to the source's own site.
 These prices are shown as price sources; they do not enter the estimate.
+
+The sentences go into a purchase file, so a source is said not to list an
+item only when the reply to its search was the one sentence the prompt gives
+for that. Any other reply without a price that counts (nothing at all, prose,
+a price the search did not back, a price somewhere else) settles nothing and
+is worded as unclear, never as absence.
 """
 import asyncio
+import enum
 import logging
 import re
 from collections.abc import Callable
@@ -126,7 +133,8 @@ class MandatoryResult:
     findings: list[MandatoryFinding]
     # One sentence per rule that applied, for step 6.
     sentences: list[str]
-    # The sentences of rules that did not list every item: each becomes a note flag.
+    # The sentences of rules that did not list every item (not listed, unclear
+    # or not checked): each becomes a note flag.
     notes: list[str]
     outcome: str
 
@@ -162,25 +170,60 @@ def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
     )
 
 
-def outcome_sentence(name: str, items: int, found: int, failed: int) -> str:
-    """What one rule's searches came to. A search that failed is never reported as "not listed"."""
+def says_nothing_found(text: str) -> bool:
+    """Whether a reply is the nothing-found sentence and nothing else.
+
+    Only the spacing, the capitals and the full stop at the end may differ.
+    A reply that holds the sentence among other text does not count.
+    """
+    said = " ".join(text.split()).casefold()
+    wanted = NOTHING_FOUND_REPLY.casefold()
+    return said in (wanted, wanted.removesuffix("."))
+
+
+_BY_SEARCH = "(checked by web search)"
+_OPEN_WEB = "on the open web (checked by web search; listings behind a sign-in were not checked)"
+
+
+def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed: int = 0) -> str:
+    """What one rule's searches came to, in one sentence.
+
+    The items that are not found, unclear or failed are the ones whose search
+    answered that the source does not list them: only those are ever called
+    "not listed". ``unclear`` counts the searches whose reply settled
+    nothing, ``failed`` the ones that did not come back.
+    """
+    absent = items - found - unclear - failed
     if found == items:
-        return f"{name} lists {'the item' if items == 1 else 'every item'} with a price (checked by web search)."
+        return f"{name} lists {'the item' if items == 1 else 'every item'} with a price {_BY_SEARCH}."
+    if absent == items:
+        return f"{name} does not list {'the item' if items == 1 else 'any of the items'} with a price {_OPEN_WEB}."
+    if unclear == items:
+        return f"{name} could not be confirmed either way by web search; check {name} directly."
     if failed == items:
         return f"{name} could not be checked: the web search failed."
-    rest = items - found - failed
-    if found:
-        sentence = f"{name} lists {found} of the {items} items with a price (checked by web search)"
+    # Several items that did not all end the same way.
+    if found and absent:
+        settled = f"{name} lists {found} with a price and does not list {absent} {_OPEN_WEB}"
+    elif found:
+        settled = f"{name} lists {found} with a price {_BY_SEARCH}"
+    elif absent:
+        settled = f"{name} does not list {absent} with a price {_OPEN_WEB}"
     else:
-        which = "the item" if items == 1 else f"{rest} of the {items} items" if failed else "any of the items"
-        sentence = (
-            f"{name} does not list {which} with a price "
-            "on the open web (checked by web search; listings behind a sign-in were not checked)"
+        return (
+            f"Of the {items} items, {name} could not be confirmed either way by web search for {unclear} "
+            f"and the web search failed for {failed}: check {name} directly."
         )
+    if not unclear and not failed:
+        return f"Of the {items} items, {settled}."
+    open_ = []
+    if unclear:
+        open_.append(f"{unclear} could not be confirmed either way")
     if failed:
-        others = f"the other {failed}" if not (found and rest) else f"{failed} of the other {failed + rest}"
-        sentence += f"; the web search failed for {others}"
-    return sentence + "."
+        open_.append(f"the web search failed for {failed}")
+    rest = unclear + failed
+    which = "that one" if rest == 1 else f"those {rest}"
+    return f"Of the {items} items, {settled}; {' and '.join(open_)}: check {name} directly for {which}."
 
 
 def _price(value: object) -> float | None:
@@ -206,9 +249,18 @@ def _reference(rule: MandatoryRule, value: object) -> str | None:
     return value if len(value) <= MAX_REFERENCE_LENGTH else f"https://{domain}/"
 
 
-async def _search(
-    provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
-) -> MandatoryFinding | Exception | None:
+class _Answer(enum.Enum):
+    """What a search that came back with no price that counts says about the source."""
+    # The reply was the nothing-found sentence.
+    NOT_LISTED = "not listed"
+    # Anything else: nothing was established either way.
+    UNCLEAR = "unclear"
+
+
+_SearchResult = MandatoryFinding | _Answer | Exception
+
+
+async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
     """One rule for one item. A failed search is returned, not raised."""
     length = 0
     try:
@@ -219,12 +271,14 @@ async def _search(
         if not isinstance(result, SearchResult) or not isinstance(result.text, str):
             raise TypeError("not a search result")
         length = len(result.text)
+        if says_nothing_found(result.text):
+            return _Answer.NOT_LISTED
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         sources = await asyncio.to_thread(build_sources, result, ResearchContext(), line=line)
     except UnreadableReply:
         # Length only: the reply can echo the request.
         logger.info("Mandatory source reply could not be read (%d characters)", length)
-        return None
+        return _Answer.UNCLEAR
     except Exception as e:
         # Type only: the error text could echo the prompt.
         logger.warning("Mandatory source search failed: %s", type(e).__name__)
@@ -234,7 +288,10 @@ async def _search(
         reference = _reference(rule, getattr(source, "reference", None))
         if price is not None and reference is not None:
             return MandatoryFinding(rule.key, rule.name, line.id, price, reference)
-    return None
+    # A reply that is not the nothing-found sentence and gave no price that
+    # counts: empty, a price the search tied to no page or to another site,
+    # the source's own price past the sources the research reads.
+    return _Answer.UNCLEAR
 
 
 async def check(
@@ -247,7 +304,7 @@ async def check(
         return MandatoryResult([], [], [], SKIPPED)
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
 
-    async def one(rule: MandatoryRule, line: EstimateLine) -> MandatoryFinding | Exception | None:
+    async def one(rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
         async with semaphore:
             return await _search(provider, rule, line)
 
@@ -259,8 +316,9 @@ async def check(
         mine = [result for (r, _), result in zip(pairs, results, strict=True) if r is rule]
         found = [result for result in mine if isinstance(result, MandatoryFinding)]
         failed = [result for result in mine if isinstance(result, Exception)]
+        unclear = [result for result in mine if result is _Answer.UNCLEAR]
         findings.extend(found)
-        sentence = outcome_sentence(rule.name, len(lines), len(found), len(failed))
+        sentence = outcome_sentence(rule.name, len(lines), len(found), len(unclear), len(failed))
         sentences.append(sentence)
         if len(found) < len(lines):
             notes.append(sentence)
