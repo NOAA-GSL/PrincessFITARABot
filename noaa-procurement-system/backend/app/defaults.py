@@ -9,9 +9,12 @@ schema.
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _repo_root() -> Path:
@@ -125,18 +128,94 @@ _FORMS_BY_PATH_FALLBACK: dict[str, Any] = {
 }
 
 
+# The documents a package can hold, by the name the generator decides and records
+# each one under (the ``wants("...")`` calls in the packages route). These, spelt
+# exactly so, are the only names ``forms_by_path`` may list.
+DOCUMENT_NAMES: frozenset[str] = frozenset({
+    "IGCE", "Statement of Need", "IAA Attachment B", "Brand/Sole Source", "Section 508", "NOAALink",
+    "FITARA Checklist", "IT Compliance Checklist", "Package Summary",
+})
+# The purchase paths an intake can have (IntakeData.purchase_path).
+PURCHASE_PATHS: tuple[str, ...] = ("micropurchase", "over_micropurchase")
+
+_LISTS = ("always", "it")
+
+
+def _entry_fault(entry: Any) -> str | None:
+    """What is wrong with one path's entry, in words that repeat none of it; None when it is usable."""
+    if not isinstance(entry, dict):
+        return "the entry is not an object"
+    if any(key not in _LISTS and not key.startswith("_") for key in entry):
+        return "the entry has a key other than 'always' and 'it'"
+    if "always" not in entry:
+        return "the entry has no 'always' list"
+    for key in _LISTS:
+        if key not in entry:
+            continue
+        names = entry[key]
+        if not isinstance(names, list):
+            return f"'{key}' is not a list"
+        if not all(isinstance(name, str) for name in names):
+            return f"'{key}' holds something that is not a document name"
+        if not all(name in DOCUMENT_NAMES for name in names):
+            return f"'{key}' holds a name that is not a document's (names must be spelt exactly, capitals included)"
+    return None
+
+
+def _checked_forms(configured: Any) -> dict[str, Any]:
+    """The built-in entries with each usable configured entry in place of its own. Warns about the rest."""
+    forms = dict(_FORMS_BY_PATH_FALLBACK)
+    if configured is None:
+        return forms
+    if not isinstance(configured, dict):
+        logger.warning("defaults: forms_by_path is not an object; the built-in form sets are used")
+        return forms
+    for path, entry in configured.items():
+        if path.startswith("_"):            # "_comment"
+            continue
+        if path not in PURCHASE_PATHS:
+            logger.warning(
+                "defaults: forms_by_path has an entry %r, which is not a purchase path (%s); it is ignored",
+                path[:40], ", ".join(PURCHASE_PATHS),
+            )
+            continue
+        fault = _entry_fault(entry)
+        if fault is None:
+            forms[path] = entry
+        elif path in _FORMS_BY_PATH_FALLBACK:
+            logger.warning("defaults: forms_by_path entry %r is ignored (%s); the built-in set for that path is used",
+                           path, fault)
+        else:
+            logger.warning("defaults: forms_by_path entry %r is ignored (%s); that path gets the full package",
+                           path, fault)
+    return forms
+
+
+# The last block checked and what it came to. The loader hands back the same
+# object until the settings are read again, so a block is checked - and its
+# faults warned about - once per read rather than on every checklist.
+_checked: tuple[Any, dict[str, Any]] | None = None
+
+
 def forms_by_path() -> dict[str, Any]:
     """Which documents a purchase path gets. A path with no entry gets everything the rules allow.
 
     ``always`` lists document names for every request on the path; ``it`` adds
-    more when the intake is an IT purchase. Names are the ones the generator
-    records (see ``create_document_record`` calls in the packages route).
+    more when the intake is an IT purchase. Names are the ones in ``DOCUMENT_NAMES``.
 
     A path named in ``defaults.json`` replaces the built-in entry for that path
-    whole. A ``forms_by_path`` that is not an object is ignored.
+    whole, but only when its entry is well formed: an object with ``always``
+    (and optionally ``it``) as lists of known document names. Hand-edited
+    settings that are anything else - ``null`` included - would quietly change
+    which forms a package gets, so such an entry is ignored with a warning and
+    the path keeps its built-in set (or, having none, is not limited). An entry
+    under a key that is not a purchase path is warned about too.
     """
+    global _checked  # noqa: PLW0603 - one remembered result, replaced when the settings are read again
     configured = load_defaults().get("forms_by_path")
-    return {**_FORMS_BY_PATH_FALLBACK, **(configured if isinstance(configured, dict) else {})}
+    if _checked is None or _checked[0] is not configured:
+        _checked = (configured, _checked_forms(configured))
+    return _checked[1]
 
 
 def defaults_path() -> Path:

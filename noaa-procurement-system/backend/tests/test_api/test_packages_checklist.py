@@ -484,14 +484,37 @@ def test_package_records_the_path_it_was_generated_for(
     intake = _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False)
     _priced_estimate(client)
     pkg = _generate(client)
-    stored = json.loads(_package_file(temp_output_dir, pkg).read_text())
-    assert stored["purchase_path"] == "micropurchase"
-    # Changing the intake afterwards does not relabel the package that already exists.
-    data = json.loads(intake.read_text())
-    data["purchase_path"] = "over_micropurchase"
-    intake.write_text(json.dumps(data))
+    record = _package_file(temp_output_dir, pkg)
+    card_documents = {d["name"] for d in pkg["documents"]}
+    assert json.loads(record.read_text())["purchase_path"] == "micropurchase"
+    assert "IGCE" not in card_documents and "fill_igce" not in fake_filler.calls      # the set that path gives
+
+    def set_path(**change: Any) -> None:
+        data = json.loads(intake.read_text())
+        data.pop("purchase_path")
+        intake.write_text(json.dumps({**data, **change}))
+
+    # Changing the intake afterwards does not relabel the package that already
+    # exists, however it is read: its documents are still the card set.
+    set_path(purchase_path="over_micropurchase")
     assert client.get(f"/api/packages/{pkg['id']}").status_code == 200
-    assert json.loads(_package_file(temp_output_dir, pkg).read_text())["purchase_path"] == "micropurchase"
+    assert client.get("/api/packages").status_code == 200
+    stored = json.loads(record.read_text())
+    assert stored["purchase_path"] == "micropurchase"
+    assert {d["name"] for d in stored["documents"]} == card_documents
+
+    # Generating again is a new decision: the record names the path of the
+    # documents it now holds, not the one the earlier record carried.
+    fake_filler.calls.clear()
+    again = _generate(client)
+    assert again["id"] == pkg["id"] and "fill_igce" in fake_filler.calls
+    assert json.loads(record.read_text())["purchase_path"] == "over_micropurchase"
+
+    # ...and with the path taken off the intake, none.
+    set_path()
+    _generate(client)
+    stored = json.loads(record.read_text())
+    assert "purchase_path" in stored and stored["purchase_path"] is None
 
 
 def test_a_package_with_no_path_records_none(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
