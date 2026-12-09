@@ -101,9 +101,12 @@ class FakeSearchProvider:
     def __init__(self) -> None:
         self.replies: dict[str, SearchResult | Exception] = {}
         self.prompts: list[str] = []
+        # The HTTP limit each search was given, in step with prompts (None: the provider's own).
+        self.http_timeouts: list[float | None] = []
 
-    async def search(self, prompt: str) -> SearchResult:
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
         self.prompts.append(prompt)
+        self.http_timeouts.append(http_timeout_seconds)
         for needle, reply in self.replies.items():
             if needle in prompt:
                 if isinstance(reply, Exception):

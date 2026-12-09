@@ -30,9 +30,12 @@ logger = logging.getLogger(__name__)
 
 MANDATORY_TASK = "Task: check whether one mandatory federal source sells an item."
 MAX_CONCURRENT_SEARCHES = 3
-# The wait for one search. The provider's own HTTP limit
-# (app.llm.gemini.SEARCH_HTTP_TIMEOUT_SECONDS) ends a call this has given up on.
+# The wait for one search.
 SEARCH_TIMEOUT_SECONDS: float = 60
+# The HTTP limit each search is given: shorter than the wait, so a hung call
+# ends on its own, and frees its worker thread, before this step gives up on
+# it. (The provider's own limit is longer than the wait.)
+SEARCH_HTTP_TIMEOUT_SECONDS: float = 55
 # The least a price can be (app.models.estimate.Price).
 MIN_UNIT_PRICE = 0.01
 # A longer address is replaced by the front page of its site.
@@ -209,7 +212,10 @@ async def _search(
     """One rule for one item. A failed search is returned, not raised."""
     length = 0
     try:
-        result = await asyncio.wait_for(provider.search(build_prompt(rule, line)), SEARCH_TIMEOUT_SECONDS)
+        result = await asyncio.wait_for(
+            provider.search(build_prompt(rule, line), http_timeout_seconds=SEARCH_HTTP_TIMEOUT_SECONDS),
+            SEARCH_TIMEOUT_SECONDS,
+        )
         if not isinstance(result, SearchResult) or not isinstance(result.text, str):
             raise TypeError("not a search result")
         length = len(result.text)

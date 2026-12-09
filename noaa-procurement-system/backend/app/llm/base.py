@@ -60,8 +60,14 @@ class LLMProvider(ABC):
         """True when :meth:`search` is implemented."""
         return False
 
-    async def search(self, prompt: str) -> SearchResult:
-        """Answer ``prompt`` using live web search and report the pages used."""
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+        """Answer ``prompt`` using live web search and report the pages used.
+
+        ``http_timeout_seconds`` is for a caller that waits less than the
+        provider's own HTTP limit: the request then ends on its own before
+        the caller stops waiting. It can shorten the provider's limit, never
+        lengthen it. None means the provider's own.
+        """
         raise NotImplementedError(f"{self.provider_name} does not support search")
 
     async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:

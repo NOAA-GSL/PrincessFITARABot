@@ -313,12 +313,12 @@ class _Counting(FakeAgentProvider):
         self.running = 0
         self.most = 0
 
-    async def search(self, prompt: str) -> SearchResult:
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
         self.running += 1
         self.most = max(self.most, self.running)
         try:
             await asyncio.sleep(0.01)
-            return await super().search(prompt)
+            return await super().search(prompt, http_timeout_seconds=http_timeout_seconds)
         finally:
             self.running -= 1
 
@@ -332,7 +332,7 @@ async def test_at_most_three_searches_run_at_once() -> None:
 
 
 class _Hung(FakeAgentProvider):
-    async def search(self, prompt: str) -> SearchResult:
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
         self.prompts.append(prompt)
         await asyncio.sleep(30)
         raise AssertionError("the wait was not ended")
@@ -348,6 +348,14 @@ async def test_a_search_that_hangs_is_given_up_on(monkeypatch) -> None:
         "AbilityOne could not be checked: the web search failed.",
         "UNICOR could not be checked: the web search failed.",
     ]
+
+
+async def test_each_search_is_given_an_http_limit_shorter_than_the_wait_for_it(agent_provider) -> None:
+    # A hung search must end before this step stops waiting for it, or its worker
+    # thread is still held when the next search wants one.
+    await mandatory.check(agent_provider, None, [LINE, LINE2])
+    assert agent_provider.http_timeouts == [mandatory.SEARCH_HTTP_TIMEOUT_SECONDS] * 4
+    assert 0 < mandatory.SEARCH_HTTP_TIMEOUT_SECONDS == 55 < mandatory.SEARCH_TIMEOUT_SECONDS
 
 
 def test_the_wait_for_a_search_fits_the_whole_run() -> None:

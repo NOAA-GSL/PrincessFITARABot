@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import math
 from typing import Any
 
 from app.config import get_settings
@@ -18,6 +19,20 @@ JSON_HTTP_TIMEOUT_SECONDS = 60
 # longest wait of a caller (app.research.runner.LINE_TIMEOUT_SECONDS), so the
 # caller's own limit still decides what a slow search is reported as.
 SEARCH_HTTP_TIMEOUT_SECONDS = 100
+
+
+def _search_timeout_ms(seconds: float | None) -> int:
+    """The HTTP limit of one search in milliseconds: the caller's when it is shorter, else our own.
+
+    A limit that is no time at all (none, zero, negative, not a number, under
+    a millisecond) is not taken: a search is never left without a limit.
+    """
+    ours = SEARCH_HTTP_TIMEOUT_SECONDS * 1000
+    if seconds is None or isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return ours
+    if not math.isfinite(seconds) or seconds * 1000 < 1:
+        return ours
+    return min(int(seconds * 1000), ours)
 
 
 class GeminiProvider(LLMProvider):
@@ -69,7 +84,7 @@ class GeminiProvider(LLMProvider):
     def supports_search(self) -> bool:
         return True
 
-    async def search(self, prompt: str) -> SearchResult:
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
         """Answer a prompt with Grounding with Google Search.
 
         Documentation source: google-genai 2.23.0 types (GoogleSearch,
@@ -77,12 +92,13 @@ class GeminiProvider(LLMProvider):
         Last verified: 2026-10-02
         The HTTP limit is per request, as in generate_json:
         GenerateContentConfig.http_options, HttpOptions.timeout in
-        milliseconds (installed source, verified 2026-12-09).
+        milliseconds, a whole number (installed source, verified 2026-12-09).
+        A caller may name a shorter limit than SEARCH_HTTP_TIMEOUT_SECONDS.
         """
         # The SDK call blocks; keep it off the event loop.
-        return await asyncio.to_thread(self._search, prompt)
+        return await asyncio.to_thread(self._search, prompt, _search_timeout_ms(http_timeout_seconds))
 
-    def _search(self, prompt: str) -> SearchResult:
+    def _search(self, prompt: str, timeout_ms: int = SEARCH_HTTP_TIMEOUT_SECONDS * 1000) -> SearchResult:
         types = self.genai_types
         response = self.client.models.generate_content(
             model=self._model_name,
@@ -93,7 +109,7 @@ class GeminiProvider(LLMProvider):
                 tools=[types.Tool(google_search=types.GoogleSearch())],
                 max_output_tokens=4000,
                 temperature=0,
-                http_options=types.HttpOptions(timeout=SEARCH_HTTP_TIMEOUT_SECONDS * 1000),
+                http_options=types.HttpOptions(timeout=timeout_ms),
             ),
         )
         candidates = response.candidates or []

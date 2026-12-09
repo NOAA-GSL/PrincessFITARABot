@@ -79,6 +79,31 @@ async def test_gemini_gives_a_search_an_http_time_limit_in_milliseconds() -> Non
     assert runner.LINE_TIMEOUT_SECONDS <= gemini.SEARCH_HTTP_TIMEOUT_SECONDS <= runner.LINE_TIMEOUT_SECONDS + 30
 
 
+async def test_a_caller_can_give_a_search_a_shorter_http_time_limit() -> None:
+    # A caller that waits less than the provider's limit names its own, so the worker
+    # thread of a search it has given up on does not outlive the wait.
+    from app.llm import gemini
+    provider = _provider(SimpleNamespace(text="x", candidates=[]))
+
+    async def limit(**kwargs: Any) -> int:
+        await provider.search("p", **kwargs)
+        return provider.client.models.generate_content.call_args.kwargs["config"].http_options.timeout
+
+    assert await limit(http_timeout_seconds=55) == 55_000
+    assert await limit(http_timeout_seconds=0.5) == 500
+    assert await limit(http_timeout_seconds=None) == 100_000
+    # Never longer than the provider's own, and never none at all.
+    assert await limit(http_timeout_seconds=500) == gemini.SEARCH_HTTP_TIMEOUT_SECONDS * 1000
+    for unusable in (0, -5, float("nan"), float("inf"), 0.0001):
+        assert await limit(http_timeout_seconds=unusable) == 100_000, unusable
+
+
+async def test_a_provider_without_search_refuses_it_whatever_limit_is_named() -> None:
+    import pytest
+    with pytest.raises(NotImplementedError):
+        await _Plain().search("p", http_timeout_seconds=55)
+
+
 async def test_gemini_document_generation_keeps_no_http_time_limit() -> None:
     provider = _provider(SimpleNamespace(text="x", candidates=[]))
     await provider.generate_content("{p}", {"p": "q"})
