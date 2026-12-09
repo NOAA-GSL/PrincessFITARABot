@@ -536,6 +536,14 @@ def test_resolve_redirect_needs_a_redirect_to_a_web_address(
     assert real_resolve_redirect(REDIRECT) is None
 
 
+def test_a_caller_can_refuse_a_sentence_attributed_to_more_than_one_site() -> None:
+    # For a caller to whom the site is the whole point (the mandatory-source check).
+    result = _real_result()
+    assert [s.name for s in _build(result)] == ["Creation Networks", "B&H Photo Video", "Matrix Solutions Inc."]
+    sources = findings.build_sources(result, ResearchContext(), line=LINE, single_site=True)
+    assert [s.name for s in sources] == ["B&H Photo Video", "Matrix Solutions Inc."]
+
+
 # --- what is logged ---------------------------------------------------------
 
 def test_a_dropped_price_is_logged_without_the_models_text(caplog) -> None:

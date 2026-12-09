@@ -241,8 +241,12 @@ def _attributed_sites(sentence: _Sentence, result: SearchResult) -> list[_Site]:
     return sites
 
 
-def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
-    """The one site a sentence can be cited to, or None when that is not clear."""
+def _cited_site(sentence: _Sentence, result: SearchResult, single_site: bool = False) -> _Site | None:
+    """The one site a sentence can be cited to, or None when that is not clear.
+
+    With ``single_site`` a sentence the search attributes to more than one
+    site is never cited to any of them, whatever it names.
+    """
     sites = _attributed_sites(sentence, result)
     if not sites:
         # Lengths and counts only: the name is the model's text.
@@ -252,7 +256,7 @@ def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
     if len(sites) == 1:
         return sites[0]
     named = [site for site in sites if _names_site(sentence.site, site.domain)]
-    if len(named) != 1:
+    if single_site or len(named) != 1:
         logger.info(
             "Dropped a price from a site named in %d characters: "
             "attributed to %d sites, and %d of them match its name",
@@ -289,15 +293,21 @@ def build_sources(
     *,
     line: EstimateLine,
     today: date | None = None,
+    single_site: bool = False,
 ) -> list[PriceSource]:
-    """Validated agent-found sources for ``line`` from one search reply, in reply order."""
+    """Validated agent-found sources for ``line`` from one search reply, in reply order.
+
+    ``single_site`` leaves out a price the search attributes to more than one
+    site, instead of citing it to the one its sentence names: for a caller to
+    whom the site a price is on is the whole finding.
+    """
     as_of_date = (today or datetime.now().astimezone().date()).isoformat()
     sources: list[PriceSource] = []
     seen: list[str] = []
     for sentence in _price_sentences(result.text)[:MAX_SENTENCES]:
         if len(sources) == MAX_SOURCES:
             break
-        site = _cited_site(sentence, result)
+        site = _cited_site(sentence, result, single_site)
         if site is None:
             continue
         if any(_is_vendor(vendor, sentence.site, site.domain) for vendor in context.vendor_names):

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.llm.base import SearchResult
+from app.llm.base import SearchCitation, SearchResult
 from app.models.estimate import MAX_UNIT_PRICE, EstimateLine
 from app.preparation import mandatory
 from app.preparation.common import NO_ANSWER, OK, SKIPPED
@@ -234,7 +234,7 @@ async def test_the_first_price_on_the_sources_own_site_is_the_one_kept(agent_pro
         ("unicor", 250.0, "https://unicor.gov/")]
 
 
-@pytest.mark.parametrize("price", ["0.00", "0.004", "1000000000.01", "9" * 400])
+@pytest.mark.parametrize("price", ["0.00", "0.004", "25000.01", "1000000000.01", "9" * 400])
 async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price: str) -> None:
     sentence = f"UNICOR lists it at ${price} per unit."
     reply = grounded_reply(("UNICOR", "unicor.gov", 1.0))
@@ -248,9 +248,10 @@ async def test_a_price_that_is_no_amount_is_not_a_finding(agent_provider, price:
 
 @pytest.mark.parametrize("price", [
     float("nan"), float("inf"), float("-inf"), -5.0, 0.0, 0.001, MAX_UNIT_PRICE * 2, "395.00", True, None, [395.0], 10**400,
+    mandatory.MAX_CARD_UNIT_PRICE + 0.01, MAX_UNIT_PRICE, 0.0099,
 ])
 async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypatch, price: object) -> None:
-    source = SimpleNamespace(unit_price=price, reference="https://unicor.gov/item")
+    source = SimpleNamespace(name="UNICOR", unit_price=price, reference="https://unicor.gov/item")
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, READ, [LINE])
@@ -265,7 +266,7 @@ async def test_nothing_about_a_price_is_taken_on_trust(agent_provider, monkeypat
     "https://amazon.com/unicor.gov", "https://unicor.gov.example.com/", "https://localhost/", "https://unicor.gov:x/",
 ])
 async def test_only_a_plain_web_address_on_the_sources_site_is_returned(agent_provider, monkeypatch, reference: object) -> None:
-    source = SimpleNamespace(unit_price=5.0, reference=reference)
+    source = SimpleNamespace(name="UNICOR", unit_price=5.0, reference=reference)
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, READ, [LINE])
@@ -274,7 +275,7 @@ async def test_only_a_plain_web_address_on_the_sources_site_is_returned(agent_pr
 
 
 async def test_a_plain_web_address_is_returned_as_it_was_found(agent_provider, monkeypatch) -> None:
-    sources = [SimpleNamespace(unit_price=5, reference="http://www.unicor.gov/item?id=1")]
+    sources = [SimpleNamespace(name="UNICOR", unit_price=5, reference="http://www.unicor.gov/item?id=1")]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, READ, [LINE])
@@ -284,11 +285,88 @@ async def test_a_plain_web_address_is_returned_as_it_was_found(agent_provider, m
 
 
 async def test_an_address_too_long_to_keep_becomes_the_sites_front_page(agent_provider, monkeypatch) -> None:
-    sources = [SimpleNamespace(unit_price=5.0, reference="https://shop.unicor.gov/" + "a" * 5000)]
+    sources = [SimpleNamespace(name="UNICOR", unit_price=5.0, reference="https://shop.unicor.gov/" + "a" * 5000)]
     monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: sources)
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, READ, [LINE])
     assert [f.reference for f in result.findings] == ["https://shop.unicor.gov/"]
+
+
+@pytest.mark.parametrize(("found", "kept"), [
+    (2.499, 2.5), (19.999, 20.0), (2.675, 2.68), (0.014, 0.01), (0.01, 0.01), (5, 5.0), (1234.5, 1234.5),
+    (24999.999, 25000.0), (mandatory.MAX_CARD_UNIT_PRICE, 25000.0),
+])
+async def test_a_price_is_kept_to_the_cent(agent_provider, monkeypatch, found: float, kept: float) -> None:
+    source = SimpleNamespace(name="UNICOR", unit_price=found, reference="https://unicor.gov/item")
+    monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.unit_price for f in result.findings] == [kept]
+    assert all(type(f.unit_price) is float for f in result.findings)
+
+
+async def test_a_price_with_parts_of_a_cent_in_a_reply_is_kept_to_the_cent(agent_provider) -> None:
+    reply = grounded_reply(("UNICOR", "unicor.gov", 1.0))
+    reply.text = reply.supports[0].text = "UNICOR lists it at $2.499 per unit."
+    agent_provider.replies["Mandatory source to check: UNICOR"] = reply
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.unit_price for f in result.findings] == [2.5]
+
+
+def test_the_most_a_price_can_be_is_what_a_card_could_pay_for() -> None:
+    assert mandatory.MIN_UNIT_PRICE < mandatory.MAX_CARD_UNIT_PRICE == 25_000 < MAX_UNIT_PRICE
+
+
+# --- who the sentence says the seller is ----------------------------------------
+
+def test_which_names_name_the_source() -> None:
+    rules = mandatory.RULES_BY_KEY
+    for key, name in (
+        ("unicor", "UNICOR"), ("unicor", "unicor"), ("unicor", "UNICOR (Federal Prison Industries)"),
+        ("unicor", "The UNICOR Online Store"), ("unicor", "unicor.gov"), ("unicor", "www.UNICOR.gov"),
+        ("unicor", " UNICOR "), ("abilityone", "AbilityOne"), ("abilityone", "Ability One"),
+        ("abilityone", "The AbilityOne Program"), ("abilityone", "abilityone.com"),
+        ("gsa_os4", "GSA Advantage"), ("gsa_os4", "GSA Advantage!"), ("gsa_os4", "GSAAdvantage"),
+        ("gsa_os4", "gsaadvantage.gov"), ("gsa_os4", "GSA OS4"),
+    ):
+        assert mandatory.names_source(rules[key], name), name
+    for key, name in (
+        ("unicor", "Amazon"), ("unicor", "Unicorn Deals"), ("unicor", "Not UNICOR"), ("unicor", ""),
+        ("unicor", "A reseller of UNICOR goods"), ("unicor", "unicor.gov.evil.example"), ("unicor", "The"),
+        ("unicor", None), ("unicor", 5), ("unicor", "AbilityOne"), ("abilityone", "One"), ("abilityone", "Ability"),
+        ("gsa_os4", "GSA"), ("gsa_os4", "Advantage"), ("gsa_os4", "gsa.gov"), ("csp", "CSP Enterprises"),
+    ):
+        assert not mandatory.names_source(rules[key], name), name
+
+
+async def test_another_sellers_price_cited_to_the_sources_site_is_not_the_sources(agent_provider) -> None:
+    # "Amazon lists it at $300" tied to a unicor.gov page is not UNICOR listing it.
+    agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(("Amazon", "unicor.gov", 300.0))
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+
+
+async def test_a_sentence_cited_to_two_sites_is_refused(agent_provider) -> None:
+    # A price from another page must not ride on the source's own citation.
+    reply = grounded_reply(("UNICOR", "unicor.gov", 3.0))
+    reply.citations.append(SearchCitation(domain="evil.example"))
+    reply.supports[0].citation_indices = [1, 0]
+    agent_provider.replies["Mandatory source to check: UNICOR"] = reply
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.findings == []
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+    # Two pages of the source's own site are one site.
+    reply.citations[1] = SearchCitation(domain="shop.unicor.gov")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.rule_key for f in result.findings] == ["unicor"]
+
+
+def test_the_prompt_says_what_to_call_the_source() -> None:
+    for key, said in (("unicor", "UNICOR"), ("abilityone", "AbilityOne"), ("gsa_os4", "GSA Advantage")):
+        prompt = mandatory.build_prompt(mandatory.RULES_BY_KEY[key], LINE)
+        assert f"In your sentence, write the site name as: {said}\n" in prompt
+        assert prompt.index("write the site name as") < prompt.index(research_prompt.ITEM_START)
 
 
 def test_outcome_sentences_count_what_was_found_what_was_not_what_is_unclear_and_what_failed() -> None:

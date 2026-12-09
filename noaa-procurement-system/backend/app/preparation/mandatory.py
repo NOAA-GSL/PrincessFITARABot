@@ -14,12 +14,14 @@ is worded as unclear, never as absence.
 import asyncio
 import enum
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
 from app.llm.base import LLMProvider, SearchResult
-from app.models.estimate import MAX_UNIT_PRICE, EstimateLine
+from app.models.estimate import EstimateLine
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome
 from app.preparation.reading import Reading
 from app.research.findings import (
@@ -43,6 +45,11 @@ SEARCH_TIMEOUT_SECONDS: float = 60
 SEARCH_HTTP_TIMEOUT_SECONDS: float = 55
 # The least a price can be (app.models.estimate.Price).
 MIN_UNIT_PRICE = 0.01
+# The most one unit can cost and still be something this step's purchases
+# buy: well above what a purchase card pays for, far below the estimate's own
+# bound. A larger price is more likely misread than real, and is not kept.
+MAX_CARD_UNIT_PRICE = 25_000
+_CENT = Decimal("0.01")
 # A longer address is replaced by the front page of its site.
 MAX_REFERENCE_LENGTH = 2000
 
@@ -186,6 +193,7 @@ def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
     return (
         MANDATORY_TASK + "\n\n"
         + "Mandatory source to check: " + rule.name + ", " + rule.about + ".\n"
+        + "In your sentence, write the site name as: " + rule.said + "\n"
         + _RULES_TEXT + _ITEM_INTRO + item_block(line)
     )
 
@@ -246,20 +254,61 @@ def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed
     return f"Of the {items} items, {settled}; {' and '.join(open_)}: check {name} directly for {which}."
 
 
+_HOST_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def names_source(rule: MandatoryRule, seller: object) -> bool:
+    """Whether the seller a price sentence names is the source of ``rule``.
+
+    The site a price is cited to says where the search read it, not whose
+    price the model says it is: "Amazon lists it at $300" tied to a page of
+    the source is not the source listing it. The name must begin with the
+    source's name ("The UNICOR Online Store", "GSA Advantage!"), be it written
+    as one word ("GSAAdvantage"), or be one of its sites ("unicor.gov"). A
+    name that only holds it ("a reseller of UNICOR goods") or only begins
+    like it ("Unicorn") does not count.
+    """
+    if not isinstance(seller, str):
+        return False
+    written = seller.strip().lower()
+    if _HOST_NAME.fullmatch(written):
+        # Written as a site: it is one of the source's or it is not.
+        return is_source_site(rule, written.removeprefix("www."))
+    said = _words(seller)
+    if said[:1] == ["the"]:
+        said = said[1:]
+    for name in {rule.name, rule.said}:
+        words = _words(name)
+        if rule.sites and (said[:len(words)] == words or "".join(said) == "".join(words)):
+            return True
+    return False
+
+
 def _price(value: object) -> float | None:
-    """A price as a finite amount of at least a cent, or None. Nothing about it is taken on trust."""
+    """A price to the cent, or None when it is not an amount this step keeps.
+
+    Nothing about it is taken on trust: it must be a finite number from a
+    cent to MAX_CARD_UNIT_PRICE. Parts of a cent are rounded, half up, as
+    the amount was written.
+    """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     # False for NaN, and for an integer too large to be a float.
-    if not MIN_UNIT_PRICE <= value <= MAX_UNIT_PRICE:
+    if not MIN_UNIT_PRICE <= value <= MAX_CARD_UNIT_PRICE:
         return None
-    return float(value)
+    return float(Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP))
 
 
 def _reference(rule: MandatoryRule, value: object) -> str | None:
     """A plain http or https address on the source's own site, or None."""
+    if not isinstance(value, str):
+        return None
     domain = site_of(value)
-    if not isinstance(value, str) or domain is None or not is_source_site(rule, domain):
+    if domain is None or not is_source_site(rule, domain):
         return None
     try:
         # Reading the port is what refuses one that is not a number.
@@ -294,7 +343,9 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         if says_nothing_found(result.text):
             return _Answer.NOT_LISTED
         # build_sources may look up a redirect over HTTP; keep it off the loop.
-        sources = await asyncio.to_thread(build_sources, result, ResearchContext(), line=line)
+        # A price the search ties to more than one site is left out: another
+        # page's price must not be taken for the source's on its citation.
+        sources = await asyncio.to_thread(build_sources, result, ResearchContext(), line=line, single_site=True)
     except UnreadableReply:
         # Length only: the reply can echo the request.
         logger.info("Mandatory source reply could not be read (%d characters)", length)
@@ -304,13 +355,16 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         logger.warning("Mandatory source search failed: %s", type(e).__name__)
         return e
     for source in sources:
-        price = _price(getattr(source, "unit_price", None))
-        reference = _reference(rule, getattr(source, "reference", None))
+        if not names_source(rule, source.name):
+            continue
+        price = _price(source.unit_price)
+        reference = _reference(rule, source.reference)
         if price is not None and reference is not None:
             return MandatoryFinding(rule.key, rule.name, line.id, price, reference)
     # A reply that is not the nothing-found sentence and gave no price that
-    # counts: empty, a price the search tied to no page or to another site,
-    # the source's own price past the sources the research reads.
+    # counts: empty, a price the search tied to no page, to another site or
+    # to several, another seller's price, a price out of bounds, the source's
+    # own price past the sources the research reads.
     return _Answer.UNCLEAR
 
 
