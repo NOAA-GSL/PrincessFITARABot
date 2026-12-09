@@ -161,6 +161,16 @@ def _names_site(name: str, domain: str) -> bool:
     return any(label in compact or compact in label for label in _site_labels(domain))
 
 
+def site_of(url: object) -> str | None:
+    """The site of a plain web address, lower-cased and without "www.", or None."""
+    return _domain(url)
+
+
+def names_site(name: str, domain: str) -> bool:
+    """Whether a company or source name is the name of the site at ``domain``."""
+    return _names_site(name, domain)
+
+
 def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
     """Best-effort check that a source is the quoting vendor, by name or by site."""
     vendor = _compact(vendor_name)

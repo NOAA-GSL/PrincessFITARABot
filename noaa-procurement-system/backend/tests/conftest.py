@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
-from app.llm.base import SearchResult
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
 from app.main import app
 
 
@@ -110,6 +110,16 @@ class FakeSearchProvider:
                     raise reply
                 return reply
         return SearchResult(text="No reliable price found.")
+
+
+def grounded_reply(*sources: tuple[str, str, float]) -> SearchResult:
+    """A search reply with one price sentence per (site name, domain, unit price), each tied to its site."""
+    sentences = [f"{name} lists it at ${price:.2f} per unit." for name, _, price in sources]
+    return SearchResult(
+        text="\n".join(sentences),
+        citations=[SearchCitation(domain=domain) for _, domain, _ in sources],
+        supports=[SearchSupport(text=s, citation_indices=[i]) for i, s in enumerate(sentences)],
+    )
 
 
 @pytest.fixture

@@ -58,15 +58,20 @@ def _field(value: str, limit: int) -> str:
     return clean(text, limit, normalise=False)
 
 
-def build_prompt(line: EstimateLine, context: ResearchContext) -> str:
-    """Prompt asking for independent published unit prices for ``line``."""
+def item_block(line: EstimateLine) -> str:
+    """The item fenced off as data: one field per line, no markers, cut to length."""
     item = [f"Description: {_field(line.description, MAX_DESCRIPTION_LENGTH)}"]
     if line.part_number:
         item.append(f"Part number: {_field(line.part_number, MAX_IDENTIFIER_LENGTH)}")
     if line.manufacturer:
         item.append(f"Manufacturer: {_field(line.manufacturer, MAX_IDENTIFIER_LENGTH)}")
     # Concatenated, not formatted: descriptions can contain braces.
-    prompt = _RULES + _ITEM_INTRO + ITEM_START + "\n" + "\n".join(item) + "\n" + ITEM_END + "\n"
+    return ITEM_START + "\n" + "\n".join(item) + "\n" + ITEM_END + "\n"
+
+
+def build_prompt(line: EstimateLine, context: ResearchContext) -> str:
+    """Prompt asking for independent published unit prices for ``line``."""
+    prompt = _RULES + _ITEM_INTRO + item_block(line)
     # Vendor names are read from the quote as well, so they get the same care.
     vendors = [_field(name, MAX_IDENTIFIER_LENGTH) for name in context.vendor_names]
     if len(vendors) == 1:
