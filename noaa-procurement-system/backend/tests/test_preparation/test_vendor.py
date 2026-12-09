@@ -401,7 +401,7 @@ def test_a_gsa_os4_finding_is_shown_as_what_was_looked_at() -> None:
     rows = vendor.build_rows([line], [finding])
     # The site is GSA Advantage; GSA OS4 is the rule the check was made for.
     assert [(r.source, r.type, r.rule_key, r.name) for r in rows] == [
-        ("GSA Advantage (gsaadvantage.gov)", "Mandatory source", "gsa_os4", "GSA Advantage")]
+        ("GSA Advantage (gsaadvantage.gov)", "GSA", "gsa_os4", "GSA Advantage")]
     assert vendor.cited_sources([line], [finding]) == [
         {"title": "GSA Advantage (gsaadvantage.gov)", "url": "https://www.gsaadvantage.gov/item"}]
 
@@ -411,12 +411,14 @@ def test_a_mandatory_source_the_research_also_found_is_one_row() -> None:
         _src("GSA Advantage", "https://gsaadvantage.gov/a", 10.0, SourceType.GSA_ADVANTAGE)])
     finding = MandatoryFinding("gsa_os4", "GSA Advantage", "l1", 12.0, "https://www.gsaadvantage.gov/b")
     rows = vendor.build_rows([line], [finding])
-    assert [(r.source, r.type, r.rule_key, r.link, r.unit_prices) for r in rows] == [
-        ("GSA Advantage (gsaadvantage.gov)", "Mandatory source", "gsa_os4", "https://gsaadvantage.gov/a", {"l1": 10.0})]
-    assert vendor.answer_row(rows[0], [line])["price"] == "10.00"
-    assert vendor.disagreements(rows) == [("gsaadvantage.gov", Decimal("10.00"), Decimal("12.00"))]
+    # The check priced the item: the row's price and link are the check's, and the research's price is the other.
+    assert [(r.source, r.type, r.rule_key, r.link, r.unit_prices, r.checked) for r in rows] == [
+        ("GSA Advantage (gsaadvantage.gov)", "GSA", "gsa_os4", "https://www.gsaadvantage.gov/b", {"l1": 12.0},
+         {"l1": 12.0})]
+    assert vendor.answer_row(rows[0], [line])["price"] == "12.00"
+    assert vendor.disagreements(rows) == [("gsaadvantage.gov", Decimal("12.00"), Decimal("10.00"))]
     assert vendor.disagreement_note(vendor.disagreements(rows)) == (
-        "More than one price was found for the same item at gsaadvantage.gov ($10.00 and $12.00 per unit); "
+        "More than one price was found for the same item at gsaadvantage.gov ($12.00 and $10.00 per unit); "
         "the price found first is used. Check the price on the site.")
 
 
@@ -542,3 +544,119 @@ def test_sellers_on_a_platform_are_not_one_row_with_the_platform(parent: str) ->
     lines.append(EstimateLine(id="l4", description="x", sources=[_src("Shop", f"https://www.a.{parent}/4", 4.0)]))
     assert [(r.site, sorted(r.unit_prices)) for r in vendor.build_rows(lines, [])] == [
         (f"a.{parent}", ["l1", "l4"]), (parent, ["l2"]), (f"b.{parent}", ["l3"])]
+
+
+# --- a mandatory source's row is the check's own evidence, or it is not a mandatory row ----------
+
+def _two(first: list[PriceSource], second: list[PriceSource]) -> list[EstimateLine]:
+    return [EstimateLine(id="l1", description="Printer", sources=first),
+            EstimateLine(id="l2", description="Rolls", quantity=2, sources=second)]
+
+
+def test_research_prices_on_a_mandatory_sources_site_do_not_make_the_row_mandatory() -> None:
+    lines = _two([_src("UNICOR", "https://unicor.gov/a", 10.0), _src("CDW", "https://cdw.com/a", 30.0)],
+                 [_src("UNICOR", "https://unicor.gov/b", 10.0), _src("CDW", "https://cdw.com/b", 1.0)])
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://www.unicor.gov/check")]
+    rows = vendor.build_rows(lines, found)
+    # The check priced one item of two: the other price is the research's, so the row is not the check's.
+    assert [(r.source, r.type, r.rule_key, r.link, r.unit_prices, r.checked) for r in rows] == [
+        ("UNICOR (unicor.gov)", "Open market", "unicor", "https://unicor.gov/a", {"l1": 12.0, "l2": 10.0},
+         {"l1": 12.0}),
+        ("CDW (cdw.com)", "Open market", None, "https://cdw.com/a", {"l1": 30.0, "l2": 1.0}, {}),
+    ]
+    assert (rows[0].check_priced(lines), rows[0].by_check(lines)) == (1, False)
+    assert vendor.disagreements(rows) == [("unicor.gov", Decimal("12.00"), Decimal("10.00"))]
+    # $32.00 at UNICOR and $32.00 at CDW: nothing puts UNICOR first but the order found.
+    assert vendor.choose(rows, lines) is rows[0]
+    lines[1].sources[1].unit_price = 0.5
+    rows = vendor.build_rows(lines, found)
+    assert vendor.choose(rows, lines) is rows[1]
+
+
+def test_the_same_for_a_price_found_in_the_gsa_os4_check() -> None:
+    lines = _two([_src("GSA Advantage", "https://gsaadvantage.gov/a", 10.0, SourceType.GSA_ADVANTAGE)],
+                 [_src("GSA Advantage", "https://gsaadvantage.gov/b", 10.0, SourceType.GSA_ADVANTAGE)])
+    found = [MandatoryFinding("gsa_os4", "GSA Advantage", "l2", 9.0, "https://gsaadvantage.gov/check")]
+    rows = vendor.build_rows(lines, found)
+    assert [(r.source, r.type, r.link, r.unit_prices, r.by_check(lines)) for r in rows] == [
+        ("GSA Advantage (gsaadvantage.gov)", "GSA", "https://gsaadvantage.gov/a", {"l1": 10.0, "l2": 9.0}, False)]
+
+
+def test_a_check_that_priced_every_item_makes_the_row_mandatory_with_its_own_prices_and_link() -> None:
+    lines = _two([_src("UNICOR", "https://unicor.gov/a", 10.0), _src("CDW", "https://cdw.com/a", 1.0)],
+                 [_src("UNICOR", "https://unicor.gov/b", 10.0), _src("CDW", "https://cdw.com/b", 1.0)])
+    found = [MandatoryFinding("unicor", "UNICOR", "l2", 11.0, "https://unicor.gov/check2"),
+             MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://unicor.gov/check1")]
+    rows = vendor.build_rows(lines, found)
+    assert [(r.source, r.type, r.link, r.unit_prices, r.checked) for r in rows[:1]] == [
+        ("UNICOR (unicor.gov)", "Mandatory source", "https://unicor.gov/check2", {"l1": 12.0, "l2": 11.0},
+         {"l2": 11.0, "l1": 12.0})]
+    assert rows[0].by_check(lines) and vendor.answer_row(rows[0], lines)["price"] == "34.00"
+    assert vendor.choose(rows, lines) is rows[0]
+    assert sorted(vendor.disagreements(rows)) == [
+        ("unicor.gov", Decimal("11.00"), Decimal("10.00")), ("unicor.gov", Decimal("12.00"), Decimal("10.00"))]
+
+
+def test_a_research_row_on_a_subdomain_is_not_the_mandatory_sources_row() -> None:
+    lines = _two([_src("Reseller", "https://resellers.abilityone.com/a", 99.0), _src("CDW", "https://cdw.com/a", 5.0)],
+                 [_src("Reseller", "https://resellers.abilityone.com/b", 49.5), _src("CDW", "https://cdw.com/b", 2.5)])
+    found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 3.0, "https://www.abilityone.com/item")]
+    rows = vendor.build_rows(lines, found)
+    assert [(r.source, r.type, r.rule_key, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
+        ("resellers.abilityone.com", "Open market", None, "https://resellers.abilityone.com/a", "198.00"),
+        ("CDW (cdw.com)", "Open market", None, "https://cdw.com/a", "10.00"),
+        # What the check found is a row of its own: one item of two, so not a mandatory row and never chosen.
+        ("AbilityOne (abilityone.com)", "Open market", "abilityone", "https://www.abilityone.com/item", "3.00"),
+    ]
+    assert vendor.choose(rows, lines) is rows[1]
+    assert len({r.key for r in rows}) == 3
+
+
+def test_a_finding_on_a_subdomain_of_the_sources_site_joins_the_row_the_research_found_there() -> None:
+    line = _line(_src("UNICOR", "https://unicor.gov/a", 10.0))
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://shop.unicor.gov/item")]
+    rows = vendor.build_rows([line], found)
+    assert [(r.source, r.site, r.type, r.link, r.unit_prices) for r in rows] == [
+        ("UNICOR (unicor.gov)", "unicor.gov", "Mandatory source", "https://shop.unicor.gov/item", {"l1": 12.0})]
+
+
+def test_findings_on_a_site_and_its_subdomain_are_one_row() -> None:
+    lines = _two([], [])
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://shop.unicor.gov/item"),
+             MandatoryFinding("unicor", "UNICOR", "l2", 1.0, "https://unicor.gov/item")]
+    for order in (found, found[::-1]):
+        rows = vendor.build_rows(lines, order)
+        assert [(r.key, r.source, r.type, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
+            ("site:unicor.gov", "UNICOR (unicor.gov)", "Mandatory source", order[0].reference, "14.00")]
+
+
+def test_findings_of_one_source_on_two_of_its_sites_are_two_rows_and_neither_is_mandatory() -> None:
+    lines = _two([], [])
+    found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 12.0, "https://abilityone.gov/item"),
+             MandatoryFinding("abilityone", "AbilityOne", "l2", 1.0, "https://abilityone.com/item")]
+    rows = vendor.build_rows(lines, found)
+    assert [(r.source, r.type) for r in rows] == [
+        ("AbilityOne (abilityone.gov)", "Open market"), ("AbilityOne (abilityone.com)", "Open market")]
+    assert vendor.choose(rows, lines) is None
+
+
+def test_a_second_research_price_is_still_noted_when_the_check_priced_the_item() -> None:
+    line = _line(_src("UNICOR", "https://unicor.gov/a", 10.0), _src("UNICOR", "https://www.unicor.gov/b", 11.0))
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://unicor.gov/check"),
+             MandatoryFinding("unicor", "UNICOR", "l1", 13.0, "https://unicor.gov/check-again")]
+    rows = vendor.build_rows([line], found)
+    assert rows[0].unit_prices == {"l1": 12.0} and rows[0].link == "https://unicor.gov/check"
+    # The price used is listed first in every pair.
+    assert vendor.disagreements(rows) == [
+        ("unicor.gov", Decimal("12.00"), Decimal("10.00")), ("unicor.gov", Decimal("12.00"), Decimal("11.00")),
+        ("unicor.gov", Decimal("12.00"), Decimal("13.00"))]
+
+
+def test_a_row_called_mandatory_without_the_checks_own_prices_does_not_come_first() -> None:
+    line = _line(_src("A", "https://a.example/", 5.0))
+    rows = [vendor.PriceRow("site:b.example", "b.example", vendor.MANDATORY, "https://b.example/", {"l1": 9.0},
+                            rule_key="unicor"),
+            vendor.PriceRow("site:a.example", "a.example", vendor.OPEN_MARKET, "https://a.example/", {"l1": 5.0})]
+    assert vendor.choose(rows, [line]) is rows[1]
+    rows[0].checked = {"l1": 9.0}
+    assert vendor.choose(rows, [line]) is rows[0]

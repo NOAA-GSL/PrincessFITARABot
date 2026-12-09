@@ -4,7 +4,11 @@ No model is involved. A row is one source for the whole purchase: its price
 is what the items it priced would cost there, unit price times quantity. A
 vendor is suggested only among sources that have a website and priced every
 item: a mandatory source first, then GSA, then the lowest price; ties go to
-the lower price, then to the source listed first.
+the lower price, then to the source listed first. A source is a mandatory
+one here only when the mandatory-source check (step 4) itself priced every
+item on it: then its price, its link and the reason given for it are all
+that check's. A price the research found on a mandatory source's site does
+not make it one.
 
 Names and addresses here were written by a model or found on the web. An
 address is kept only when it is a plain http or https one, and a price only
@@ -13,7 +17,7 @@ site, which is what the search vouched for; the name a model gave it is
 shown beside the site only when the label the site is registered under is
 or begins that name, and never with punctuation that could end a sentence. A site and its subdomains are one
 source, and so are a mandatory source's finding and what the research found
-on that source's site.
+on that very site.
 """
 import re
 from dataclasses import dataclass, field
@@ -38,8 +42,12 @@ GSA = "GSA"
 MANDATORY = "Mandatory source"
 PRIOR_PURCHASE = "Prior purchase"
 OPEN_MARKET = "Open market"
-_TIER = {MANDATORY: 0, GSA: 1}
-_OTHER_TIER = 2
+_MANDATORY_TIER, _GSA_TIER, _OTHER_TIER = 0, 1, 2
+# The mandatory-source rules whose check reads GSA Advantage: a price found
+# there is a GSA price, and whether it is sold under the rule's agreement is
+# not something the check saw. Such a row is typed GSA, never "Mandatory
+# source".
+GSA_RULES = frozenset({"gsa_os4"})
 
 # The most a source is shown in, name and site together.
 MAX_NAME = 120
@@ -246,12 +254,19 @@ class PriceRow:
     # from the link when not given.
     site: str | None = None
     # The mandatory-source rule whose check found a price here, if one did.
+    # That alone does not make the row a mandatory source's: see by_check.
     rule_key: str | None = None
+    # Line id -> the unit price that rule's check (step 4) itself found here.
+    # Such a price is the one used for its item, in ``unit_prices`` too.
+    checked: dict[str, float] = field(default_factory=dict)
+    # The page the check first found a price on, or "".
+    check_link: str = ""
     # Whether ``source`` shows ``name``: only then is the name one that the
     # site bears (or a mandatory source's own), fit to look up elsewhere.
     name_shown: bool = False
     # A second, different price for an item this row already priced:
-    # (line id, the price kept, the other price). The first found is kept.
+    # (line id, the price used, the other price). The price used is the
+    # mandatory-source check's when it found one, else the first found.
     conflicts: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -264,6 +279,46 @@ class PriceRow:
         other = _amount(unit_price)
         if kept is not None and other is not None and kept != other:
             self.conflicts.append((line_id, kept, other))
+
+    def add_checked(self, line_id: str, unit_price: float, link: str) -> None:
+        """Take the price the mandatory-source check found for an item.
+
+        It is the one used: any other price found for the item, by the
+        research or by a later finding, is noted as the other.
+        """
+        found = _amount(unit_price)
+        if found is None:
+            return
+        if not self.check_link:
+            self.check_link = link
+        if line_id in self.checked:
+            used = _amount(self.checked[line_id])
+            if found != used:
+                self.conflicts.append((line_id, used, found))
+            return
+        # What the research found for the item, the price it kept first.
+        others = [_amount(self.unit_prices.get(line_id))]
+        others += [price for line, *pair in self.conflicts if line == line_id for price in pair]
+        self.conflicts = [conflict for conflict in self.conflicts if conflict[0] != line_id]
+        for other in dict.fromkeys(others):
+            if other is not None and other != found:
+                self.conflicts.append((line_id, found, other))
+        self.checked[line_id] = self.unit_prices[line_id] = unit_price
+
+    def check_priced(self, lines: list[EstimateLine]) -> int:
+        """How many of the items the mandatory-source check itself priced here."""
+        if self.rule_key is None:
+            return 0
+        return sum(_amount(self.checked.get(line.id)) is not None for line in lines)
+
+    def by_check(self, lines: list[EstimateLine]) -> bool:
+        """Whether the mandatory-source check itself priced every item here.
+
+        Only then is the row the mandatory source's: its price, its link
+        and the reason for suggesting it are all the check's. A price the
+        research found on the same site does not make it so.
+        """
+        return bool(lines) and self.check_priced(lines) == len(lines)
 
     def total(self, lines: list[EstimateLine]) -> Decimal:
         """What the items this source priced would cost there."""
@@ -310,13 +365,25 @@ def _kept_findings(
     return kept
 
 
-def _row_on(rows: list[PriceRow], site: str) -> PriceRow | None:
-    """The row for ``site``: the first one on it, on a subdomain of it or on the site it is a subdomain of."""
-    for row in rows:
-        if row.site is not None and (
-                row.site == site or row.site.endswith("." + site) or site.endswith("." + row.site)):
-            # The row is known by the shorter name: the site, not its subdomain.
-            row.site = min(row.site, site, key=len)
+def _row_for(rows: list[PriceRow], found_alone: list[PriceRow], rule: MandatoryRule, site: str) -> PriceRow | None:
+    """The row a finding of ``rule`` on ``site`` belongs to, or None when it is a row of its own.
+
+    The row on that very site. Else, as the finding is on a subdomain of the
+    source's own site, the row on the site it is a subdomain of. A row the
+    research found on a subdomain of the finding's site is never it: who
+    sells there is not known from the finding. ``found_alone`` are the rows
+    made of findings only, which are the source's own either way.
+    """
+    mine = [row for row in rows if row.site is not None and row.rule_key in (None, rule.key)]
+    for row in mine:
+        if row.site == site:
+            return row
+    for row in mine:
+        if site.endswith("." + row.site) and is_source_site(rule, row.site):
+            return row
+    for row in mine:
+        if row.site.endswith("." + site) and any(row is alone for alone in found_alone):
+            row.site = site
             return row
     return None
 
@@ -352,9 +419,14 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
 
     A site and its subdomains are one row, in whatever order they were
     found (_home). A mandatory source's finding on a site the research also
-    found is that same row, which then is the mandatory source's: one site
-    is never counted as two prices. Where two prices for one item meet in a
-    row, the first is kept and the other noted (disagreements). What a
+    found is that same row (_row_for): one site is never counted as two
+    prices. For an item the check priced, the check's price is the row's
+    and the research's is noted as the other (disagreements). The row is
+    typed "Mandatory source" only when the check itself priced every item
+    (PriceRow.by_check); then its link is the check's too. A row with
+    findings of the GSA OS4 check is typed "GSA". Otherwise a row keeps the
+    type the research gave it, or is "Open market". Where two prices of
+    the research for one item meet in a row, the first is kept. What a
     person entered with a reference that is no web address (a document) is
     a row of its own, without a website. See _research for what is no row.
     """
@@ -371,18 +443,27 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
                                          name=plain_name(source.name), site=home)
             rows.append(row)
         row.add(line.id, source.unit_price)
+    found_alone: list[PriceRow] = []
     for rule, finding, link in _kept_findings(lines, findings):
         site = _site(link)
-        row = _row_on(rows, site)
+        row = _row_for(rows, found_alone, rule, site)
         if row is None:
-            row = PriceRow("", "", MANDATORY, link, site=site)
+            row = PriceRow("", "", OPEN_MARKET, link, site=site)
             rows.append(row)
-        if row.rule_key is None:
-            # What was looked at ("GSA Advantage"), as the rule's sentences
-            # call it: not the rule ("GSA OS4") and not a model's name.
-            row.type, row.rule_key, row.name = MANDATORY, rule.key, rule.said
-        row.add(finding.line_id, finding.unit_price)
+            found_alone.append(row)
+        # What was looked at ("GSA Advantage"), as the rule's sentences call
+        # it: not the rule ("GSA OS4") and not a model's name. The site is
+        # the source's own, so the name is the site's.
+        row.rule_key, row.name = rule.key, rule.said
+        row.add_checked(finding.line_id, finding.unit_price, link)
     for row in rows:
+        if row.rule_key in GSA_RULES:
+            row.type = GSA
+        elif row.by_check(lines):
+            row.type = MANDATORY
+        if row.by_check(lines):
+            # Every price is the check's: so is the link.
+            row.link = row.check_link
         if row.site is not None:
             row.key = "site:" + row.site
         row.source = _rule_shown(row.name, row.site) if row.rule_key else shown_as(row.name, row.site)
@@ -425,10 +506,13 @@ def choose(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
     candidates = [(index, row) for index, row in enumerate(rows) if row.site is not None and row.complete(lines)]
     if not candidates:
         return None
-    _, best = min(
-        candidates,
-        key=lambda pair: (_TIER.get(pair[1].type, _OTHER_TIER), pair[1].total(lines), pair[0]),
-    )
+    def tier(row: PriceRow) -> int:
+        if row.type == MANDATORY:
+            # Not on the word of its type: on the check's own prices.
+            return _MANDATORY_TIER if row.by_check(lines) else _OTHER_TIER
+        return _GSA_TIER if row.type == GSA else _OTHER_TIER
+
+    _, best = min(candidates, key=lambda pair: (tier(pair[1]), pair[1].total(lines), pair[0]))
     best.chosen = True
     return best
 

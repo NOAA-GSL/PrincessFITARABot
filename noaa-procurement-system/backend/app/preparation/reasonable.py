@@ -8,6 +8,11 @@ prices, which source is suggested and why are written by this module from
 the price rows, and the outcome sentences of the mandatory-source checks
 (step 4) are appended word for word.
 
+A source is said to be suggested "because it is a mandatory source" only
+when that check itself priced every item on it. The sentences given must be
+those of the same check as the findings the rows were built from: then that
+reason never stands beside a sentence saying the check found no price.
+
 Only sources that have a website and priced every item are counted and
 compared. A source that priced some of the items, or has no website, is said
 apart and never compared. A reason for the suggestion is given only when the
@@ -48,6 +53,13 @@ class EvidenceRow:
     items_in_all: int
     # The mandatory-source rule whose check found a price here, if one did.
     rule_key: str | None = None
+    # How many of the items that check itself priced here.
+    check_priced: int = 0
+
+    @property
+    def by_check(self) -> bool:
+        """The mandatory-source check itself priced every item here."""
+        return self.rule_key in RULES_BY_KEY and self.check_priced == self.items_in_all
 
     @property
     def complete(self) -> bool:
@@ -86,6 +98,7 @@ def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sen
             row.priced(lines),
             len(lines),
             row.rule_key,
+            row.check_priced(lines),
         ))
     sentences = (clean(sentence, MAX_STATEMENT, normalise=False) for sentence in mandatory_sentences)
     return Evidence(
@@ -112,33 +125,55 @@ def _listed(rows: list[EvidenceRow], most: int) -> str:
 
 
 def _type_reason(row: EvidenceRow) -> str | None:
-    """Why a source of this type comes before others, as far as its type says."""
-    if row.type == GSA:
-        return "it is a GSA source"
-    if row.type != MANDATORY:
-        return None
+    """Why a source comes before others, as far as the evidence says.
+
+    A mandatory source's reason is given only when the mandatory-source
+    check itself priced every item on it: the row's type alone, or a price
+    the research found on the same site, is not that.
+    """
     rule = RULES_BY_KEY.get(row.rule_key or "")
-    if rule is not None and rule.said != rule.name:
+    if rule is not None and row.by_check and rule.said != rule.name:
         # The check looked at a site ("GSA Advantage") that sells more than
         # the rule ("GSA OS4") covers: only what was seen is said.
         return (f"its price was found on {rule.said} when the mandatory source {rule.name} was checked; "
                 f"whether the listing is sold under {rule.name} was not checked")
-    return "it is a mandatory source"
+    if row.type == GSA:
+        return "it is a GSA source"
+    if row.type == MANDATORY and row.by_check:
+        return "it is a mandatory source"
+    return None
+
+
+def _part_checked(row: EvidenceRow) -> str | None:
+    """For a suggested source the mandatory-source check priced only some items of: what came from where."""
+    rule = RULES_BY_KEY.get(row.rule_key or "")
+    if rule is None or not 0 < row.check_priced < row.items_in_all:
+        return None
+    if rule.said == rule.name:
+        when = "when it was checked as a mandatory source"
+    else:
+        when = f"when the mandatory source {rule.name} was checked"
+    rest = "price" if row.items_in_all - row.check_priced == 1 else "prices"
+    return (f"{rule.said} was found with a price for {row.check_priced} of the {row.items_in_all} items {when}; "
+            f"the other {rest} on this site came from the price research.")
 
 
 def _suggestion(compared: list[EvidenceRow], every: str) -> str:
-    """The sentence about the suggested vendor, among the sources that were compared."""
+    """The sentences about the suggested vendor, among the sources that were compared."""
     chosen = next((row for row in compared if row.chosen), None)
     if chosen is None:
         return "No vendor is suggested."
     reason = _type_reason(chosen)
     if len(compared) == 1:
         only = f"{chosen.source} is suggested because it is the only source that priced {every}"
-        return f"{only}, and {reason}." if reason else only + "."
-    if reason is None and chosen.price == min(row.price for row in compared):
-        reason = f"it is the lowest price among the sources that priced {every}"
-    suggested = f"{chosen.source} at {_dollars(chosen.price)} is suggested"
-    return f"{suggested} because {reason}." if reason else suggested + "."
+        said = f"{only}, and {reason}." if reason else only + "."
+    else:
+        if reason is None and chosen.price == min(row.price for row in compared):
+            reason = f"it is the lowest price among the sources that priced {every}"
+        suggested = f"{chosen.source} at {_dollars(chosen.price)} is suggested"
+        said = f"{suggested} because {reason}." if reason else suggested + "."
+    part = _part_checked(chosen)
+    return f"{said} {part}" if part else said
 
 
 def write(evidence: Evidence, *, named: bool = True) -> str | None:
