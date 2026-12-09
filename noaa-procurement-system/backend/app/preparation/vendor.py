@@ -2,13 +2,18 @@
 
 No model is involved. A row is one source for the whole purchase: its price
 is what the items it priced would cost there, unit price times quantity. A
-vendor is suggested only among sources that priced every item: a mandatory
-source first, then GSA, then the lowest price; ties go to the lower price,
-then to the source listed first.
+vendor is suggested only among sources that have a website and priced every
+item: a mandatory source first, then GSA, then the lowest price; ties go to
+the lower price, then to the source listed first.
 
-Names and addresses here were written by a model or found on the web. A name
-is cleaned before it is kept, an address is kept only when it is a plain http
-or https one, and a price only when it is a finite amount of at least a cent.
+Names and addresses here were written by a model or found on the web. An
+address is kept only when it is a plain http or https one, and a price only
+when it is a finite amount of at least a cent. A source is shown by its
+site, which is what the search vouched for; the name a model gave it is
+shown beside the site only when the site bears that name, and never with
+punctuation that could end a sentence. A site and its subdomains are one
+source, and so are a mandatory source's finding and what the research found
+on that source's site.
 """
 import re
 from dataclasses import dataclass, field
@@ -36,7 +41,13 @@ OPEN_MARKET = "Open market"
 _TIER = {MANDATORY: 0, GSA: 1}
 _OTHER_TIER = 2
 
+# The most a source is shown in, name and site together.
 MAX_NAME = 120
+# A shorter name is too common to say whose a site is.
+_MIN_NAME = 3
+_NO_WEBSITE = " (no website)"
+# How many sites a note names before it counts the rest.
+_MAX_NAMED = 3
 _LEAST = Decimal(str(MIN_UNIT_PRICE))
 _CENT = Decimal("0.01")
 # A host that is a name and nothing else: labels of letters, digits and
@@ -109,14 +120,63 @@ def web_link(value: object) -> str:
     return _front_page(site) or ""
 
 
-def _name(value: object, link: str) -> str:
-    """A source's name as kept: cleaned, and never empty."""
-    return clean(value, MAX_NAME, normalise=False) or _site(link) or "Source"
+# What a name is written with: letters, digits, spaces and & ' + - . /
+_NOT_IN_A_NAME = re.compile(r"[^\w\s&'\u2019+\-./]|_")
+_FULL_STOP = re.compile(r"\.(?=\s|$)")
+
+
+def plain_name(value: object) -> str:
+    """A name a model or a person wrote, as kept: cleaned, and with nothing that punctuates a sentence.
+
+    A name is put into sentences and rows that state facts. Without ";", ":",
+    brackets, quotes, "$", commas and full stops it cannot end the sentence it
+    is in, start another or pass for a second field. May be empty.
+    """
+    text = clean(value, MAX_NAME, normalise=False)
+    return " ".join(_FULL_STOP.sub(" ", _NOT_IN_A_NAME.sub(" ", text)).split())
+
+
+def _bears(site: str, name: str) -> bool:
+    """Whether ``site`` bears ``name``: the name, letters and digits only, is within one label of the host.
+
+    "CDW-G" is borne by cdwg.com and "Dell" by delltechnologies.com.
+    Deliberately one way only: a name that merely holds the site's label
+    ("Evil, the official GSA store" on evil.example) is not borne by it.
+    """
+    compact = re.sub(r"[^a-z0-9]", "", name.lower())
+    return len(compact) >= _MIN_NAME and any(compact in label.replace("-", "") for label in site.split(".")[:-1])
+
+
+def _cut(site: str) -> str:
+    """A site as shown: whole, or cut and marked as cut."""
+    return site if len(site) <= MAX_NAME else site[:MAX_NAME - 1] + "\u2026"
+
+
+def shown_as(name: str, site: str | None) -> str:
+    """How a source is shown: "CDW-G (cdwg.com)"; the site alone when it does not bear the name.
+
+    ``name`` must be a plain name (plain_name). A source without a website
+    is shown by its name, which nothing vouches for, and marked as such.
+    """
+    if site is None:
+        return (name or "A source")[:MAX_NAME - len(_NO_WEBSITE)].rstrip() + _NO_WEBSITE
+    both = f"{name} ({site})"
+    return both if _bears(site, name) and len(both) <= MAX_NAME else _cut(site)
+
+
+def _same_site(a: str, b: str) -> bool:
+    """One site, or one a subdomain of the other, as the research counts sites (app.research.findings).
+
+    Two subdomains of a site not itself seen ("a.shop.example", "b.shop.example")
+    stay two: they may be two sellers on one platform.
+    """
+    return a == b or a.endswith("." + b) or b.endswith("." + a)
 
 
 @dataclass
 class PriceRow:
     key: str
+    # How the source is shown (shown_as).
     source: str
     type: str
     # A plain http or https address, or "".
@@ -124,6 +184,28 @@ class PriceRow:
     # Line id -> unit price at this source.
     unit_prices: dict[str, float] = field(default_factory=dict)
     chosen: bool = False
+    # The name the research gave the source, plain (plain_name); for a
+    # mandatory source the name its sentences use. Nothing vouches for it.
+    name: str = ""
+    # The site the source is on; None for a source without a website. Read
+    # from the link when not given.
+    site: str | None = None
+    # The mandatory-source rule whose check found a price here, if one did.
+    rule_key: str | None = None
+    # A second, different price for an item this row already priced:
+    # (line id, the price kept, the other price). The first found is kept.
+    conflicts: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.site is None:
+            self.site = _site(self.link)
+
+    def add(self, line_id: str, unit_price: float) -> None:
+        """Take a price for an item: the first one is kept, a different later one is noted."""
+        kept = _amount(self.unit_prices.setdefault(line_id, unit_price))
+        other = _amount(unit_price)
+        if kept is not None and other is not None and kept != other:
+            self.conflicts.append((line_id, kept, other))
 
     def total(self, lines: list[EstimateLine]) -> Decimal:
         """What the items this source priced would cost there."""
@@ -162,35 +244,99 @@ def _kept_findings(
     return kept
 
 
-def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[PriceRow]:
-    """The research's sources, one row per site, then one row per mandatory source.
+def _row_on(rows: list[PriceRow], site: str) -> PriceRow | None:
+    """The row for ``site``: the first one on it, on a subdomain of it or on the site it is a subdomain of."""
+    for row in rows:
+        if row.site is not None and _same_site(row.site, site):
+            # The row is known by the shorter name: the site, not its subdomain.
+            row.site = min(row.site, site, key=len)
+            return row
+    return None
 
-    A price that is not a finite amount of at least a cent is no row.
+
+def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[PriceRow]:
+    """One row per source: the research's sites in the order found, then the mandatory sources not among them.
+
+    A site and its subdomains are one row. A mandatory source's finding on
+    a site the research also found is that same row, which then is the
+    mandatory source's: one site is never counted as two prices. Where two
+    prices for one item meet in a row, the first is kept and the other
+    noted (disagreements). A reference that is no web address (a document)
+    is a row of its own, without a website. A price that is not a finite
+    amount of at least a cent is no row.
     """
-    rows: dict[str, PriceRow] = {}
+    rows: list[PriceRow] = []
+    documents: dict[str, PriceRow] = {}
     for line in lines:
         for source in line.sources:
             if _amount(source.unit_price) is None:
                 continue
             link = web_link(source.reference)
             site = _site(link)
-            # A reference that is no web address (a document) is a source of its own.
-            key = "site:" + site if site else "reference:" + str(source.reference)
-            row = rows.setdefault(
-                key, PriceRow(key, _name(source.name, link), type_label(source.source_type), link))
-            row.unit_prices.setdefault(line.id, source.unit_price)
-    for _, finding, link in _kept_findings(lines, findings):
-        key = "mandatory:" + finding.rule_key
-        row = rows.setdefault(key, PriceRow(key, _name(finding.source, link), MANDATORY, link))
-        row.unit_prices.setdefault(finding.line_id, finding.unit_price)
-    return list(rows.values())
+            kind = type_label(source.source_type)
+            if site is None:
+                key = "reference:" + str(source.reference)
+                row = documents.get(key)
+                if row is None:
+                    row = documents[key] = PriceRow(key, "", kind, "", name=plain_name(source.name))
+                    rows.append(row)
+            else:
+                row = _row_on(rows, site)
+                if row is None:
+                    row = PriceRow("", "", kind, link, name=plain_name(source.name), site=site)
+                    rows.append(row)
+            row.add(line.id, source.unit_price)
+    for rule, finding, link in _kept_findings(lines, findings):
+        site = _site(link)
+        row = _row_on(rows, site)
+        if row is None:
+            row = PriceRow("", "", MANDATORY, link, site=site)
+            rows.append(row)
+        if row.rule_key is None:
+            # What was looked at ("GSA Advantage"), as the rule's sentences
+            # call it: not the rule ("GSA OS4") and not a model's name.
+            row.type, row.rule_key, row.name = MANDATORY, rule.key, rule.said
+        row.add(finding.line_id, finding.unit_price)
+    for row in rows:
+        if row.site is not None:
+            row.key = "site:" + row.site
+        row.source = f"{row.name} ({_cut(row.site)})" if row.rule_key else shown_as(row.name, row.site)
+    return rows
+
+
+def disagreements(rows: list[PriceRow]) -> list[tuple[str, Decimal, Decimal]]:
+    """Where two different prices were found for one item at one source: (site, the price kept, the other)."""
+    return [(_cut(row.site) if row.site else row.source, kept, other)
+            for row in rows for _, kept, other in row.conflicts]
+
+
+def disagreement_note(found: list[tuple[str, Decimal, Decimal]], *, named: bool = True) -> str | None:
+    """One sentence for a note flag and for the statement, or None when no prices disagree.
+
+    ``named=False`` counts the sources instead of naming them.
+    """
+    if not found:
+        return None
+    one = len(found) == 1
+    if named:
+        said = [f"{where} (${money(kept)} and ${money(other)} per unit)" for where, kept, other in found[:_MAX_NAMED]]
+        if len(found) > _MAX_NAMED:
+            said.append(f"{len(found) - _MAX_NAMED} more")
+        where = said[0] if one else ", ".join(said[:-1]) + " and " + said[-1]
+    else:
+        where = "one source" if one else f"{len(found)} sources"
+    return (
+        f"More than one price was found for the same item at {where}; the price found first is used"
+        + (". Check the price on the site." if one else " for each. Check these prices on the sites.")
+    )
 
 
 def choose(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
-    """Mark and return the suggested vendor, or None when no source priced every item."""
+    """Mark and return the suggested vendor, or None when no source with a website priced every item."""
     for row in rows:
         row.chosen = False
-    candidates = [(index, row) for index, row in enumerate(rows) if row.complete(lines)]
+    # A source without a website is never suggested: nothing shows where its price is published.
+    candidates = [(index, row) for index, row in enumerate(rows) if row.site is not None and row.complete(lines)]
     if not candidates:
         return None
     _, best = min(
@@ -244,14 +390,16 @@ def item_answer(line: EstimateLine) -> dict[str, str]:
 
 
 def cited_sources(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[dict[str, str]]:
-    """Every web page a price came from, once, in the order found."""
-    pairs = [(s.name, s.reference) for line in lines for s in line.sources if _amount(s.unit_price) is not None]
-    pairs += [(finding.source, link) for _, finding, link in _kept_findings(lines, findings)]
+    """Every web page a price came from, once, in the order found, titled as its source is shown."""
+    pairs = [(plain_name(s.name), s.reference, None)
+             for line in lines for s in line.sources if _amount(s.unit_price) is not None]
+    pairs += [(rule.said, link, rule) for rule, _, link in _kept_findings(lines, findings)]
     out: list[dict[str, str]] = []
     seen: set[str] = set()
-    for title, reference in pairs:
+    for name, reference, rule in pairs:
         url = web_link(reference)
-        if url and url not in seen:
+        site = _site(url)
+        if site is not None and url not in seen:
             seen.add(url)
-            out.append({"title": _name(title, url), "url": url})
+            out.append({"title": f"{name} ({_cut(site)})" if rule else shown_as(name, site), "url": url})
     return out

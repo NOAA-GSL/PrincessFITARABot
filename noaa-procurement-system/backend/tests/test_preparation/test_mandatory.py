@@ -645,3 +645,12 @@ async def test_reading_a_reply_fails_without_ending_the_step(agent_provider, mon
     agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
     result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.outcome == "error:ValueError"
+
+
+async def test_a_gsa_finding_is_named_as_its_sentence_names_what_was_looked_at(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = grounded_reply(
+        ("GSA Advantage", "gsaadvantage.gov", 12.0))
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    # The price was seen on GSA Advantage; that it is sold under GSA OS4 was not.
+    assert [(f.rule_key, f.source) for f in result.findings] == [("gsa_os4", "GSA Advantage")]
+    assert result.sentences[0] == "GSA Advantage lists the item with a price (checked by web search)."

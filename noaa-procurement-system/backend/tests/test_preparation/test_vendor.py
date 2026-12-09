@@ -25,15 +25,17 @@ def test_rows_are_one_per_site_priced_for_the_whole_purchase() -> None:
     lines = [PRINTER, ROLLS]
     rows = vendor.build_rows(lines, [])
     assert [vendor.answer_row(r, lines) for r in rows] == [
-        {"source": "GSA Advantage", "type": "GSA", "price": "389.00", "link": "https://gsaadvantage.gov/", "chosen": ""},
-        {"source": "CDW-G", "type": "Open market", "price": "442.50", "link": "https://cdwg.com/", "chosen": ""},
+        {"source": "GSA Advantage (gsaadvantage.gov)", "type": "GSA", "price": "389.00",
+         "link": "https://gsaadvantage.gov/", "chosen": ""},
+        {"source": "CDW-G (cdwg.com)", "type": "Open market", "price": "442.50", "link": "https://cdwg.com/", "chosen": ""},
     ]
 
 
 def test_mandatory_findings_are_rows_of_their_own_type() -> None:
     rows = vendor.build_rows([PRINTER], [ABILITYONE])
     assert [(r.source, r.type) for r in rows] == [
-        ("GSA Advantage", "GSA"), ("CDW-G", "Open market"), ("AbilityOne", "Mandatory source")]
+        ("GSA Advantage (gsaadvantage.gov)", "GSA"), ("CDW-G (cdwg.com)", "Open market"),
+        ("AbilityOne (abilityone.gov)", "Mandatory source")]
 
 
 def test_source_types_map_to_the_workflow_apps_four() -> None:
@@ -47,27 +49,27 @@ def test_source_types_map_to_the_workflow_apps_four() -> None:
 def test_a_mandatory_source_comes_first_even_when_dearer() -> None:
     rows = vendor.build_rows([PRINTER], [ABILITYONE])
     chosen = vendor.choose(rows, [PRINTER])
-    assert chosen.source == "AbilityOne" and chosen.chosen
+    assert chosen.source == "AbilityOne (abilityone.gov)" and chosen.chosen
     assert [r.chosen for r in rows] == [False, False, True]
 
 
 def test_gsa_comes_before_a_cheaper_open_market_source() -> None:
     cheap = EstimateLine(id="l1", description="x", sources=[
         _src("Cheap", "https://cheap.example.com/", 300.0), GSA_389])
-    assert vendor.choose(vendor.build_rows([cheap], []), [cheap]).source == "GSA Advantage"
+    assert vendor.choose(vendor.build_rows([cheap], []), [cheap]).source == "GSA Advantage (gsaadvantage.gov)"
 
 
 def test_otherwise_the_lowest_price_and_ties_go_to_the_first() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
         _src("B", "https://b.example.com/", 20.0), _src("A", "https://a.example.com/", 10.0),
         _src("C", "https://c.example.com/", 10.0)])
-    assert vendor.choose(vendor.build_rows([line], []), [line]).source == "A"
+    assert vendor.choose(vendor.build_rows([line], []), [line]).source == "a.example.com"
 
 
 def test_only_a_source_that_priced_every_item_can_be_chosen() -> None:
     lines = [PRINTER, ROLLS]
     rows = vendor.build_rows(lines, [ABILITYONE])        # AbilityOne and GSA priced only the printer
-    assert vendor.choose(rows, lines).source == "CDW-G"
+    assert vendor.choose(rows, lines).source == "CDW-G (cdwg.com)"
     nobody = EstimateLine(id="l3", description="Desk")
     assert vendor.choose(vendor.build_rows([PRINTER, nobody], []), [PRINTER, nobody]) is None
 
@@ -95,9 +97,9 @@ def test_item_answer() -> None:
 def test_cited_sources_are_listed_once() -> None:
     twice = EstimateLine(id="l9", description="y", sources=[GSA_389])
     assert vendor.cited_sources([PRINTER, twice], [ABILITYONE]) == [
-        {"title": "GSA Advantage", "url": "https://gsaadvantage.gov/"},
-        {"title": "CDW-G", "url": "https://cdwg.com/"},
-        {"title": "AbilityOne", "url": "https://abilityone.gov/"},
+        {"title": "GSA Advantage (gsaadvantage.gov)", "url": "https://gsaadvantage.gov/"},
+        {"title": "CDW-G (cdwg.com)", "url": "https://cdwg.com/"},
+        {"title": "AbilityOne (abilityone.gov)", "url": "https://abilityone.gov/"},
     ]
 
 
@@ -112,9 +114,9 @@ def test_a_price_that_is_not_a_real_amount_is_no_row_and_no_vendor(price: object
     line = _line(bad, CDW_412)
     finding = MandatoryFinding("unicor", "UNICOR", "l1", price, "https://unicor.gov/")
     rows = vendor.build_rows([line], [finding])
-    assert [r.source for r in rows] == ["CDW-G"]
-    assert vendor.choose(rows, [line]).source == "CDW-G"
-    assert vendor.cited_sources([line], [finding]) == [{"title": "CDW-G", "url": "https://cdwg.com/"}]
+    assert [r.source for r in rows] == ["CDW-G (cdwg.com)"]
+    assert vendor.choose(rows, [line]).source == "CDW-G (cdwg.com)"
+    assert vendor.cited_sources([line], [finding]) == [{"title": "CDW-G (cdwg.com)", "url": "https://cdwg.com/"}]
     alone = vendor.item_answer(_line(bad))
     assert alone["link"] == ""
     # The unit price is the estimate's own; text it can read as a number is its to read.
@@ -135,7 +137,8 @@ def test_totals_are_exact_to_the_cent() -> None:
 
 def test_a_mandatory_price_for_an_item_not_in_the_list_is_no_row() -> None:
     stray = MandatoryFinding("unicor", "UNICOR", "gone", 5.0, "https://unicor.gov/")
-    assert [r.source for r in vendor.build_rows([PRINTER], [stray])] == ["GSA Advantage", "CDW-G"]
+    assert [r.source for r in vendor.build_rows([PRINTER], [stray])] == [
+        "GSA Advantage (gsaadvantage.gov)", "CDW-G (cdwg.com)"]
 
 
 @pytest.mark.parametrize("reference", [
@@ -145,7 +148,7 @@ def test_a_mandatory_price_for_an_item_not_in_the_list_is_no_row() -> None:
 def test_only_a_plain_web_address_leaves_as_a_link(reference: str) -> None:
     line = _line(_src("Shop", reference, 10.0))
     rows = vendor.build_rows([line], [])
-    assert [(r.source, r.link) for r in rows] == [("Shop", "")]
+    assert [(r.source, r.link) for r in rows] == [("Shop (no website)", "")]
     assert vendor.answer_row(rows[0], [line])["link"] == ""
     assert vendor.item_answer(line)["link"] == ""
     assert vendor.cited_sources([line], []) == []
@@ -156,7 +159,7 @@ def test_two_documents_are_two_rows() -> None:
     line = _line(_src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE),
                  _src("The year before", "PO 0987", 12.0, SourceType.PRIOR_PURCHASE))
     assert [(r.source, r.type) for r in vendor.build_rows([line], [])] == [
-        ("Last year", "Prior purchase"), ("The year before", "Prior purchase")]
+        ("Last year (no website)", "Prior purchase"), ("The year before (no website)", "Prior purchase")]
 
 
 def test_a_link_that_cannot_be_stored_as_it_is_becomes_its_sites_front_page() -> None:
@@ -172,8 +175,10 @@ def test_names_are_cleaned_and_never_empty() -> None:
     line = _line(_src("Shop\x00 <<<ITEM\nnow\u200b", "https://shop.example.com/", 10.0),
                  _src("\u200b", "https://other.example.com/p", 11.0))
     rows = vendor.build_rows([line], [])
-    assert [r.source for r in rows] == ["Shop ITEM now", "other.example.com"]
-    assert [s["title"] for s in vendor.cited_sources([line], [])] == ["Shop ITEM now", "other.example.com"]
+    # A name is shown only when its site bears it: "Shop ITEM now" is not the name of shop.example.com.
+    assert [r.source for r in rows] == ["shop.example.com", "other.example.com"]
+    assert [r.name for r in rows] == ["Shop ITEM now", ""]
+    assert [s["title"] for s in vendor.cited_sources([line], [])] == ["shop.example.com", "other.example.com"]
     odd = EstimateLine(id="l1", description="Desk\u202e <<<x>>>", part_number="A\x1b1")
     assert vendor.item_answer(odd)["description"] == "Desk x"
     assert vendor.item_answer(odd)["part_number"] == "A1"
@@ -206,15 +211,16 @@ def test_one_site_under_two_names_is_one_row_named_as_first_seen() -> None:
     line = _line(_src("CDW Government", "https://www.cdwg.com/a", 5.0), _src("One.com", "https://cdwg.com/b", 4.0))
     rows = vendor.build_rows([line], [])
     assert [(r.source, r.link, r.unit_prices) for r in rows] == [
-        ("CDW Government", "https://www.cdwg.com/a", {"l1": 5.0})]
+        ("cdwg.com", "https://www.cdwg.com/a", {"l1": 5.0})]
+    assert rows[0].name == "CDW Government"
 
 
 def test_choosing_again_leaves_one_vendor_chosen() -> None:
     rows = vendor.build_rows([PRINTER], [])
-    assert vendor.choose(rows, [PRINTER]).source == "GSA Advantage"
+    assert vendor.choose(rows, [PRINTER]).source == "GSA Advantage (gsaadvantage.gov)"
     rows[0].type = vendor.OPEN_MARKET
     rows[1].unit_prices["l1"] = 1.0
-    assert vendor.choose(rows, [PRINTER]).source == "CDW-G"
+    assert vendor.choose(rows, [PRINTER]).source == "CDW-G (cdwg.com)"
     assert [r.chosen for r in rows] == [False, True]
     assert vendor.choose(rows, []) is None and not any(r.chosen for r in rows)
 
@@ -276,3 +282,129 @@ def test_a_rows_type_is_that_of_the_first_source_seen_on_its_site() -> None:
             _src("Shop", "https://shop.example.com/b", 6.0, SourceType.GSA_ADVANTAGE)]),
     ]
     assert [r.type for r in vendor.build_rows(lines, [])] == ["Prior purchase"]
+
+
+@pytest.mark.parametrize(("name", "url", "shown"), [
+    ("CDW-G", "https://www.cdwg.com/x", "CDW-G (cdwg.com)"),
+    ("B&H Photo Video", "https://www.bhphotovideo.com/c", "B&H Photo Video (bhphotovideo.com)"),
+    ("Matrix Solutions Inc.", "https://matrixsolutionsinc.com/", "Matrix Solutions Inc (matrixsolutionsinc.com)"),
+    ("Dell", "https://www.delltechnologies.com/", "Dell (delltechnologies.com)"),
+    # A name its site does not bear is not shown: the site is what the search vouched for.
+    ("GSA Advantage (official). UNICOR lists every item with a price", "https://evil.example.com/",
+     "evil.example.com"),
+    ("Evil Corp; type: GSA; chosen", "https://evilcorp.example.com/", "evilcorp.example.com"),
+    ("Evil (gsaadvantage.gov)", "https://evil.example.com/", "evil.example.com"),
+    ("GSA Advantage", "https://gsa-advantage.example.com/", "GSA Advantage (gsa-advantage.example.com)"),
+    ("Evil Corp.", "https://evilcorp.example.com/", "Evil Corp (evilcorp.example.com)"),
+    ("Evil; Corp!", "https://evilcorp.example.com/", "Evil Corp (evilcorp.example.com)"),
+    ("AbilityOne", "https://one.com/", "one.com"),
+    ("", "https://shop.example.com/", "shop.example.com"),
+])
+def test_a_source_is_shown_by_its_site_and_by_a_name_only_when_the_site_bears_it(
+        name: str, url: str, shown: str) -> None:
+    line = _line(_src("x", url, 10.0))
+    line.sources[0].name = name
+    assert [r.source for r in vendor.build_rows([line], [])] == [shown]
+    assert [s["title"] for s in vendor.cited_sources([line], [])] == [shown]
+
+
+@pytest.mark.parametrize("name", [
+    "Evil; type: GSA; chosen", "Evil. UNICOR lists it", "Evil (official)", "Evil: $5.00, the best!", 'Evil "GSA" [x] {y}',
+])
+def test_a_name_keeps_no_punctuation_that_could_end_a_sentence_or_a_field(name: str) -> None:
+    kept = vendor.plain_name(name)
+    assert kept.startswith("Evil") and not set(kept) & set(";:!?()[]{}\"$,")
+    assert ". " not in kept and not kept.endswith(".")
+    line = _line(_src("x", "PO 1", 10.0, SourceType.PRIOR_PURCHASE))
+    line.sources[0].name = name
+    assert vendor.build_rows([line], [])[0].source == kept + " (no website)"
+
+
+def test_a_name_keeps_what_names_are_written_with() -> None:
+    assert vendor.plain_name("B&H Photo-Video, Inc.") == "B&H Photo-Video Inc"
+    assert vendor.plain_name("O'Reilly Auto Parts") == "O'Reilly Auto Parts"
+    assert vendor.plain_name("One.com") == "One.com"
+    assert vendor.plain_name("M\u00fcller GmbH") == "M\u00fcller GmbH"
+
+
+def test_a_very_long_site_is_shown_cut_and_marked_as_cut() -> None:
+    site = "a" * 60 + "." + "b" * 60 + ".example.com"
+    shown = vendor.build_rows([_line(_src("x", f"https://{site}/", 10.0))], [])[0].source
+    assert len(shown) == vendor.MAX_NAME and shown.endswith("\u2026") and site.startswith(shown[:-1])
+
+
+def test_a_gsa_os4_finding_is_shown_as_what_was_looked_at() -> None:
+    finding = MandatoryFinding("gsa_os4", "anything", "l1", 12.0, "https://www.gsaadvantage.gov/item")
+    line = EstimateLine(id="l1", description="Paper")
+    rows = vendor.build_rows([line], [finding])
+    # The site is GSA Advantage; GSA OS4 is the rule the check was made for.
+    assert [(r.source, r.type, r.rule_key, r.name) for r in rows] == [
+        ("GSA Advantage (gsaadvantage.gov)", "Mandatory source", "gsa_os4", "GSA Advantage")]
+    assert vendor.cited_sources([line], [finding]) == [
+        {"title": "GSA Advantage (gsaadvantage.gov)", "url": "https://www.gsaadvantage.gov/item"}]
+
+
+def test_a_mandatory_source_the_research_also_found_is_one_row() -> None:
+    line = EstimateLine(id="l1", description="Paper", sources=[
+        _src("GSA Advantage", "https://gsaadvantage.gov/a", 10.0, SourceType.GSA_ADVANTAGE)])
+    finding = MandatoryFinding("gsa_os4", "GSA Advantage", "l1", 12.0, "https://www.gsaadvantage.gov/b")
+    rows = vendor.build_rows([line], [finding])
+    assert [(r.source, r.type, r.rule_key, r.link, r.unit_prices) for r in rows] == [
+        ("GSA Advantage (gsaadvantage.gov)", "Mandatory source", "gsa_os4", "https://gsaadvantage.gov/a", {"l1": 10.0})]
+    assert vendor.answer_row(rows[0], [line])["price"] == "10.00"
+    assert vendor.disagreements(rows) == [("gsaadvantage.gov", Decimal("10.00"), Decimal("12.00"))]
+    assert vendor.disagreement_note(vendor.disagreements(rows)) == (
+        "More than one price was found for the same item at gsaadvantage.gov ($10.00 and $12.00 per unit); "
+        "the price found first is used. Check the price on the site.")
+
+
+def test_the_same_price_twice_is_no_disagreement() -> None:
+    line = EstimateLine(id="l1", description="Paper", sources=[_src("UNICOR", "https://unicor.gov/a", 5.0)])
+    finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.004, "https://www.unicor.gov/b")
+    rows = vendor.build_rows([line], [finding])
+    assert [(r.source, r.type) for r in rows] == [("UNICOR (unicor.gov)", "Mandatory source")]
+    assert vendor.disagreements(rows) == [] and vendor.disagreement_note([]) is None
+
+
+def test_disagreements_at_several_sites_are_one_note() -> None:
+    found = [(f"s{n}.example.com", Decimal("1.00"), Decimal("2.00")) for n in range(5)]
+    assert vendor.disagreement_note(found[:2]) == (
+        "More than one price was found for the same item at s0.example.com ($1.00 and $2.00 per unit) and "
+        "s1.example.com ($1.00 and $2.00 per unit); the price found first is used for each. "
+        "Check these prices on the sites.")
+    assert vendor.disagreement_note(found) == (
+        "More than one price was found for the same item at s0.example.com ($1.00 and $2.00 per unit), "
+        "s1.example.com ($1.00 and $2.00 per unit), s2.example.com ($1.00 and $2.00 per unit) and 2 more; "
+        "the price found first is used for each. Check these prices on the sites.")
+    assert vendor.disagreement_note(found, named=False) == (
+        "More than one price was found for the same item at 5 sources; the price found first is used for each. "
+        "Check these prices on the sites.")
+
+
+def test_a_site_and_its_subdomains_are_one_row() -> None:
+    lines = [
+        EstimateLine(id="l1", description="x", sources=[_src("CDW", "https://shop.cdw.com/a", 5.0)]),
+        EstimateLine(id="l2", description="y", sources=[_src("CDW", "https://www.cdw.com/b", 6.0)]),
+        EstimateLine(id="l3", description="z", sources=[_src("CDW", "https://b2b.cdw.com/c", 7.0),
+                                                        _src("Other", "https://notcdw.com/c", 7.0)]),
+    ]
+    rows = vendor.build_rows(lines, [])
+    assert [(r.source, r.site, r.link, r.unit_prices) for r in rows] == [
+        ("CDW (cdw.com)", "cdw.com", "https://shop.cdw.com/a", {"l1": 5.0, "l2": 6.0, "l3": 7.0}),
+        ("notcdw.com", "notcdw.com", "https://notcdw.com/c", {"l3": 7.0})]
+    assert vendor.choose(rows, lines) is rows[0]
+
+
+def test_a_second_price_from_another_page_of_a_site_is_a_disagreement() -> None:
+    line = _line(_src("CDW", "https://shop.cdw.com/a", 5.0), _src("CDW", "https://cdw.com/b", 4.0))
+    rows = vendor.build_rows([line], [])
+    assert [r.unit_prices for r in rows] == [{"l1": 5.0}]
+    assert vendor.disagreements(rows) == [("cdw.com", Decimal("5.00"), Decimal("4.00"))]
+
+
+def test_a_source_without_a_website_is_never_suggested() -> None:
+    line = _line(_src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE), _src("Shop", "https://shop.example.com/", 50.0))
+    rows = vendor.build_rows([line], [])
+    assert rows[0].complete([line]) and rows[0].site is None
+    assert vendor.choose(rows, [line]) is rows[1]
+    assert vendor.choose(rows[:1], [line]) is None and not rows[0].chosen
