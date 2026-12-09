@@ -11,7 +11,7 @@ import uuid
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -40,6 +40,7 @@ from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
 
 logger = logging.getLogger(__name__)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
@@ -340,7 +341,7 @@ def _moved_in(package_dir: Path, pending: dict) -> bool:
         return True
     if all(found[name] == was for name, was in before.items()):
         return False
-    return not _is_a_copy(before, found)
+    return not _is_a_copy(before, found, pending.get("started_at"))
 
 
 def _is_a_fingerprint(value: object) -> bool:
@@ -348,7 +349,7 @@ def _is_a_fingerprint(value: object) -> bool:
             and all(isinstance(part, int) and not isinstance(part, bool) for part in value))
 
 
-def _is_a_copy(before: dict, found: dict) -> bool:
+def _is_a_copy(before: dict, found: dict, started_at: object) -> bool:
     """Whether the files found are the ones the note describes, written out again by a copy of the folder.
 
     Copying the data folder, or restoring it from a backup, gives every file
@@ -362,25 +363,39 @@ def _is_a_copy(before: dict, found: dict) -> bool:
     appeared or went, and one the note does not describe as a publish does
     (three numbers): not a copy. So a copy that did not keep the times of
     writing is not taken for the package either, which is the safe side.
+
+    The time of writing is all that is left to go by once every inode
+    differs, so it must also be one the earlier package can have: every file
+    found was written before the generation of this note was asked for
+    (``started_at``). What that generation made, it wrote later. A note
+    whose time cannot be read vouches for no file.
     """
+    started = _when(started_at)
+    if started is None:
+        return False
+    asked_for = (started - EPOCH) // timedelta(microseconds=1) * 1000      # in nanoseconds, as the times of writing
     files = [(was, found[name]) for name, was in before.items() if was is not None or found[name] is not None]
     return bool(files) and all(
-        _is_a_fingerprint(was) and now is not None and now[0] != was[0] and now[1:] == was[1:]
+        _is_a_fingerprint(was) and now is not None and now[0] != was[0] and now[1:] == was[1:] and now[2] < asked_for
         for was, now in files
     )
 
 
-def _is_stale(stamp: object) -> bool:
-    """Whether a time is longer ago than any generation takes. One that cannot be read is: nothing vouches for it."""
+def _when(stamp: object) -> datetime | None:
+    """The time a record gives, or None when it gives none that can be read."""
     try:
         then = datetime.fromisoformat(stamp) if isinstance(stamp, str) else None
     except ValueError:
-        then = None
-    if then is None:
-        return True
-    if then.tzinfo is None:
+        return None
+    if then is not None and then.tzinfo is None:
         then = then.replace(tzinfo=UTC)
-    return (datetime.now(UTC) - then).total_seconds() > STALE_BUILD_SECONDS
+    return then
+
+
+def _is_stale(stamp: object) -> bool:
+    """Whether a time is longer ago than any generation takes. One that cannot be read is: nothing vouches for it."""
+    then = _when(stamp)
+    return then is None or (datetime.now(UTC) - then).total_seconds() > STALE_BUILD_SECONDS
 
 
 def _as_failed(record: dict, error: str) -> dict:
