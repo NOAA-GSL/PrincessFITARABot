@@ -3,7 +3,8 @@
 Another person's package under the same number is moved aside, where only an
 administrator can reach it. An earlier package of the same person (or one with
 no owner on it) stays exactly as it was until the new generation has
-succeeded; when generation fails it is still there, ZIP and all.
+succeeded; when generation fails it is still there, ZIP, record and all.
+When it succeeds, what it did not make is removed.
 
 Everything here happens inside pytest's temporary directory: the ``out``
 fixture checks where OUTPUT_DIR points before any test sends anything.
@@ -113,8 +114,8 @@ def _record(pkg: Path) -> dict:
 
 
 def _nothing_half_built(out: Path) -> bool:
-    building = out / "packages" / ".building"
-    return not building.exists() or not any(building.iterdir())
+    building = out / "packages" / ".building"       # the packages' lock files are kept there too
+    return not building.exists() or not any(p.is_dir() for p in building.iterdir())
 
 
 # ── N3: another person's package is moved aside, not deleted ────────────────
@@ -202,8 +203,14 @@ def test_a_failed_generation_leaves_the_earlier_package_and_zip(
 ) -> None:
     _intake(client, out, None, ANN)
     pkg = _earlier(out, **stamp)
+    before = _record(pkg)
     assert _generate(client, ANN).status_code == 200
-    assert _record(pkg)["status"] == "failed"
+    # The record is the earlier one again, as it was (no owner is put on it by
+    # an attempt that made nothing), with a note that the last attempt failed.
+    after = _record(pkg)
+    assert after.pop("last_attempt_failed") is True
+    assert after.pop("last_attempt_at") and after.pop("last_attempt_error")
+    assert after == before
     assert (pkg / "doc.pdf").read_bytes() == OLD_DOC
     assert (pkg / "IGCE-PR-9.xlsx").read_bytes() == OLD_IGCE     # not half replaced either
     assert (pkg / "pkg-PR-9.zip").read_bytes() == OLD_ZIP
@@ -247,15 +254,16 @@ def test_what_a_successful_generation_records_is_where_the_files_are(
     assert _nothing_half_built(out)
 
 
-def test_generating_again_for_the_same_owner_replaces_what_it_makes_and_keeps_the_rest(
+def test_generating_again_for_the_same_owner_leaves_only_what_it_made(
     client: TestClient, out: Path, works: None
 ) -> None:
-    """As it always was: a file the new generation does not make is left where it is."""
+    """A file the new generation does not make is no longer part of the package: it goes once the new ones are in."""
     _intake(client, out, None, ANN)
     pkg = _earlier(out, owner_email="ann@noaa.gov")
     assert _generate(client, ANN).status_code == 200
     assert _record(pkg)["status"] == "completed"
-    assert (pkg / "doc.pdf").read_bytes() == OLD_DOC
+    assert sorted(f.name for f in pkg.iterdir()) == [
+        "IGCE-PR-9.xlsx", "PACKAGE_SUMMARY.md", "package.json", "pkg-PR-9.zip"]
     assert (pkg / "IGCE-PR-9.xlsx").read_bytes() == NEW_IGCE
     assert zipfile.ZipFile(pkg / "pkg-PR-9.zip").namelist()
 
@@ -269,12 +277,13 @@ def test_with_sign_in_off_generation_treats_the_earlier_files_the_same_way(
     _intake(client, out, None, None)
     pkg = _earlier(out)
     assert _generate(client, None).status_code == 200
-    assert (pkg / "doc.pdf").read_bytes() == OLD_DOC
     assert "owner_email" not in _record(pkg)
     if outcome == "fails":
-        assert _record(pkg)["status"] == "failed"
+        assert _record(pkg)["status"] == "completed" and _record(pkg)["last_attempt_failed"] is True
+        assert (pkg / "doc.pdf").read_bytes() == OLD_DOC
         assert (pkg / "IGCE-PR-9.xlsx").read_bytes() == OLD_IGCE and (pkg / "pkg-PR-9.zip").read_bytes() == OLD_ZIP
     else:
         assert _record(pkg)["status"] == "completed" and (pkg / "IGCE-PR-9.xlsx").read_bytes() == NEW_IGCE
+        assert not (pkg / "doc.pdf").exists() and "last_attempt_failed" not in _record(pkg)
     assert not (out / "packages" / ".replaced").exists()
     assert _nothing_half_built(out)

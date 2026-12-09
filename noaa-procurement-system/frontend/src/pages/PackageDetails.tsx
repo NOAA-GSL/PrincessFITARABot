@@ -122,6 +122,14 @@ export default function PackageDetails() {
         />
       )}
 
+      {pkg.last_attempt_failed && !isGenerating && pkg.status !== 'failed' && (
+        <PackageFailedCard
+          errorMessage="Generating this package again did not finish. The documents below are from the earlier generation, which is unchanged. You can retry."
+          onRetry={handleRetry}
+          isRetrying={generate.isPending}
+        />
+      )}
+
       {pkg.status !== 'failed' && (
         <>
           <ChecklistCard

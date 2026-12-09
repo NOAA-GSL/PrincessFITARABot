@@ -375,6 +375,9 @@ export interface PackageResponse {
   price_basis?: PackagePriceBasis | null;
   /** Checklist as it stood at generation, with the intake's ticks merged on read. null for older packages. */
   checklist?: ChecklistEntry[] | null;
+  /** The package was generated again and that failed: what is shown is the earlier package, unchanged. */
+  last_attempt_failed?: boolean;
+  last_attempt_at?: string | null;
 }
 
 export interface PackageListResponse {

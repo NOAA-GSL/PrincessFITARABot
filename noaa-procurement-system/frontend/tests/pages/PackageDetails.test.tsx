@@ -89,6 +89,29 @@ describe('PackageDetails page', () => {
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
 
+  it('keeps the earlier documents and says so when generating again failed', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, last_attempt_failed: true })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/generating this package again did not finish/i)).toBeInTheDocument();
+    expect(screen.getByText(/from the earlier generation/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.getByText('IGCE')).toBeInTheDocument();
+  });
+
+  it('says nothing about a failed attempt for a package that has none', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, last_attempt_failed: false })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('IGCE')).toBeInTheDocument();
+    expect(screen.queryByText(/generation failed/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+  });
+
   it('leaves the checklist card out for a failed package', async () => {
     server.use(
       http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...FAILED_PKG, checklist: [NEEDED_ITEM] })),

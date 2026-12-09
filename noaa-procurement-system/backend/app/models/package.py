@@ -60,6 +60,11 @@ class PackageResponse(BaseModel):
     # intake's ticks for outside items merged on read. Packages generated
     # before the checklist existed have none.
     checklist: list[ChecklistEntry] | None = None
+    # True when the package was generated again and that did not work: what is
+    # shown is the earlier package, kept as it was. Cleared by the next
+    # generation that succeeds.
+    last_attempt_failed: bool = False
+    last_attempt_at: str | None = None
 
 
 class PackageListResponse(BaseModel):

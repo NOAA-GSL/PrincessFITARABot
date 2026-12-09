@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
-from app.api.routes.packages import _is_package_dir, documents_for_zip
+from app.api.routes.packages import _is_package_dir, documents_for_zip, package_lock
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
@@ -329,10 +329,13 @@ def _clear_leftover_package(output_dir: Path, intake_id: str) -> None:
     """
     package_id = f"pkg-{intake_id}"
     leftover = output_dir / "packages" / package_id
-    if _is_package_dir(output_dir, package_id):
-        shutil.rmtree(leftover)
-    elif os.path.lexists(leftover) and (leftover.is_symlink() or not leftover.is_dir()):
-        leftover.unlink()                   # a link or a stray file: the name goes, whatever it points at stays
+    if not os.path.lexists(leftover):
+        return
+    with package_lock(output_dir, package_id):
+        if _is_package_dir(output_dir, package_id):
+            shutil.rmtree(leftover)
+        elif os.path.lexists(leftover) and (leftover.is_symlink() or not leftover.is_dir()):
+            leftover.unlink()               # a link or a stray file: the name goes, whatever it points at stays
 
 
 def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | None, Path]:
@@ -435,6 +438,9 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
             # path; this one changes only when the package is generated again.
             "purchase_path": path_made_for if isinstance(path_made_for, str) else None,
             "total_amount": _amount(pkg.get("total_amount")),
+            # True when the package was generated again and that failed: what is
+            # reported here is the earlier package, kept as it was.
+            "last_attempt_failed": pkg.get("last_attempt_failed") is True,
             "issues": _texts(pkg.get("validation_issues")),
             "warnings": _texts(pkg.get("validation_warnings")),
             "documents": documents}
