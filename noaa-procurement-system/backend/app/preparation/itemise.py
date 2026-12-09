@@ -45,7 +45,11 @@ Reply with JSON only, no markdown, in exactly this form:
 
 @dataclass(frozen=True)
 class DraftItem:
-    """An item as step 1 found it, before any price."""
+    """An item as step 1 found it, before any price.
+
+    The text is the model's, written from what a person typed: cleaned and
+    cut to length, but untrusted. Whatever shows it must escape it.
+    """
     description: str
     manufacturer: str | None = None
     part_number: str | None = None
@@ -89,7 +93,10 @@ def parse_reply(text: str) -> list[DraftItem] | None:
             return None
         manufacturer_ok, manufacturer = _optional_text(entry.get("manufacturer"), MAX_IDENTIFIER)
         part_ok, part_number = _optional_text(entry.get("part_number"), MAX_IDENTIFIER)
-        quantity = entry.get("quantity", 1)
+        # null means the text gave no quantity, the same as leaving the key out.
+        quantity = entry.get("quantity")
+        if quantity is None:
+            quantity = 1
         if not (manufacturer_ok and part_ok):
             return None
         if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= MAX_QUANTITY:
@@ -116,4 +123,4 @@ async def itemise(provider: LLMProvider, what: str, max_items: int) -> ItemiseRe
         # Length only: the reply can echo the request.
         logger.warning("Itemise reply could not be read (%d characters)", len(reply))
         return ItemiseResult(fallback(what), NO_ANSWER, 1)
-    return ItemiseResult(items[:max_items], OK, len(items))
+    return ItemiseResult(items[:max(1, max_items)], OK, len(items))

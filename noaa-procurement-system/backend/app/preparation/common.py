@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import unicodedata
 from typing import Any
 
 from app.llm.base import LLMProvider
@@ -32,12 +33,26 @@ def is_error(outcome: str | None) -> bool:
 
 
 def clean(value: object, limit: int) -> str:
-    """Text for a prompt: one line, no block markers, cut to ``limit``.
+    """Text for a prompt, or text kept from a reply: one line, no block markers, cut to ``limit``.
 
     Removing every "<<<" and ">>>" means typed text can neither close the
-    block it sits in nor open another.
+    block it sits in nor open another. The order matters: look-alikes are
+    made into the real characters (NFKC) and what cannot be seen is dropped
+    before the markers are looked for, so neither can hide one.
     """
-    text = str(value or "").replace("<<<", " ").replace(">>>", " ")
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    # Control, format, private-use, unassigned and surrogate characters (the
+    # Unicode "C" categories) are dropped: NUL, ESC, zero-width and
+    # direction marks, and a lone surrogate, which cannot be written as
+    # UTF-8. Line breaks and tabs are controls too, and stay as spaces.
+    text = "".join(
+        " " if ch.isspace() else ch
+        for ch in text
+        if ch.isspace() or not unicodedata.category(ch).startswith("C")
+    )
+    text = text.encode("utf-8", "ignore").decode("utf-8")
+    # A marker becomes a space, so removing one cannot join another together.
+    text = text.replace("<<<", " ").replace(">>>", " ")
     return " ".join(text.split())[:limit]
 
 
@@ -67,14 +82,17 @@ def _finite(token: str) -> float:
     return number
 
 
-def strict_object(text: str, keys: frozenset[str]) -> dict[str, Any] | None:
+def strict_object(text: object, keys: frozenset[str]) -> dict[str, Any] | None:
     """The reply as a JSON object with exactly ``keys``; None for anything else.
 
     No markdown fence and no prose around it: JSON mode returns bare JSON, and
     anything else is treated as no answer. So is a reply holding NaN or an
     infinity anywhere: Python reads them, but what a step keeps is stored as
-    JSON (app.json_file), where they are not valid.
+    JSON (app.json_file), where they are not valid. A reply that is not text
+    (bytes or a number would be read by json.loads) is no answer either.
     """
+    if not isinstance(text, str):
+        return None
     try:
         data = json.loads(text.strip(), parse_constant=_not_a_number, parse_float=_finite)
     except (ValueError, RecursionError):

@@ -10,6 +10,11 @@ from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
 
+# The HTTP limit of a JSON-only call. Without one a hung call keeps its worker
+# thread after the caller has stopped waiting (app.preparation.common waits
+# this long too).
+JSON_HTTP_TIMEOUT_SECONDS = 60
+
 
 class GeminiProvider(LLMProvider):
     """Google Gemini provider via Vertex AI using the google-genai SDK.
@@ -123,7 +128,10 @@ class GeminiProvider(LLMProvider):
         GenerateContentConfig.response_mime_type ("application/json") and
         GenerateContentResponse.text (None when there is no text part). JSON
         mode cannot be combined with the search tool (see _search), so this
-        call has none.
+        call has none. The HTTP limit is per request:
+        GenerateContentConfig.http_options, HttpOptions.timeout in
+        milliseconds (_api_client.get_timeout_in_seconds divides by 1000 for
+        the HTTP client), and with no retry_options a call is made once.
         Last verified: 2026-12-09
         """
         # The SDK call blocks; keep it off the event loop so a time limit can cancel the wait.
@@ -137,6 +145,7 @@ class GeminiProvider(LLMProvider):
                 max_output_tokens=max_output_tokens,
                 temperature=0,
                 response_mime_type="application/json",
+                http_options=self.genai_types.HttpOptions(timeout=JSON_HTTP_TIMEOUT_SECONDS * 1000),
             ),
         )
         return response.text or ""

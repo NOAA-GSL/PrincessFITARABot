@@ -1,4 +1,6 @@
 """JSON-only calls: the default on every provider, and Gemini's JSON mode."""
+import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -51,6 +53,51 @@ async def test_gemini_asks_for_json_without_search() -> None:
     assert config.tools is None
     assert config.max_output_tokens == 123
     assert config.temperature == 0
+
+
+async def test_gemini_gives_the_json_call_an_http_time_limit_in_milliseconds() -> None:
+    # google-genai 2.23.0: HttpOptions.timeout is milliseconds (_api_client.get_timeout_in_seconds).
+    from app.llm import gemini
+    provider = _provider(SimpleNamespace(text="{}"))
+    await provider.generate_json("p")
+    options = provider.client.models.generate_content.call_args.kwargs["config"].http_options
+    assert options.timeout == gemini.JSON_HTTP_TIMEOUT_SECONDS * 1000 == 60_000
+    assert options.retry_options is None
+
+
+async def test_the_other_gemini_calls_keep_no_http_time_limit() -> None:
+    provider = _provider(SimpleNamespace(text="x", candidates=[]))
+    await provider.search("p")
+    await provider.generate_content("{p}", {"p": "q"})
+    for call in provider.client.models.generate_content.call_args_list:
+        assert call.kwargs["config"].http_options is None
+
+
+async def test_gemini_json_call_runs_off_the_event_loop() -> None:
+    # The SDK call blocks. On the loop it would hold up everything, and no time limit could end the wait.
+    provider = _provider(None)
+    started, release = threading.Event(), threading.Event()
+    threads: list[int] = []
+
+    def blocking(**kwargs: Any) -> SimpleNamespace:
+        threads.append(threading.get_ident())
+        started.set()
+        release.wait(5)
+        return SimpleNamespace(text='{"a": 1}')
+
+    provider.client.models.generate_content.side_effect = blocking
+    call = asyncio.create_task(provider.generate_json("p"))
+    try:
+        # The loop keeps turning while the client is blocked.
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set() and not call.done()
+    finally:
+        release.set()
+    assert await call == '{"a": 1}'
+    assert threads and threads[0] != threading.get_ident()
 
 
 async def test_gemini_empty_reply_is_an_empty_string() -> None:

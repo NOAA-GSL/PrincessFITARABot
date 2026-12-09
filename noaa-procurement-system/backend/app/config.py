@@ -1,6 +1,7 @@
 """Application configuration using Pydantic Settings."""
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -71,7 +72,7 @@ class Settings(BaseSettings):
     # The whole unattended run's limit, in seconds.
     PREPARATION_TIMEOUT_SECONDS: float = 180
     # Items researched per preparation; a request naming more gets a note.
-    PREPARATION_MAX_ITEMS: int = 10
+    PREPARATION_MAX_ITEMS: int = Field(default=10, ge=1)
 
     # File paths
     TEMPLATES_DIR: str = "/app/templates"

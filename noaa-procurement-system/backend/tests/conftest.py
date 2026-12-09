@@ -121,8 +121,9 @@ class FakeAgentProvider(FakeSearchProvider):
     """A provider that searches and answers JSON-only calls, for "Prepare this purchase".
 
     ``json_replies`` maps a piece of the prompt (a step's task line is enough)
-    to the reply; a reply that is an exception is raised. A prompt nothing
-    matches gets an empty reply, which every step treats as no answer.
+    to the reply; a reply that is an exception is raised. A list of replies
+    is given one per call, in order, and its last one repeats. A prompt
+    nothing matches gets an empty reply, which every step treats as no answer.
     ``delay`` makes every JSON call wait that many seconds first.
     """
     provider_name = "fake"
@@ -130,16 +131,27 @@ class FakeAgentProvider(FakeSearchProvider):
 
     def __init__(self) -> None:
         super().__init__()
-        self.json_replies: dict[str, str | Exception] = {}
+        self.json_replies: dict[str, str | Exception | list[str | Exception]] = {}
         self.json_prompts: list[str] = []
+        # The token budget of each JSON call, in step with json_prompts.
+        self.json_max_tokens: list[int] = []
+        self._json_calls: dict[str, int] = {}
         self.delay: float = 0
 
     async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
         self.json_prompts.append(prompt)
+        self.json_max_tokens.append(max_tokens)
         if self.delay:
             await asyncio.sleep(self.delay)
         for needle, reply in self.json_replies.items():
             if needle in prompt:
+                if isinstance(reply, list):
+                    if not reply:
+                        return ""
+                    # The list itself is left as the test wrote it.
+                    turn = self._json_calls.get(needle, 0)
+                    self._json_calls[needle] = turn + 1
+                    reply = reply[min(turn, len(reply) - 1)]
                 if isinstance(reply, Exception):
                     raise reply
                 return reply

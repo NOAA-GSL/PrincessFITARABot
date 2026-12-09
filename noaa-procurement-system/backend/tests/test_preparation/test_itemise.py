@@ -33,6 +33,18 @@ def test_missing_optional_keys_take_their_defaults() -> None:
         itemise.DraftItem("Stapler")]
 
 
+def test_a_null_quantity_means_one() -> None:
+    assert itemise.parse_reply(json.dumps({"items": [{"description": "Stapler", "quantity": None}]})) == [
+        itemise.DraftItem("Stapler")]
+
+
+def test_what_cannot_be_stored_is_dropped_from_an_answer() -> None:
+    # json reads "\\ud800" as a lone surrogate, which cannot be written as UTF-8.
+    reply = '{"items": [{"description": "Label\\ud800 printer\\u0000", "manufacturer": "Ze\\u200bbra\\u202e"}]}'
+    assert itemise.parse_reply(reply) == [itemise.DraftItem("Label printer", "Zebra")]
+    json.dumps(itemise.parse_reply(reply)[0].description).encode("utf-8")
+
+
 @pytest.mark.parametrize("reply", [
     "",
     "Here are your items",
@@ -43,6 +55,9 @@ def test_missing_optional_keys_take_their_defaults() -> None:
     json.dumps({"items": [{"description": "x", "quantity": True}]}),
     json.dumps({"items": [{"description": "x", "quantity": 1.5}]}),
     json.dumps({"items": [{"description": "   "}]}),
+    json.dumps({"items": [{"description": "\u200b\u202e\u0000\ufeff"}]}),
+    json.dumps({"items": [{"description": "x", "quantity": False}]}),
+    json.dumps({"items": [{"description": "x", "quantity": "2"}]}),
     json.dumps({"items": [{"description": "x", "part_number": 421}]}),
     json.dumps({"items": [{"manufacturer": "Zebra"}]}),
     json.dumps({"items": [{"description": "x"}], "note": "extra"}),
@@ -73,6 +88,15 @@ async def test_an_unusable_answer_falls_back_to_the_text_itself(agent_provider) 
     assert result.named == 1
 
 
+async def test_an_unreadable_reply_is_logged_by_its_length_only(agent_provider, caplog) -> None:
+    reply = "I think you want a printer."
+    agent_provider.json_replies[itemise.ITEMISE_TASK] = reply
+    with caplog.at_level("WARNING"):
+        await itemise.itemise(agent_provider, WHAT, 10)
+    assert f"({len(reply)} characters)" in caplog.text
+    assert "printer" not in caplog.text and WHAT not in caplog.text
+
+
 async def test_an_exception_falls_back_and_is_logged_by_type_only(agent_provider, caplog) -> None:
     agent_provider.json_replies[itemise.ITEMISE_TASK] = RuntimeError("secret prompt text")
     result = await itemise.itemise(agent_provider, WHAT, 10)
@@ -87,3 +111,21 @@ async def test_only_the_first_items_are_kept(agent_provider) -> None:
     result = await itemise.itemise(agent_provider, WHAT, 2)
     assert [i.description for i in result.items] == ["Item 0", "Item 1"]
     assert result.named == 3
+
+
+@pytest.mark.parametrize("limit", [0, -3])
+async def test_a_limit_below_one_still_keeps_an_item(agent_provider, limit: int) -> None:
+    agent_provider.json_replies[itemise.ITEMISE_TASK] = GOOD
+    result = await itemise.itemise(agent_provider, WHAT, limit)
+    assert [i.description for i in result.items] == ["Thermal label printer"]
+    assert result.named == 2
+
+
+def test_the_item_limit_setting_cannot_be_below_one() -> None:
+    from pydantic import ValidationError
+
+    from app.config import Settings
+    assert Settings(PREPARATION_MAX_ITEMS=1).PREPARATION_MAX_ITEMS == 1
+    for value in (0, -1):
+        with pytest.raises(ValidationError):
+            Settings(PREPARATION_MAX_ITEMS=value)
