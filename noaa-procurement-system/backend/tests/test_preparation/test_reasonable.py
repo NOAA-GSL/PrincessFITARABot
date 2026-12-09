@@ -11,11 +11,8 @@ from app.preparation.vendor import GSA, MANDATORY, OPEN_MARKET, PriceRow
 
 LINES = [EstimateLine(id="l1", description="Thermal label printer")]
 TWO = LINES + [EstimateLine(id="l2", description="Label rolls", quantity=12)]
-SENTENCES = [
-    "AbilityOne lists the item with a price (checked by web search).",
-    "UNICOR does not list the item with a price on the open web "
-    "(checked by web search; listings behind a sign-in were not checked).",
-]
+# As step 4 writes them: tied to its wording, so a change there is seen here.
+SENTENCES = [mandatory.outcome_sentence("AbilityOne", 1, 1), mandatory.outcome_sentence("UNICOR", 1, 0)]
 GSA_ROW = "GSA Advantage (gsaadvantage.gov)"
 CDW_ROW = "CDW-G (cdwg.com)"
 ABILITYONE_ROW = "AbilityOne (abilityone.gov)"
@@ -214,7 +211,7 @@ def test_one_site_found_twice_is_one_source_and_the_two_prices_are_said() -> Non
         "its price was found on GSA Advantage when the mandatory source GSA OS4 was checked; "
         "whether the listing is sold under GSA OS4 was not checked. "
         "More than one price was found for the same item at gsaadvantage.gov ($12.00 and $10.00 per unit); "
-        "the price found first is used. Check the price on the site.")
+        "the price listed first is used. Check the price on the site.")
 
 
 def test_a_source_without_a_website_is_said_apart_and_not_compared() -> None:
@@ -311,7 +308,7 @@ async def test_a_statement_too_long_for_the_field_counts_its_sources_instead_of_
         "No single source priced every item, so no vendor is suggested and no price for the whole purchase "
         "was found. Prices for part of it were found at 7 sources. These amounts may cover different items "
         "and were not compared with one another. More than one price was found for the same item at 7 sources; "
-        "the price found first is used for each. Check these prices on the sites. "
+        "one of them is used for each. Check these prices on the sites. "
         + " ".join(evidence.mandatory_sentences))
 
 

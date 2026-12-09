@@ -419,7 +419,7 @@ def test_a_mandatory_source_the_research_also_found_is_one_row() -> None:
     assert vendor.disagreements(rows) == [("gsaadvantage.gov", Decimal("12.00"), Decimal("10.00"))]
     assert vendor.disagreement_note(vendor.disagreements(rows)) == (
         "More than one price was found for the same item at gsaadvantage.gov ($12.00 and $10.00 per unit); "
-        "the price found first is used. Check the price on the site.")
+        "the price listed first is used. Check the price on the site.")
 
 
 def test_the_same_price_twice_is_no_disagreement() -> None:
@@ -434,14 +434,56 @@ def test_disagreements_at_several_sites_are_one_note() -> None:
     found = [(f"s{n}.example.com", Decimal("1.00"), Decimal("2.00")) for n in range(5)]
     assert vendor.disagreement_note(found[:2]) == (
         "More than one price was found for the same item at s0.example.com ($1.00 and $2.00 per unit) and "
-        "s1.example.com ($1.00 and $2.00 per unit); the price found first is used for each. "
+        "s1.example.com ($1.00 and $2.00 per unit); the price listed first is used for each. "
         "Check these prices on the sites.")
     assert vendor.disagreement_note(found) == (
         "More than one price was found for the same item at s0.example.com ($1.00 and $2.00 per unit), "
         "s1.example.com ($1.00 and $2.00 per unit), s2.example.com ($1.00 and $2.00 per unit) and 2 more; "
-        "the price found first is used for each. Check these prices on the sites.")
+        "the price listed first is used for each. Check these prices on the sites.")
+    # Counted, no price is listed: nothing is said about which is "first".
     assert vendor.disagreement_note(found, named=False) == (
-        "More than one price was found for the same item at 5 sources; the price found first is used for each. "
+        "More than one price was found for the same item at 5 sources; one of them is used for each. "
+        "Check these prices on the sites.")
+    assert vendor.disagreement_note(found[:1], named=False) == (
+        "More than one price was found for the same item at one source; one of them is used. "
+        "Check the price on the site.")
+
+
+def test_a_site_with_several_disagreements_is_one_source_named_once() -> None:
+    lines = [
+        EstimateLine(id="l1", description="x", sources=[_src("CDW", "https://shop.cdw.com/a", 5.0),
+                                                        _src("CDW", "https://cdw.com/a", 4.0)]),
+        EstimateLine(id="l2", description="y", sources=[_src("CDW", "https://cdw.com/b", 7.0),
+                                                        _src("CDW", "https://www.cdw.com/b2", 8.0),
+                                                        _src("Uline", "https://uline.com/b", 1.0),
+                                                        _src("Uline", "https://uline.com/b2", 1.5)]),
+    ]
+    found = vendor.disagreements(vendor.build_rows(lines, []))
+    assert found == [("cdw.com", Decimal("5.00"), Decimal("4.00")), ("cdw.com", Decimal("7.00"), Decimal("8.00")),
+                     ("uline.com", Decimal("1.00"), Decimal("1.50"))]
+    assert vendor.disagreement_note(found[:2]) == (
+        "More than one price was found for the same item in 2 cases at cdw.com ($5.00 and $4.00 per unit; "
+        "$7.00 and $8.00 per unit); the price listed first is used for each. Check these prices on the site.")
+    assert vendor.disagreement_note(found) == (
+        "More than one price was found for the same item in 3 cases at cdw.com ($5.00 and $4.00 per unit; "
+        "$7.00 and $8.00 per unit) and uline.com ($1.00 and $1.50 per unit); the price listed first is used "
+        "for each. Check these prices on the sites.")
+    # Sources are counted, not disagreements.
+    assert vendor.disagreement_note(found[:2], named=False) == (
+        "More than one price was found for the same item in 2 cases at one source; one of them is used for each. "
+        "Check these prices on the site.")
+    assert vendor.disagreement_note(found, named=False) == (
+        "More than one price was found for the same item in 3 cases at 2 sources; one of them is used for each. "
+        "Check these prices on the sites.")
+
+
+def test_many_disagreements_are_counted_past_the_third_site_and_the_third_at_a_site() -> None:
+    found = [("a.example", Decimal(n), Decimal(n + 1)) for n in range(1, 6)]
+    found += [(f"s{n}.example", Decimal("1.00"), Decimal("2.00")) for n in range(4)]
+    assert vendor.disagreement_note(found) == (
+        "More than one price was found for the same item in 9 cases at a.example ($1.00 and $2.00 per unit; "
+        "$2.00 and $3.00 per unit; $3.00 and $4.00 per unit; and 2 more), s0.example ($1.00 and $2.00 per unit), "
+        "s1.example ($1.00 and $2.00 per unit) and 2 more; the price listed first is used for each. "
         "Check these prices on the sites.")
 
 

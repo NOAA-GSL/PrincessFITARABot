@@ -54,7 +54,8 @@ MAX_NAME = 120
 # A shorter name is too common to say whose a site is.
 _MIN_NAME = 3
 _NO_WEBSITE = " (no website)"
-# How many sites a note names before it counts the rest.
+# How many sites a note names before it counts the rest, and how many pairs
+# of prices at one site.
 _MAX_NAMED = 3
 # How many sources a note lists before it counts the rest.
 _MAX_LISTED = 10
@@ -480,22 +481,34 @@ def disagreements(rows: list[PriceRow]) -> list[tuple[str, Decimal, Decimal]]:
 def disagreement_note(found: list[tuple[str, Decimal, Decimal]], *, named: bool = True) -> str | None:
     """One sentence for a note flag and for the statement, or None when no prices disagree.
 
-    ``named=False`` counts the sources instead of naming them.
+    A source is named once, with each pair of prices found there, the price
+    used listed first. ``named=False`` counts the sources instead of naming
+    them; with no price listed, it says only that one of them is used.
     """
     if not found:
         return None
-    one = len(found) == 1
+    by_site: dict[str, list[str]] = {}
+    for where, used, other in found:
+        by_site.setdefault(where, []).append(f"${money(used)} and ${money(other)} per unit")
     if named:
-        said = [f"{where} (${money(kept)} and ${money(other)} per unit)" for where, kept, other in found[:_MAX_NAMED]]
-        if len(found) > _MAX_NAMED:
-            said.append(f"{len(found) - _MAX_NAMED} more")
-        where = said[0] if one else ", ".join(said[:-1]) + " and " + said[-1]
+        said = []
+        for where, pairs in list(by_site.items())[:_MAX_NAMED]:
+            listed = pairs[:_MAX_NAMED] + ([f"and {len(pairs) - _MAX_NAMED} more"] if len(pairs) > _MAX_NAMED else [])
+            said.append(f"{where} ({'; '.join(listed)})")
+        if len(by_site) > _MAX_NAMED:
+            said.append(f"{len(by_site) - _MAX_NAMED} more")
+        at = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
+        which = "the price listed first is used"
     else:
-        where = "one source" if one else f"{len(found)} sources"
-    return (
-        f"More than one price was found for the same item at {where}; the price found first is used"
-        + (". Check the price on the site." if one else " for each. Check these prices on the sites.")
-    )
+        at = "one source" if len(by_site) == 1 else f"{len(by_site)} sources"
+        which = "one of them is used"
+    # More disagreements than sources: say how many, so a site named once is not read as one.
+    cases = f" in {len(found)} cases" if len(found) > len(by_site) else ""
+    if len(found) == 1:
+        end = ". Check the price on the site."
+    else:
+        end = f" for each. Check these prices on the {'site' if len(by_site) == 1 else 'sites'}."
+    return f"More than one price was found for the same item{cases} at {at}; {which}{end}"
 
 
 def choose(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
