@@ -88,10 +88,14 @@ class Evidence:
     # for (app.preparation.mandatory.MandatoryResult.answered). A rule that
     # is not here was not checked for this purchase.
     answered: Mapping[str, int] = field(default_factory=dict)
+    # Mandatory-source rule key -> how many of those replies settled nothing
+    # (app.preparation.mandatory.MandatoryResult.unclear). A rule that is
+    # not here is taken to have had none.
+    unclear: Mapping[str, int] = field(default_factory=dict)
 
 
 def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sentences: list[str],
-                  answered: Mapping[str, int] | None = None) -> Evidence:
+                  answered: Mapping[str, int] | None = None, unclear: Mapping[str, int] | None = None) -> Evidence:
     """What the statement rests on. A row with no real price for these items is not evidence.
 
     Call it after app.preparation.vendor.choose, with the same ``lines``.
@@ -99,8 +103,17 @@ def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sen
     a check that did not run, and the statement gives them word for word.
     ``answered`` is that same check's (MandatoryResult.answered): which
     mandatory sources were checked, and for how many items the check came
-    back. Without it no source is taken to have been checked.
+    back. Without it no source is taken to have been checked. ``unclear``
+    is that same check's too (MandatoryResult.unclear): for how many items
+    the reply that came back settled nothing. Give it: without it every
+    reply that came back is taken to have settled something, and the
+    statement can say the check "did not find" a price beside the check's
+    own sentence that the source could not be confirmed either way.
     """
+    def counts(given: Mapping[str, int] | None) -> dict[str, int]:
+        return {key: count for key, count in (given or {}).items()
+                if key in RULES_BY_KEY and isinstance(count, int) and not isinstance(count, bool)}
+
     kept = []
     for row in rows:
         price = row.total(lines)
@@ -126,8 +139,8 @@ def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sen
         mandatory_sentences=tuple(s for s in sentences if s),
         items=len(lines),
         disagreements=tuple(disagreements(rows)),
-        answered={key: count for key, count in (answered or {}).items()
-                  if key in RULES_BY_KEY and isinstance(count, int) and not isinstance(count, bool)},
+        answered=counts(answered),
+        unclear=counts(unclear),
     )
 
 
@@ -203,9 +216,11 @@ def _research_only(evidence: Evidence) -> list[tuple[EvidenceRow, MandatoryRule]
 def _not_mandatory(row: EvidenceRow, rule: MandatoryRule, evidence: Evidence) -> str:
     """For a row of _research_only: where its prices came from, and that its site is not treated as a mandatory source.
 
-    The check "did not find" them when it came back for every item; when a
-    search of it failed or did not finish, all that is known is that it
-    "did not confirm" them.
+    The check "did not find" them only when every search of it found a
+    price or was a counted nothing-found. When a search of it failed or did
+    not finish, or a reply settled nothing, all that is known is that it
+    "did not confirm" them: so "did not find" never stands beside the
+    check's own "could not be confirmed either way".
     """
     if row.items_in_all == 1:
         what = "a price"
@@ -216,7 +231,8 @@ def _not_mandatory(row: EvidenceRow, rule: MandatoryRule, evidence: Evidence) ->
     else:
         what = f"prices for {row.items_priced} of the {row.items_in_all} items"
     them = "it" if row.items_priced == 1 else "them"
-    find = "find" if evidence.answered[rule.key] >= row.items_in_all else "confirm"
+    settled = evidence.answered[rule.key] >= row.items_in_all and not evidence.unclear.get(rule.key, 0)
+    find = "find" if settled else "confirm"
     mine = [other for other in evidence.rows if other.rule_key == rule.key and other.check_priced]
     # The check found a price for the source on another of its hosts: here it found none.
     there = " there" if mine else ""

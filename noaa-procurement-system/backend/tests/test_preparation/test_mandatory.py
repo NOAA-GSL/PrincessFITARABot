@@ -1148,3 +1148,23 @@ async def test_a_search_that_comes_back_after_the_time_ran_out_is_not_counted(la
                                 OUT_OF_TIME.format(names="UNICOR was")]
     assert (result.outcome, result.cut, result.answered) == (OK, True, {"abilityone": 1, "unicor": 0})
 
+
+
+async def test_the_replies_that_settled_nothing_are_counted_for_each_rule_searched(agent_provider) -> None:
+    # What step 6 needs to say "did not find" only of a check every search of which settled something.
+    reading = _reading(is_office_supplies=True, is_it_hardware=True)
+    agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(("UNICOR", "unicor.gov", 2.5))
+    agent_provider.replies["Mandatory source to check: AbilityOne"] = SearchResult(text="It may be sold there.")
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(
+        text="No reliable price found.", search_queries=["gsa advantage label printer"])
+    result = await mandatory.check(agent_provider, reading, [LINE, LINE2])
+    # A rule that is not searched for (CSP Enterprises) has no count, as it has none of what came back.
+    assert result.unclear == {"gsa_os4": 0, "abilityone": 2, "unicor": 0}
+    assert result.answered == {"gsa_os4": 2, "abilityone": 2, "unicor": 2}
+    # A search that failed or did not finish is not an unclear reply: it did not come back.
+    agent_provider.replies["Mandatory source to check: AbilityOne"] = RuntimeError("down")
+    result = await mandatory.check(agent_provider, reading, [LINE, LINE2])
+    assert (result.unclear["abilityone"], result.answered["abilityone"]) == (0, 0)
+    result = await mandatory.check(agent_provider, reading, [LINE], time_limit=0)
+    assert result.unclear == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
+    assert (await mandatory.check(agent_provider, reading, [])).unclear == {}

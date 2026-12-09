@@ -187,6 +187,11 @@ class MandatoryResult:
     answered: dict[str, int] = field(default_factory=dict)
     # Whether the time limit ended the check before every search was back.
     cut: bool = False
+    # Rule key -> how many of the searches that came back settled nothing
+    # (a reply that neither gave a price that counts nor was a counted
+    # nothing-found): one entry for every rule in ``answered``. Only a rule
+    # with none of them, and back for every item, was checked through.
+    unclear: dict[str, int] = field(default_factory=dict)
 
 
 def applicable_rules(reading: Reading | None) -> list[MandatoryRule]:
@@ -641,6 +646,7 @@ async def check(
     sentences: list[str] = []
     notes: list[str] = []
     answered: dict[str, int] = {}
+    unsettled: dict[str, int] = {}
     # The rules none of whose searches finished: said together, last.
     not_checked: list[MandatoryRule] = []
     if reading is None:
@@ -657,6 +663,7 @@ async def check(
         unclear = [result for result in mine if result is _Answer.UNCLEAR]
         unfinished = [result for result in mine if result is _Answer.UNFINISHED]
         answered[rule.key] = len(mine) - len(failed) - len(unfinished)
+        unsettled[rule.key] = len(unclear)
         findings.extend(found)
         if len(unfinished) == len(lines):
             not_checked.append(rule)
@@ -676,4 +683,4 @@ async def check(
         outcome = error_outcome(errors[0])
     else:
         outcome = OK if findings else NO_ANSWER
-    return MandatoryResult(findings, sentences, notes, outcome, answered, bool(late))
+    return MandatoryResult(findings, sentences, notes, outcome, answered, bool(late), unsettled)

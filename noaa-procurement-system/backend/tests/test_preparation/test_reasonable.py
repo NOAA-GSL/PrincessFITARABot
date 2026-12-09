@@ -3,10 +3,12 @@ from decimal import Decimal
 
 import pytest
 
+from app.llm.base import SearchResult
 from app.models.estimate import EstimateLine, PriceSource, SourceType
 from app.preparation import mandatory, reasonable, vendor
 from app.preparation.common import NO_ANSWER, OK, SKIPPED
 from app.preparation.mandatory import MandatoryFinding
+from app.preparation.reading import Reading
 from app.preparation.vendor import GSA, MANDATORY, OPEN_MARKET, PriceRow
 
 LINES = [EstimateLine(id="l1", description="Thermal label printer")]
@@ -42,11 +44,12 @@ def _doc(name: str, reference: str, price: float) -> PriceSource:
 
 
 def _written(lines: list[EstimateLine], findings: list[MandatoryFinding] | None = None,
-             sentences: list[str] | None = None, answered: dict[str, int] | None = None) -> str | None:
+             sentences: list[str] | None = None, answered: dict[str, int] | None = None,
+             unclear: dict[str, int] | None = None) -> str | None:
     """The statement for an estimate, by the way the runner gets it: rows, the choice, the evidence."""
     rows = vendor.build_rows(lines, findings or [])
     vendor.choose(rows, lines)
-    return reasonable.write(reasonable.evidence_from(rows, lines, sentences or [], answered))
+    return reasonable.write(reasonable.evidence_from(rows, lines, sentences or [], answered, unclear))
 
 
 def _two_items(first: list[PriceSource], second: list[PriceSource]) -> list[EstimateLine]:
@@ -591,6 +594,61 @@ def test_a_check_that_did_not_come_back_for_every_item_is_not_said_to_have_looke
         assert NOT_MANDATORY.format(what="prices for every item", site="unicor.gov", said="UNICOR",
                                     find="confirm them") in text
         assert "did not find" not in text and text.endswith(sentence)
+
+
+@pytest.mark.parametrize("unclear", [1, 2])
+def test_a_check_with_a_reply_that_settled_nothing_is_not_said_to_have_looked_and_found_nothing(unclear: int) -> None:
+    # Every search came back, and one reply or more was unclear: "did not find" would stand beside
+    # "could not be confirmed either way".
+    lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {}, other=1.0)
+    sentence = mandatory.outcome_sentence("UNICOR", 2, 0, unclear)
+    assert "could not be confirmed either way" in sentence
+    text = _written(lines, findings, [sentence], {"unicor": 2}, {"unicor": unclear})
+    assert NOT_MANDATORY.format(what="prices for every item", site="unicor.gov", said="UNICOR",
+                                find="confirm them") in text
+    assert "did not find" not in text and text.endswith(sentence)
+
+
+def test_did_not_find_is_said_only_when_every_search_found_a_price_or_counted_as_nothing_found() -> None:
+    lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {}, other=1.0)
+    found = NOT_MANDATORY.format(what="prices for every item", site="unicor.gov", said="UNICOR", find="find them")
+    assert found in _written(lines, findings, [], {"unicor": 2}, {"unicor": 0})
+    assert found in _written(lines, findings, [], {"unicor": 2}, {"abilityone": 2})
+    # Not given, the count of unclear replies is not known to be more than none: as before it was counted.
+    assert found in _written(lines, findings, [], {"unicor": 2})
+    # A count that is no count, or of no rule, is not kept: as with what came back.
+    evidence = reasonable.evidence_from([], lines, [], {"unicor": 2},
+                                        {"unicor": True, "abilityone": "1", "gsa_os4": 1, "other": 3})
+    assert evidence.unclear == {"gsa_os4": 1}
+    for one in (1, 2):
+        unclear = _written(lines, findings, [], {"unicor": 2}, {"unicor": one})
+        assert "did not confirm them" in unclear and "did not find" not in unclear
+
+
+async def test_the_statement_of_a_check_whose_reply_was_unclear_does_not_say_the_check_did_not_find_it(
+        agent_provider) -> None:
+    # The whole way, as the runner goes: the check, the rows, the choice, the evidence, the statement.
+    line = EstimateLine(id="l1", description="Desk", sources=[_src("UNICOR", "https://www.unicor.gov/desk", 10.0)])
+    reading = Reading(kind="Supplies", kind_reason="r", is_it=False, is_it_reason="r", is_property=False,
+                      is_property_reason="r", is_office_supplies=False, is_it_hardware=False,
+                      prohibited=[], extra_approvals=[])
+
+    async def written(reply: SearchResult) -> str:
+        agent_provider.replies["Mandatory source to check: UNICOR"] = reply
+        checked = await mandatory.check(agent_provider, reading, [line])
+        rows = vendor.build_rows([line], checked.findings)
+        vendor.choose(rows, [line])
+        return reasonable.write(reasonable.evidence_from(rows, [line], checked.sentences, checked.answered,
+                                                         unclear=checked.unclear))
+
+    text = await written(SearchResult(text="UNICOR may sell desks."))
+    assert "UNICOR could not be confirmed either way by web search" in text
+    assert "the mandatory-source check of UNICOR did not confirm it, so unicor.gov is not treated" in text
+    assert "did not find" not in text
+    # A counted nothing-found: the check looked, and "did not find" is what it did.
+    text = await written(SearchResult(text="No reliable price found.", search_queries=["unicor desk"]))
+    assert "A web search that named UNICOR found no price for the item" in text
+    assert "the mandatory-source check of UNICOR did not find it, so unicor.gov is not treated" in text
 
 
 def test_a_source_that_was_not_checked_for_this_purchase_is_not_said_to_have_been() -> None:
