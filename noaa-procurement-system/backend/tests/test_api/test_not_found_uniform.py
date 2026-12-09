@@ -2,8 +2,11 @@
 
 Otherwise the difference tells which requisition numbers, packages and quotes
 are in use. Every route that takes an intake, package or quote id is listed in
-ROUTES; ``test_every_route_with_an_id_is_covered`` fails when one is added to
-the app and not to the list.
+ROUTES. ``test_every_route_is_guarded_or_listed`` reads the routes from the app
+itself and fails when one is in neither ROUTES nor the short lists of routes
+that need no such guard: a route added later is a failure until someone has
+decided which it is, whatever its parameters are called and whether or not it
+is in the published schema.
 """
 import io
 import json
@@ -11,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from starlette.routing import Route
 
 from app.config import get_settings
 from app.main import app
@@ -19,7 +24,6 @@ from app.main import app
 ANN, BOB = {"X-User": "ann@noaa.gov"}, {"X-User": "bob@noaa.gov"}
 SOURCE = {"source_type": "gsa_advantage", "name": "GSA Advantage",
           "reference": "https://www.gsaadvantage.gov/item/123", "unit_price": 6100.0, "as_of_date": "2026-09-30"}
-ID_PARAMS = ("{intake_id}", "{package_id}", "{quote_id}")
 # Ann's records, and ids of the same shape that nobody has.
 THEIRS = {"intake_id": "PR-9", "package_id": "pkg-PR-9"}
 MISSING = {"intake_id": "PR-0", "package_id": "pkg-PR-0", "quote_id": "0000zzzz"}
@@ -55,6 +59,30 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("PUT", "/api/quotes/{quote_id}", {"vendor_name": "Mine now"}),
 ]
 IDS = [f"{method} {path}" for method, path, _ in ROUTES]
+
+# Routes that need no record guard, each for a stated reason. Nothing else may be outside ROUTES.
+# Answer without sign-in: they show no record.
+OPEN = {
+    ("GET", "/api/health"), ("GET", "/api/health/ready"),
+    ("GET", "/api/openapi.json"), ("GET", "/api/docs"), ("GET", "/api/redoc"), ("GET", "/docs/oauth2-redirect"),
+}
+# Need sign-in and name no single record in their address. What they show or change
+# is decided inside each (lists filter by owner; create, upload, generate and the
+# file route check the record they are given): see test_owner_scope.py,
+# test_access_holes.py and the tests further down this file.
+SIGNED_IN = {
+    ("GET", "/api/intake"), ("POST", "/api/intake"),
+    ("POST", "/api/quotes/upload"), ("GET", "/api/quotes"),
+    ("POST", "/api/packages/generate"), ("GET", "/api/packages"),
+    ("GET", "/api/files/{file_path:path}"),
+    ("GET", "/api/defaults"), ("PUT", "/api/defaults"),
+}
+# The workflow app's API: its own token rule, applied by ServiceGate before any route is looked up.
+SERVICE = {
+    ("POST", "/api/service/intakes"), ("GET", "/api/service/intakes/{intake_id}"),
+    ("GET", "/api/service/intakes/{intake_id}/documents/{filename}"),
+}
+SERVICE_SECRET = "s3cret-test-token-0123456789-abcdefgh"
 
 
 @pytest.fixture(autouse=True)
@@ -108,16 +136,74 @@ def _same(theirs, missing, theirs_ids: dict[str, str]) -> None:
     assert theirs.headers.get("content-type") == missing.headers.get("content-type")
 
 
-def test_every_route_with_an_id_is_covered() -> None:
-    """Read from the published schema: every route but the service API's (which has its own token) is in it."""
-    paths = app.openapi()["paths"]
-    assert "/api/intake" in paths and not any(p.startswith("/api/service") for p in paths)
-    declared = {
-        (method.upper(), path)
-        for path, operations in paths.items() if any(p in path for p in ID_PARAMS)
-        for method in operations if method in ("get", "put", "post", "patch", "delete")
-    }
-    assert declared == {(method, path) for method, path, _ in ROUTES}
+def _declared(routes: list, prefix: str = "") -> set[tuple[str, str]]:
+    """Every (method, full path) the app answers, read from the routes themselves.
+
+    Not from the published schema (a route may be left out of it) and not by
+    parameter name. A router that was included is walked into; any other kind
+    of entry stops the test, so nothing is passed over unread.
+    """
+    found: set[tuple[str, str]] = set()
+    for route in routes:
+        if isinstance(route, Route):                        # FastAPI's own route class is one of these
+            assert route.methods, f"{prefix}{route.path} answers every method"
+            methods = set(route.methods)
+            if "GET" in methods:
+                methods.discard("HEAD")                     # added by the framework alongside GET
+            found |= {(method, prefix + route.path) for method in methods}
+        elif hasattr(route, "original_router") and hasattr(route, "include_context"):
+            found |= _declared(route.original_router.routes, prefix + route.include_context.prefix)
+        else:
+            pytest.fail(f"a kind of route this test cannot read: {type(route).__name__}")
+    return found
+
+
+def test_every_route_is_guarded_or_listed() -> None:
+    guarded = {(method, path) for method, path, _ in ROUTES}
+    groups = (guarded, OPEN, SIGNED_IN, SERVICE)
+    assert sum(len(g) for g in groups) == len(set().union(*groups)), "a route is in two lists"
+    declared = _declared(app.routes)
+    assert declared - set().union(*groups) == set(), "routes nobody has decided about"
+    assert set().union(*groups) - declared == set(), "listed, but the app has no such route"
+    assert all(path.startswith("/api/service/") for _, path in SERVICE)
+
+
+def test_the_route_walk_sees_what_the_schema_and_parameter_names_do_not() -> None:
+    """A hidden route, one that takes its id as a query parameter, and one under a router inside a router."""
+    inner, outer, other = APIRouter(), APIRouter(), FastAPI()
+
+    @inner.get("/hidden/{anything}", include_in_schema=False)
+    def hidden(anything: str) -> None: ...
+
+    @inner.delete("/things")
+    def by_query(intake_id: str) -> None: ...
+
+    @other.post("/direct/{record}")
+    def direct(record: str) -> None: ...
+
+    outer.include_router(inner, prefix="/v2")
+    other.include_router(outer, prefix="/api")
+    found = _declared(other.routes)
+    assert {("GET", "/api/v2/hidden/{anything}"), ("DELETE", "/api/v2/things"), ("POST", "/direct/{record}")} <= found
+    assert "/api/v2/hidden/{anything}" not in other.openapi()["paths"]
+
+
+def _url(path: str) -> str:
+    return path.replace("{file_path:path}", "packages/x/y").replace("{", "").replace("}", "")
+
+
+def test_only_the_listed_routes_answer_without_sign_in(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lists above are what the app does: nothing outside OPEN answers a request with no sign-in header."""
+    for method, path in sorted({(m, p) for m, p, _ in ROUTES} | SIGNED_IN):
+        assert client.request(method, _url(path)).status_code == 401, (method, path)
+    for method, path in sorted(OPEN):
+        assert client.request(method, _url(path)).status_code == 200, (method, path)
+    # The service API is not there at all until it has a token, and then asks for it: sign-in is not its rule.
+    for method, path in sorted(SERVICE):
+        assert client.request(method, _url(path), headers=ANN).status_code == 404, (method, path)
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", SERVICE_SECRET)
+    for method, path in sorted(SERVICE):
+        assert client.request(method, _url(path), headers=ANN).status_code == 401, (method, path)
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=IDS)
