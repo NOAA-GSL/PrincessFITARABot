@@ -243,7 +243,8 @@ class PriceRow:
     # How the source is shown (shown_as).
     source: str
     type: str
-    # A plain http or https address, or "".
+    # A plain http or https address, or "": the first page the research
+    # found, or the mandatory-source check's page when it found a price here.
     link: str
     # Line id -> unit price at this source.
     unit_prices: dict[str, float] = field(default_factory=dict)
@@ -424,10 +425,10 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
     prices. For an item the check priced, the check's price is the row's
     and the research's is noted as the other (disagreements). The row is
     typed "Mandatory source" only when the check itself priced every item
-    (PriceRow.by_check); then its link is the check's too. A row with
-    findings of the GSA OS4 check is typed "GSA". Otherwise a row keeps the
-    type the research gave it, or is "Open market". Where two prices of
-    the research for one item meet in a row, the first is kept. What a
+    (PriceRow.by_check). A row with a finding links to the check's page,
+    and one with findings of the GSA OS4 check is typed "GSA". Otherwise a
+    row keeps the type the research gave it, or is "Open market". Where two
+    prices of the research for one item meet in a row, the first is kept. What a
     person entered with a reference that is no web address (a document) is
     a row of its own, without a website. See _research for what is no row.
     """
@@ -462,8 +463,9 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
             row.type = GSA
         elif row.by_check(lines):
             row.type = MANDATORY
-        if row.by_check(lines):
-            # Every price is the check's: so is the link.
+        if row.rule_key is not None:
+            # The check's page: its price is in the row. The research's
+            # first page may show a price the check's has replaced.
             row.link = row.check_link
         if row.site is not None:
             row.key = "site:" + row.site

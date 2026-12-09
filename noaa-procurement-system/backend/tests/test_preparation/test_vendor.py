@@ -601,8 +601,9 @@ def test_research_prices_on_a_mandatory_sources_site_do_not_make_the_row_mandato
     found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://www.unicor.gov/check")]
     rows = vendor.build_rows(lines, found)
     # The check priced one item of two: the other price is the research's, so the row is not the check's.
+    # Its link is the check's page, whose price is in the row; the research's page for that item shows another.
     assert [(r.source, r.type, r.rule_key, r.link, r.unit_prices, r.checked) for r in rows] == [
-        ("UNICOR (unicor.gov)", "Open market", "unicor", "https://unicor.gov/a", {"l1": 12.0, "l2": 10.0},
+        ("UNICOR (unicor.gov)", "Open market", "unicor", "https://www.unicor.gov/check", {"l1": 12.0, "l2": 10.0},
          {"l1": 12.0}),
         ("CDW (cdw.com)", "Open market", None, "https://cdw.com/a", {"l1": 30.0, "l2": 1.0}, {}),
     ]
@@ -621,7 +622,7 @@ def test_the_same_for_a_price_found_in_the_gsa_os4_check() -> None:
     found = [MandatoryFinding("gsa_os4", "GSA Advantage", "l2", 9.0, "https://gsaadvantage.gov/check")]
     rows = vendor.build_rows(lines, found)
     assert [(r.source, r.type, r.link, r.unit_prices, r.by_check(lines)) for r in rows] == [
-        ("GSA Advantage (gsaadvantage.gov)", "GSA", "https://gsaadvantage.gov/a", {"l1": 10.0, "l2": 9.0}, False)]
+        ("GSA Advantage (gsaadvantage.gov)", "GSA", "https://gsaadvantage.gov/check", {"l1": 10.0, "l2": 9.0}, False)]
 
 
 def test_a_check_that_priced_every_item_makes_the_row_mandatory_with_its_own_prices_and_link() -> None:
