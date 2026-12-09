@@ -279,9 +279,11 @@ def _moved_in(package_dir: Path, pending: dict) -> bool:
     No publish, no move. A publish wrote down, before its first move, what
     stood under every name it was about to move in; while each of those is
     still what it was, nothing has been moved, however the publish ended and
-    whether or not anything was heard from it again. Anything else counts as
-    moved: a name that is not as it was, one that cannot be looked at, and a
-    note that says ``publishing`` without saying what was there.
+    whether or not anything was heard from it again. Neither has anything
+    been moved when the folder is a copy of the one the note was written in
+    (see ``_is_a_copy``). Anything else counts as moved: a name that is not
+    as it was, one that cannot be looked at, and a note that says
+    ``publishing`` without saying what was there.
     """
     if pending.get("publishing") is not True:
         return False
@@ -289,9 +291,39 @@ def _moved_in(package_dir: Path, pending: dict) -> bool:
     if not isinstance(before, dict):
         return True
     try:
-        return any(_fingerprint(package_dir / name) != was for name, was in before.items())
+        found = {name: _fingerprint(package_dir / name) for name in before}
     except (OSError, ValueError):
         return True
+    if all(found[name] == was for name, was in before.items()):
+        return False
+    return not _is_a_copy(before, found)
+
+
+def _is_a_fingerprint(value: object) -> bool:
+    return (isinstance(value, list) and len(value) == 3
+            and all(isinstance(part, int) and not isinstance(part, bool) for part in value))
+
+
+def _is_a_copy(before: dict, found: dict) -> bool:
+    """Whether the files found are the ones the note describes, written out again by a copy of the folder.
+
+    Copying the data folder, or restoring it from a backup, gives every file
+    another inode, so by inode alone each one looks moved in. The files are
+    taken to be the same ones only when that happened to EVERY one of them
+    and each still has the size and the time of writing the note gives it: a
+    file a publish moved in was written during that publish, and cannot
+    carry the time of the file it took the place of. A name under which
+    there was no file, and is none, has had nothing moved under it. One file
+    that kept its inode, one whose size or time is not as it was, one that
+    appeared or went, and one the note does not describe as a publish does
+    (three numbers): not a copy. So a copy that did not keep the times of
+    writing is not taken for the package either, which is the safe side.
+    """
+    files = [(was, found[name]) for name, was in before.items() if was is not None or found[name] is not None]
+    return bool(files) and all(
+        _is_a_fingerprint(was) and now is not None and now[0] != was[0] and now[1:] == was[1:]
+        for was, now in files
+    )
 
 
 def _is_stale(stamp: object) -> bool:
