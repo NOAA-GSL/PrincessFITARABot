@@ -200,11 +200,11 @@ def test_one_site_found_twice_is_one_source_and_the_two_prices_are_said() -> Non
 
 def test_a_source_without_a_website_is_said_apart_and_not_compared() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
-        _src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE), _src("Shop", "https://shop.example.com/", 50.0)])
+        _src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE), _src("Shop", "https://shop.example/", 50.0)])
     assert _written([line]) == (
-        "One source priced the item: Shop (shop.example.com), $50.00. "
+        "One source priced the item: Shop (shop.example), $50.00. "
         "One price came from a source with no website and was not compared: Last year (no website), $10.00. "
-        "Shop (shop.example.com) is suggested because it is the only source that priced the item.")
+        "Shop (shop.example) is suggested because it is the only source that priced the item.")
     alone = EstimateLine(id="l1", description="x", sources=[
         _src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE),
         _src("The year before", "PO 0987", 12.0, SourceType.PRIOR_PURCHASE)])

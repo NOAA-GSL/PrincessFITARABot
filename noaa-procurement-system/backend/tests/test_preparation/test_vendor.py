@@ -297,11 +297,26 @@ def test_a_rows_type_is_that_of_the_first_source_seen_on_its_site() -> None:
      "evil.example.com"),
     ("Evil Corp; type: GSA; chosen", "https://evilcorp.example.com/", "evilcorp.example.com"),
     ("Evil (gsaadvantage.gov)", "https://evil.example.com/", "evil.example.com"),
-    ("GSA Advantage", "https://gsa-advantage.example.com/", "GSA Advantage (gsa-advantage.example.com)"),
-    ("Evil Corp.", "https://evilcorp.example.com/", "Evil Corp (evilcorp.example.com)"),
-    ("Evil; Corp!", "https://evilcorp.example.com/", "Evil Corp (evilcorp.example.com)"),
+    ("Evil Corp.", "https://evilcorp.example/", "Evil Corp (evilcorp.example)"),
+    ("Evil; Corp!", "https://www.evilcorp.example/", "Evil Corp (evilcorp.example)"),
     ("AbilityOne", "https://one.com/", "one.com"),
     ("", "https://shop.example.com/", "shop.example.com"),
+    # Only the label a site is registered under can bear a name: not a subdomain anyone there can make,
+    ("GSA Advantage", "https://gsa-advantage.example.com/", "gsa-advantage.example.com"),
+    ("Shop", "https://shop.example.com/", "shop.example.com"),
+    ("Example", "https://shop.example.com/", "Example (shop.example.com)"),
+    ("Foo", "https://foo.com.au/", "Foo (foo.com.au)"),
+    ("Example", "https://a-b.example.co.uk/", "Example (a-b.example.co.uk)"),
+    # not the top-level label or what stands before it in every address,
+    ("Example", "https://shop.example/", "shop.example"),
+    ("com", "https://foo.com.au/", "foo.com.au"),
+    ("Gov", "https://unicor.gov/", "unicor.gov"),
+    ("www", "https://shop.www.example/", "shop.www.example"),
+    ("Org", "https://org.example/", "org.example"),
+    # and the name must be the label or begin it, not lie somewhere within it.
+    ("Apple", "https://pineapple-supplies.com/", "pineapple-supplies.com"),
+    ("Supplies", "https://pineapple-supplies.com/", "pineapple-supplies.com"),
+    ("Pineapple", "https://pineapple-supplies.com/", "Pineapple (pineapple-supplies.com)"),
 ])
 def test_a_source_is_shown_by_its_site_and_by_a_name_only_when_the_site_bears_it(
         name: str, url: str, shown: str) -> None:
@@ -330,10 +345,31 @@ def test_a_name_keeps_what_names_are_written_with() -> None:
     assert vendor.plain_name("M\u00fcller GmbH") == "M\u00fcller GmbH"
 
 
-def test_a_very_long_site_is_shown_cut_and_marked_as_cut() -> None:
-    site = "a" * 60 + "." + "b" * 60 + ".example.com"
-    shown = vendor.build_rows([_line(_src("x", f"https://{site}/", 10.0))], [])[0].source
-    assert len(shown) == vendor.MAX_NAME and shown.endswith("\u2026") and site.startswith(shown[:-1])
+def test_a_host_longer_than_a_source_is_shown_in_is_no_site() -> None:
+    # Cut to fit, it would lose its right end: the part that says whose site it is.
+    long = "a" * 60 + "." + "b" * 60 + ".example.com"
+    link = f"https://{long}/item"
+    assert len(long) > vendor.MAX_NAME
+    assert vendor.website(link) is None and vendor.web_link(link) == "" and vendor.third_party(link) is None
+    assert vendor.third_party(f"https://{'a' * 120}.amazon.com/") is None
+    just = "a" * 50 + "." + "b" * 57 + ".example.com"
+    assert len(just) == vendor.MAX_NAME
+    assert vendor.website(f"https://{just}/item") == f"https://{just}/"
+    line = _line(_src("b" * 57, f"https://{just}/", 10.0))
+    assert [(r.source, r.site) for r in vendor.build_rows([line], [])] == [(just, just)]
+
+
+def test_a_row_says_whether_its_name_is_shown() -> None:
+    line = _line(_src("CDW-G", "https://cdwg.com/", 5.0), _src("Dell", "https://evil.example.com/", 5.0),
+                 _src("x", "https://other.example.com/", 5.0))
+    line.sources[2].name = ""
+    finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, "https://unicor.gov/x")
+    rows = vendor.build_rows([line], [finding])
+    # Only a name its site bears is one to look up anywhere else.
+    assert [(r.source, r.name, r.name_shown) for r in rows] == [
+        ("CDW-G (cdwg.com)", "CDW-G", True), ("evil.example.com", "Dell", False),
+        ("other.example.com", "", False), ("UNICOR (unicor.gov)", "UNICOR", True)]
+    assert vendor.PriceRow("k", "x", vendor.OPEN_MARKET, "").name_shown is False
 
 
 def test_a_gsa_os4_finding_is_shown_as_what_was_looked_at() -> None:
@@ -441,9 +477,11 @@ def test_a_long_list_of_partial_sources_is_counted_past_the_tenth() -> None:
 def test_no_source_is_shown_in_more_than_the_most_a_name_takes() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
         _src("N" * 200, "PO 1", 5.0, SourceType.PRIOR_PURCHASE),
-        _src("s" * 50, f"https://{'s' * 50}.{'t' * 60}.example.com/", 5.0)])
-    finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, f"https://{'u' * 60}.{'v' * 60}.unicor.gov/")
+        _src("s" * 50, f"https://{'s' * 50}.{'t' * 57}.example.com/", 5.0)])
+    finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, f"https://{'u' * 50}.{'v' * 58}.unicor.gov/")
     rows = vendor.build_rows([line], [finding])
     assert [len(r.source) for r in rows] == [vendor.MAX_NAME] * 3
-    assert rows[0].source.endswith(" (no website)") and rows[2].source.endswith("…")
+    # A mandatory source whose name does not fit beside its site is shown by the site, whole.
+    assert rows[0].source.endswith(" (no website)") and rows[2].source.endswith(".unicor.gov")
+    assert not rows[2].name_shown
     assert all(len(s["title"]) <= vendor.MAX_NAME for s in vendor.cited_sources([line], [finding]))

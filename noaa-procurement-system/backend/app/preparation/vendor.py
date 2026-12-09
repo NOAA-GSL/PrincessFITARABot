@@ -10,8 +10,8 @@ Names and addresses here were written by a model or found on the web. An
 address is kept only when it is a plain http or https one, and a price only
 when it is a finite amount of at least a cent. A source is shown by its
 site, which is what the search vouched for; the name a model gave it is
-shown beside the site only when the site bears that name, and never with
-punctuation that could end a sentence. A site and its subdomains are one
+shown beside the site only when the label the site is registered under is
+or begins that name, and never with punctuation that could end a sentence. A site and its subdomains are one
 source, and so are a mandatory source's finding and what the research found
 on that source's site.
 """
@@ -96,7 +96,9 @@ def _amount(value: object) -> Decimal | None:
 def _site(link: object) -> str | None:
     """The site of a plain web address; "amazon.com." is amazon.com."""
     site = (site_of(link) or "").rstrip(".")
-    if not isinstance(link, str) or not _HOST.fullmatch(site):
+    # A host too long to show whole is no site: cut, it would lose the end
+    # that says whose it is.
+    if not isinstance(link, str) or len(site) > MAX_NAME or not _HOST.fullmatch(site):
         return None
     try:
         # Reading the port is what refuses one that is not a number.
@@ -138,20 +140,47 @@ def plain_name(value: object) -> str:
     return " ".join(_FULL_STOP.sub(" ", _NOT_IN_A_NAME.sub(" ", text)).split())
 
 
+# Labels that stand before the top-level one in many addresses ("foo.com.au",
+# "example.co.uk") and say nothing about whose the site is.
+_SECOND_LEVEL = frozenset({"com", "co", "gov", "org", "net", "edu"})
+# Labels that are never a name.
+_NEVER_A_NAME = _SECOND_LEVEL | {"www"}
+
+
+def _own_label(site: str) -> str:
+    """The label a site is registered under, as far as can be told without a list of public suffixes.
+
+    The one left of the top-level label, or left of "com", "co" and the
+    like when one of those stands there: "cdwg" for cdwg.com, "foo" for
+    foo.com.au, "example" for shop.example.com. A label further left is a
+    subdomain, which whoever holds the site can name as they please.
+    """
+    labels = site.split(".")[:-1]
+    if len(labels) > 1 and labels[-1] in _SECOND_LEVEL:
+        labels = labels[:-1]
+    return labels[-1] if labels else ""
+
+
 def _bears(site: str, name: str) -> bool:
-    """Whether ``site`` bears ``name``: the name, letters and digits only, is within one label of the host.
+    """Whether ``site`` bears ``name``: the name, letters and digits only, is or begins the site's own label.
 
     "CDW-G" is borne by cdwg.com and "Dell" by delltechnologies.com.
-    Deliberately one way only: a name that merely holds the site's label
-    ("Evil, the official GSA store" on evil.example) is not borne by it.
+    "Apple" is not borne by pineapple-supplies.com, nor "Shop" by
+    shop.example.com, nor any name by "www" or "com". Deliberately one way
+    only: a name that merely holds the site's label ("Evil, the official GSA
+    store" on evil.example) is not borne by it.
     """
     compact = re.sub(r"[^a-z0-9]", "", name.lower())
-    return len(compact) >= _MIN_NAME and any(compact in label.replace("-", "") for label in site.split(".")[:-1])
+    label = _own_label(site)
+    return (len(compact) >= _MIN_NAME and label not in _NEVER_A_NAME
+            and label.replace("-", "").startswith(compact))
 
 
-def _cut(site: str) -> str:
-    """A site as shown: whole, or cut and marked as cut."""
-    return site if len(site) <= MAX_NAME else site[:MAX_NAME - 1] + "\u2026"
+def _shows_name(name: str, site: str | None, rule: bool = False) -> bool:
+    """Whether a source is shown with its name beside its site, or by its name for want of a site."""
+    if site is None:
+        return bool(name)
+    return (rule or _bears(site, name)) and len(f"{name} ({site})") <= MAX_NAME
 
 
 def shown_as(name: str, site: str | None) -> str:
@@ -162,14 +191,12 @@ def shown_as(name: str, site: str | None) -> str:
     """
     if site is None:
         return (name or "A source")[:MAX_NAME - len(_NO_WEBSITE)].rstrip() + _NO_WEBSITE
-    both = f"{name} ({site})"
-    return both if _bears(site, name) and len(both) <= MAX_NAME else _cut(site)
+    return f"{name} ({site})" if _shows_name(name, site) else site
 
 
 def _rule_shown(said: str, site: str) -> str:
     """How a mandatory source is shown: by what its sentences call it, and the site of its own it was read on."""
-    both = f"{said} ({site})"
-    return both if len(both) <= MAX_NAME else _cut(site)
+    return f"{said} ({site})" if _shows_name(said, site, rule=True) else site
 
 
 def _same_site(a: str, b: str) -> bool:
@@ -200,6 +227,9 @@ class PriceRow:
     site: str | None = None
     # The mandatory-source rule whose check found a price here, if one did.
     rule_key: str | None = None
+    # Whether ``source`` shows ``name``: only then is the name one that the
+    # site bears (or a mandatory source's own), fit to look up elsewhere.
+    name_shown: bool = False
     # A second, different price for an item this row already priced:
     # (line id, the price kept, the other price). The first found is kept.
     conflicts: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
@@ -317,12 +347,13 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
         if row.site is not None:
             row.key = "site:" + row.site
         row.source = _rule_shown(row.name, row.site) if row.rule_key else shown_as(row.name, row.site)
+        row.name_shown = _shows_name(row.name, row.site, rule=row.rule_key is not None)
     return rows
 
 
 def disagreements(rows: list[PriceRow]) -> list[tuple[str, Decimal, Decimal]]:
     """Where two different prices were found for one item at one source: (site, the price kept, the other)."""
-    return [(_cut(row.site) if row.site else row.source, kept, other)
+    return [(row.site or row.source, kept, other)
             for row in rows for _, kept, other in row.conflicts]
 
 
