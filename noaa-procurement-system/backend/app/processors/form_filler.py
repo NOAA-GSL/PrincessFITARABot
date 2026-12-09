@@ -10,6 +10,8 @@ from app import defaults, package_rules
 from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quote_statement
 
 logger = logging.getLogger(__name__)
+# How every PDF file begins.
+PDF_START = b"%PDF-"
 
 
 # IT Compliance in Acquisition Checklist — see
@@ -2108,11 +2110,18 @@ class NOAAFormFiller:
         """Convert DOCX to PDF using LibreOffice. The PDF's path, or None when no PDF was made.
 
         LibreOffice can end with exit code 0 and have written nothing (another
-        copy of it holds the profile, or it could not load the file). The
-        path returned goes into the package's record as a document, so it is
-        returned only when the file is there; otherwise the caller keeps the
-        Word file, as after a conversion that said it failed.
+        copy of it holds the profile, or it could not load the file), or an
+        empty file. The path returned goes into the package's record as a
+        document, so it is returned only when the file is there and begins
+        as a PDF does; otherwise the caller keeps the Word file, as after a
+        conversion that said it failed.
+
+        Whatever a conversion that is not accepted left under the PDF's name
+        is removed: everything in the folder a package is built in is moved
+        into the package's folder, and this would be there as a file that no
+        record lists.
         """
+        pdf_path = docx_path.with_suffix(".pdf")
         try:
             import subprocess
             result = subprocess.run(
@@ -2123,11 +2132,23 @@ class NOAAFormFiller:
                 check=False,  # returncode is inspected below
             )
             if result.returncode == 0:
-                pdf_path = docx_path.with_suffix(".pdf")
-                if pdf_path.is_file():
+                if self._begins_as_a_pdf(pdf_path):
                     logger.info(f"Converted to PDF: {pdf_path}")
                     return pdf_path
                 logger.warning("PDF conversion ended without an error and wrote no PDF")
         except Exception as e:
             logger.warning(f"PDF conversion failed: {e}")
+        try:
+            pdf_path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"What a PDF conversion that failed left could not be removed ({type(e).__name__})")
         return None
+
+    @staticmethod
+    def _begins_as_a_pdf(path: Path) -> bool:
+        """Whether there is a file at the path that begins as every PDF does. An empty file does not."""
+        try:
+            with open(path, "rb") as made:
+                return made.read(len(PDF_START)) == PDF_START
+        except OSError:
+            return False
