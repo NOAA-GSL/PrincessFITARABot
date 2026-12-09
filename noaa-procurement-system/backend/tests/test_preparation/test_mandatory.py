@@ -741,3 +741,23 @@ async def test_the_fake_search_names_the_source_it_was_asked_about(agent_provide
     # The fake stands for a search that ran for what it was asked: tests of other steps rest on that.
     assert (await agent_provider.search(mandatory.build_prompt(UNICOR, LINE))).search_queries == ["UNICOR price"]
     assert (await agent_provider.search("Task: something else")).search_queries == ["a search"]
+
+
+class _OldSignature(FakeAgentProvider):
+    """A provider written before a search could be given an HTTP limit."""
+
+    async def search(self, prompt: str) -> SearchResult:  # type: ignore[override]
+        return SearchResult(text="No reliable price found.")
+
+
+async def test_a_provider_that_cannot_take_the_http_limit_is_an_error_not_a_failed_search() -> None:
+    # A programming error must not be reported as "the web search failed".
+    with pytest.raises(TypeError, match="http_timeout_seconds"):
+        await mandatory.check(_OldSignature(), READ, [LINE, LINE2])
+
+
+async def test_a_type_error_inside_a_search_is_still_a_failed_search(agent_provider) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = TypeError("inside the search")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.outcome == "error:TypeError"
+    assert result.sentences == [FAILED.format(name="AbilityOne"), FAILED.format(name="UNICOR")]

@@ -388,13 +388,18 @@ _SearchResult = MandatoryFinding | _Answer | Exception
 
 
 async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine) -> _SearchResult:
-    """One rule for one item. A failed search is returned, not raised."""
+    """One rule for one item. A failed search is returned, not raised.
+
+    A provider whose ``search`` cannot be called with ``http_timeout_seconds``
+    is a programming error, not a search that failed: that TypeError is
+    raised, so it is never reported as "the web search failed".
+    """
     length = 0
+    # Outside the try: calling an async method only binds its arguments, so
+    # what can go wrong here is the call itself, not the search.
+    pending = provider.search(build_prompt(rule, line), http_timeout_seconds=SEARCH_HTTP_TIMEOUT_SECONDS)
     try:
-        result = await asyncio.wait_for(
-            provider.search(build_prompt(rule, line), http_timeout_seconds=SEARCH_HTTP_TIMEOUT_SECONDS),
-            SEARCH_TIMEOUT_SECONDS,
-        )
+        result = await asyncio.wait_for(pending, SEARCH_TIMEOUT_SECONDS)
         if not isinstance(result, SearchResult) or not isinstance(result.text, str):
             raise TypeError("not a search result")
         length = len(result.text)
@@ -432,10 +437,13 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
 async def check(
     provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine]
 ) -> MandatoryResult:
-    """Every applicable rule for every item, a few searches at a time. Never raises.
+    """Every applicable rule for every item, a few searches at a time.
 
-    Every rule that applies leaves a sentence, searched or not, and so do the
-    rules that could not be decided because there is no reading.
+    Never raises for anything a search does. The one thing raised is the
+    TypeError of a provider whose ``search`` does not take
+    ``http_timeout_seconds`` (see ``_search``). Every rule that applies leaves
+    a sentence, searched or not, and so do the rules that could not be decided
+    because there is no reading.
     """
     if not lines:
         return MandatoryResult([], [], [], SKIPPED)
