@@ -67,6 +67,16 @@ def plain_name(value: object) -> bool:
             and not any(c in value for c in "/\\\x00"))
 
 
+def package_name(value: object) -> bool:
+    """Whether an id can be a package's: one plain name that does not start with a dot.
+
+    Package ids are made here as ``pkg-{intake id}``. The folders kept beside
+    the packages (what generation is building, and packages moved aside for an
+    administrator) start with a dot, and are nobody's package whatever they hold.
+    """
+    return plain_name(value) and not value.startswith(".")
+
+
 def quote_id_ok(value: object) -> bool:
     return isinstance(value, str) and _QUOTE_ID.fullmatch(value) is not None
 
@@ -86,7 +96,7 @@ def intake_record(intake_id: str, settings: Settings) -> dict | None:
 
 
 def package_record(package_id: str, settings: Settings) -> dict | None:
-    if not plain_name(package_id):
+    if not package_name(package_id):
         return None
     return _read(Path(settings.OUTPUT_DIR) / "packages" / package_id / "package.json")
 
@@ -111,7 +121,7 @@ def guard_intake(intake_id: str, user: str | None, settings: Settings, detail: s
 
 
 def package_allowed(package_id: str, user: str | None, settings: Settings) -> bool:
-    if not plain_name(package_id):
+    if not package_name(package_id):
         return False
     if user is None or is_admin(user, settings):
         return True

@@ -1,7 +1,10 @@
 """Package generation API endpoints."""
+import itertools
 import json
 import logging
+import os
 import shutil
+import uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,16 +52,24 @@ def _sourcing_warnings(base_dir: Path, intake_data: dict) -> list[str]:
 
 router = APIRouter()
 
+# Kept beside the packages, never served as one (see identity.package_name).
+# .building holds a generation until every document has been made. .replaced
+# holds packages that were in the way of another person's generation: only an
+# administrator can reach them.
+BUILDING = ".building"
+REPLACED = ".replaced"
+
 
 def _is_package_dir(base: Path, package_id: str) -> bool:
     """Whether the id names a real directory sitting directly under packages/.
 
     Asked before anything is removed: the id must be one plain name, and the
-    directory must not be "..", or a link that leads somewhere else.
+    directory must not be "..", one of the dot-folders kept beside the packages,
+    or a link that leads somewhere else.
     """
     package_dir = base / "packages" / package_id
     return (
-        identity.plain_name(package_id)
+        identity.package_name(package_id)
         and package_dir.is_dir()
         and not package_dir.is_symlink()
         and package_dir.resolve().parent == (base / "packages").resolve()
@@ -78,6 +89,37 @@ def generate_package(
     """
     identity.guard_intake(request.intake_id, user, settings, f"Intake not found: {request.intake_id}")
     return start_package(request, background_tasks, settings)
+
+
+def _stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _move_aside(base: Path, package_id: str) -> None:
+    """Move a package out of the way to packages/.replaced/{id}-{time}, whole and unread."""
+    aside = base / "packages" / REPLACED
+    aside.mkdir(parents=True, exist_ok=True)
+    stamp = _stamp()
+    for attempt in itertools.count():
+        target = aside / (f"{package_id}-{stamp}" + (f"-{attempt}" if attempt else ""))
+        if not os.path.lexists(target):       # never onto a copy moved here before
+            break
+    os.rename(base / "packages" / package_id, target)
+    logger.info("Package %s was made for another owner; moved aside before generating", package_id)
+
+
+def _publish(staging: Path, package_dir: Path, clear_earlier: bool) -> None:
+    """Move finished documents into the package's folder. Called once every one of them has been made."""
+    if clear_earlier:
+        for entry in package_dir.iterdir():
+            if entry.name == "package.json":
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    for entry in staging.iterdir():
+        os.replace(entry, package_dir / entry.name)
 
 
 def start_package(
@@ -118,15 +160,23 @@ def start_package(
     now = datetime.now(UTC).isoformat()
 
     # Create package output directory
-    output_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
-    # A directory left by an earlier intake of the same number holds someone
-    # else's documents. They are removed rather than handed over with the new ones.
+    base = Path(settings.OUTPUT_DIR)
+    output_dir = base / "packages" / package_id
+    # What an earlier generation left under this id is never removed here:
+    # nothing new exists yet.
     owner = identity.owner_of(intake_data)
-    if (
-        owner and _is_package_dir(Path(settings.OUTPUT_DIR), package_id)
-        and identity.owner_of(identity.package_record(package_id, settings)) != owner
-    ):
-        shutil.rmtree(output_dir)
+    earlier_owner = identity.owner_of(identity.package_record(package_id, settings))
+    clear_earlier = False
+    if owner and earlier_owner and earlier_owner != owner:
+        # Another person's package (the number was theirs once), and perhaps
+        # their only copy. It is moved aside, where only an administrator can
+        # reach it, and this generation starts in a fresh folder.
+        _move_aside(base, package_id)
+    elif owner and not earlier_owner and _is_package_dir(base, package_id):
+        # No owner on it: nothing says whose documents these are, so they are
+        # not handed over with the new ones. They go when the new ones are in
+        # place (see _publish), and stay if generation fails.
+        clear_earlier = True
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Create initial package record
@@ -167,6 +217,7 @@ def start_package(
         output_dir,
         request.convert_to_pdf,
         settings,
+        clear_earlier,
     )
 
     return PackageResponse(**package_data)
@@ -178,20 +229,29 @@ def generate_package_documents(
     output_dir: Path,
     convert_to_pdf: bool,
     settings: Settings,
+    clear_earlier: bool = False,
 ) -> None:
     """Background task to generate all package documents.
 
     Deliberately synchronous: everything here (form filling, LibreOffice
     conversion, file I/O) blocks, so Starlette runs it in a worker thread
     instead of on the event loop.
+
+    The documents and the ZIP are built in a folder of their own beside the
+    packages and moved into ``output_dir`` only when all of them exist. Until
+    then, and when generation fails, whatever an earlier generation left in
+    ``output_dir`` is untouched. ``clear_earlier`` removes those earlier files
+    at that same moment (a folder with no owner on it, generated for an owner).
     """
     from app.processors.form_filler import NOAAFormFiller
 
+    staging = output_dir.parent / BUILDING / f"{package_id}-{uuid.uuid4().hex}"
     try:
+        staging.mkdir(parents=True)
         # Initialize form filler
         filler = NOAAFormFiller(
             intake_data=intake_data,
-            output_dir=output_dir,
+            output_dir=staging,
             templates_dir=Path(settings.TEMPLATES_DIR),
         )
 
@@ -256,12 +316,18 @@ def generate_package_documents(
 
         # Create ZIP file — final-submission set only. Editable .docx originals
         # are downloadable individually but excluded here (see documents_for_zip).
-        zip_path = output_dir / f"{package_id}.zip"
+        zip_path = staging / f"{package_id}.zip"
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
             for doc in documents_for_zip(documents):
-                doc_path = Path(doc["download_url"].replace("/api/files/", str(settings.OUTPUT_DIR) + "/"))
+                doc_path = staging / doc["filename"]
                 if doc_path.exists():
                     zf.write(doc_path, doc["filename"])
+
+        # Everything has been made: only now does the package's folder change.
+        _publish(staging, output_dir, clear_earlier)
+        # The records were made where the files were built; they are served from the package's folder.
+        for doc in documents:
+            doc["download_url"] = f"/api/files/{(output_dir / doc['filename']).relative_to(settings.OUTPUT_DIR)}"
 
         # Update package metadata
         package_file = output_dir / "package.json"
@@ -305,6 +371,13 @@ def generate_package_documents(
                 pass
             with open(package_file, "w") as f:
                 json.dump(package_data, f, indent=2)
+    finally:
+        # Whatever was built and not moved in. The folder beside the packages goes too once it is empty.
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            staging.parent.rmdir()
+        except OSError:
+            pass
 
 
 def create_document_record(file_path: Path, name: str, settings: Settings) -> dict:
@@ -447,7 +520,7 @@ async def list_packages(
 
     packages: list[PackageResponse] = []
     for pkg_dir in packages_dir.iterdir():
-        if not pkg_dir.is_dir():
+        if not pkg_dir.is_dir() or not identity.package_name(pkg_dir.name):
             continue
         package_file = pkg_dir / "package.json"
         if not package_file.exists():
