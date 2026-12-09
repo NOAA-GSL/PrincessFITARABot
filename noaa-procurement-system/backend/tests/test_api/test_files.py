@@ -184,3 +184,30 @@ def test_what_is_not_in_a_package_is_served_whatever_a_record_nearby_says(
     monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
     for path, content in served.items():
         assert client.get(f"/api/files/{path}", headers={"X-User": "admin@noaa.gov"}).content == content, path
+
+
+def test_a_package_file_is_looked_up_off_the_event_loop(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading the record and looking at the folder block: done on the loop, they hold up every other request."""
+    import asyncio
+
+    from app.api.routes import files
+
+    pkg = temp_output_dir / "packages" / "pkg-PR-1"
+    pkg.mkdir(parents=True)
+    (pkg / "IGCE.xlsx").write_bytes(b"a document")
+    (pkg / "package.json").write_text(json.dumps({"id": "pkg-PR-1", "status": "completed", "documents": []}))
+    real, on_the_loop = files.current_record, []
+
+    def read(package_dir: Path) -> dict | None:
+        try:
+            asyncio.get_running_loop()
+            on_the_loop.append(True)
+        except RuntimeError:                # no loop runs in this thread: a worker thread
+            on_the_loop.append(False)
+        return real(package_dir)
+
+    monkeypatch.setattr(files, "current_record", read)
+    assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").content == b"a document"
+    assert on_the_loop == [False]

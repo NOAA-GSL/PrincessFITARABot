@@ -44,7 +44,7 @@ def _of_a_package_that_is_not_ready(base: Path, parts: tuple[str, ...]) -> bool:
 
 
 @router.get("/files/{file_path:path}")
-async def download_file(
+def download_file(
     file_path: str,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
