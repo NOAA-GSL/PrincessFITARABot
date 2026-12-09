@@ -1,4 +1,6 @@
 """Step 5: price rows, the suggested vendor, the third-party flag. No model."""
+from decimal import Decimal
+
 import pytest
 
 from app.models.estimate import EstimateLine, PriceSource, SourceType
@@ -215,3 +217,62 @@ def test_choosing_again_leaves_one_vendor_chosen() -> None:
     assert vendor.choose(rows, [PRINTER]).source == "CDW-G"
     assert [r.chosen for r in rows] == [False, True]
     assert vendor.choose(rows, []) is None and not any(r.chosen for r in rows)
+
+
+def test_a_row_and_an_item_round_a_unit_price_the_same_way() -> None:
+    line = _line(_src("A", "https://a.example.com/", 0.125), quantity=3)
+    row = vendor.build_rows([line], [])[0]
+    # The unit price is 0.13 to the cent, in the row as in the item: three cost 0.39, not 0.38.
+    assert vendor.item_answer(line)["unit_price"] == "0.13"
+    assert vendor.answer_row(row, [line])["price"] == "0.39"
+    assert row.total([line]) == Decimal("0.39")
+
+
+@pytest.mark.parametrize("link", [
+    "https://1.2.3.4/", "https://1.2.3.4:8080/shop", "https://[::1]/", "https://amazon.com%2eevil.example/",
+    "https://shop_.example.com/", "https://-shop.example.com/", "https://shop..example.com/", "https://example.123/",
+])
+def test_an_address_whose_host_is_not_a_plain_name_is_no_site(link: str) -> None:
+    assert vendor.website(link) is None and vendor.third_party(link) is None
+    assert vendor.web_link(link) == ""
+    line = _line(_src("Shop", link, 10.0))
+    assert [r.link for r in vendor.build_rows([line], [])] == [""]
+
+
+def test_a_plain_host_name_is_a_site() -> None:
+    assert vendor.website("https://shop.xn--bcher-kva.example/a") == "https://shop.xn--bcher-kva.example/"
+    assert vendor.website("https://a-b.example.co.uk/") == "https://a-b.example.co.uk/"
+
+
+def test_a_finding_that_is_no_row_is_not_cited() -> None:
+    stray = MandatoryFinding("unicor", "UNICOR", "gone", 5.0, "https://unicor.gov/a")
+    unknown = MandatoryFinding("nobody", "Nobody", "l1", 5.0, "https://nobody.example.com/")
+    elsewhere = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, "https://unicor.example.com/")
+    for finding in (stray, unknown, elsewhere):
+        assert [r.type for r in vendor.build_rows([PRINTER], [finding])] == ["GSA", "Open market"]
+        assert [s["url"] for s in vendor.cited_sources([PRINTER], [finding])] == [
+            "https://gsaadvantage.gov/", "https://cdwg.com/"]
+
+
+def test_an_items_link_goes_to_the_first_of_two_equally_low_sources() -> None:
+    line = _line(_src("Dear", "https://dear.example.com/", 9.0), _src("First", "https://first.example.com/", 5.0),
+                 _src("Last", "https://last.example.com/", 5.0))
+    assert vendor.item_answer(line)["link"] == "https://first.example.com/"
+
+
+def test_a_mandatory_source_is_one_row_for_all_its_items() -> None:
+    lines = [PRINTER, ROLLS]
+    findings = [ABILITYONE, MandatoryFinding("abilityone", "AbilityOne", "l2", 3.0, "https://abilityone.gov/rolls")]
+    rows = [r for r in vendor.build_rows(lines, findings) if r.type == vendor.MANDATORY]
+    assert [(r.unit_prices, r.link) for r in rows] == [({"l1": 395.0, "l2": 3.0}, "https://abilityone.gov/")]
+    assert vendor.answer_row(rows[0], lines)["price"] == "431.00"
+
+
+def test_a_rows_type_is_that_of_the_first_source_seen_on_its_site() -> None:
+    lines = [
+        EstimateLine(id="l1", description="x", sources=[
+            _src("Shop", "https://shop.example.com/a", 5.0, SourceType.PRIOR_PURCHASE)]),
+        EstimateLine(id="l2", description="y", sources=[
+            _src("Shop", "https://shop.example.com/b", 6.0, SourceType.GSA_ADVANTAGE)]),
+    ]
+    assert [r.type for r in vendor.build_rows(lines, [])] == ["Prior purchase"]

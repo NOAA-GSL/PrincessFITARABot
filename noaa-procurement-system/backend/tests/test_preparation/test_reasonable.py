@@ -30,9 +30,9 @@ def _rows(chosen: str | None = "AbilityOne") -> list[PriceRow]:
 def test_evidence_holds_names_types_totals_and_sites() -> None:
     evidence = reasonable.evidence_from(_rows(), LINES, SENTENCES)
     assert [(r.source, r.type, str(r.price), r.site, r.chosen, r.complete) for r in evidence.rows] == [
-        ("GSA Advantage", "GSA", "389.0", "gsaadvantage.gov", False, True),
-        ("CDW-G", "Open market", "412.5", "cdwg.com", False, True),
-        ("AbilityOne", "Mandatory source", "395.0", "abilityone.gov", True, True),
+        ("GSA Advantage", "GSA", "389.00", "gsaadvantage.gov", False, True),
+        ("CDW-G", "Open market", "412.50", "cdwg.com", False, True),
+        ("AbilityOne", "Mandatory source", "395.00", "abilityone.gov", True, True),
     ]
     assert evidence.mandatory_sentences == tuple(SENTENCES)
 
@@ -126,7 +126,7 @@ def test_a_row_without_a_real_price_is_no_evidence() -> None:
     rows[1].unit_prices = {"l1": 0.0}
     rows.append(PriceRow("site:x.example.com", "X", OPEN_MARKET, "https://x.example.com/", {"other": 5.0}))
     evidence = reasonable.evidence_from(rows, LINES, [])
-    assert [(r.source, str(r.price)) for r in evidence.rows] == [("AbilityOne", "395.0")]
+    assert [(r.source, str(r.price)) for r in evidence.rows] == [("AbilityOne", "395.00")]
     assert reasonable.fallback_statement(evidence).startswith("One published price was found: AbilityOne, $395.00.")
 
 

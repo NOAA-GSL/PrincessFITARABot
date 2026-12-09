@@ -10,12 +10,20 @@ Names and addresses here were written by a model or found on the web. A name
 is cleaned before it is kept, an address is kept only when it is a plain http
 or https one, and a price only when it is a finite amount of at least a cent.
 """
+import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, SourceType
-from app.preparation.mandatory import MAX_REFERENCE_LENGTH, MIN_UNIT_PRICE, MandatoryFinding
+from app.preparation.mandatory import (
+    MAX_REFERENCE_LENGTH,
+    MIN_UNIT_PRICE,
+    RULES_BY_KEY,
+    MandatoryFinding,
+    MandatoryRule,
+    is_source_site,
+)
 from app.preparation.models import MAX_TEXT_LENGTH, money
 from app.research.findings import site_of
 from app.text_clean import clean
@@ -30,6 +38,11 @@ _OTHER_TIER = 2
 
 MAX_NAME = 120
 _LEAST = Decimal(str(MIN_UNIT_PRICE))
+_CENT = Decimal("0.01")
+# A host that is a name and nothing else: labels of letters, digits and
+# hyphens, the last one not a number. An IP address is not a vendor's site,
+# and a "%" or "_" is read differently by different software.
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 
 # Marketplaces and payment processors: the site is not the seller. Matched by
 # the site and its subdomains only, never by a part of a name.
@@ -51,7 +64,11 @@ def type_label(source_type: SourceType) -> str:
 
 
 def _amount(value: object) -> Decimal | None:
-    """A unit price as an exact amount, or None when it is not a finite one of at least a cent."""
+    """A unit price to the cent, or None when it is not a finite amount of at least a cent.
+
+    Rounded half up, as a price is shown (app.preparation.models.money), so
+    a row's price is its items' shown unit prices times their quantities.
+    """
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
         return None
     try:
@@ -60,13 +77,13 @@ def _amount(value: object) -> Decimal | None:
         return None
     if not amount.is_finite() or not _LEAST <= amount <= MAX_UNIT_PRICE:
         return None
-    return amount
+    return amount.quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
 def _site(link: object) -> str | None:
     """The site of a plain web address; "amazon.com." is amazon.com."""
     site = (site_of(link) or "").rstrip(".")
-    if not isinstance(link, str) or "." not in site:
+    if not isinstance(link, str) or not _HOST.fullmatch(site):
         return None
     try:
         # Reading the port is what refuses one that is not a number.
@@ -122,6 +139,29 @@ class PriceRow:
         return bool(lines) and all(_amount(self.unit_prices.get(line.id)) is not None for line in lines)
 
 
+def _kept_findings(
+    lines: list[EstimateLine], findings: list[MandatoryFinding]
+) -> list[tuple[MandatoryRule, MandatoryFinding, str]]:
+    """The findings that count, each with its rule and its link.
+
+    One counts when it is for an item of this purchase, its rule is one of
+    the rules, its price is a real amount and its page is on that rule's own
+    site. Anything else is no row and is not cited.
+    """
+    known = {line.id for line in lines}
+    kept = []
+    for finding in findings:
+        rule = RULES_BY_KEY.get(finding.rule_key)
+        link = web_link(finding.reference)
+        site = _site(link)
+        if rule is None or finding.line_id not in known or _amount(finding.unit_price) is None:
+            continue
+        if site is None or not is_source_site(rule, site):
+            continue
+        kept.append((rule, finding, link))
+    return kept
+
+
 def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[PriceRow]:
     """The research's sources, one row per site, then one row per mandatory source.
 
@@ -139,12 +179,8 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
             row = rows.setdefault(
                 key, PriceRow(key, _name(source.name, link), type_label(source.source_type), link))
             row.unit_prices.setdefault(line.id, source.unit_price)
-    known = {line.id for line in lines}
-    for finding in findings:
-        if finding.line_id not in known or _amount(finding.unit_price) is None:
-            continue
+    for _, finding, link in _kept_findings(lines, findings):
         key = "mandatory:" + finding.rule_key
-        link = web_link(finding.reference)
         row = rows.setdefault(key, PriceRow(key, _name(finding.source, link), MANDATORY, link))
         row.unit_prices.setdefault(finding.line_id, finding.unit_price)
     return list(rows.values())
@@ -210,7 +246,7 @@ def item_answer(line: EstimateLine) -> dict[str, str]:
 def cited_sources(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[dict[str, str]]:
     """Every web page a price came from, once, in the order found."""
     pairs = [(s.name, s.reference) for line in lines for s in line.sources if _amount(s.unit_price) is not None]
-    pairs += [(f.source, f.reference) for f in findings if _amount(f.unit_price) is not None]
+    pairs += [(finding.source, link) for _, finding, link in _kept_findings(lines, findings)]
     out: list[dict[str, str]] = []
     seen: set[str] = set()
     for title, reference in pairs:
