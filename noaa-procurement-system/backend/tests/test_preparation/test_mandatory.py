@@ -882,6 +882,60 @@ def test_a_query_names_a_source_by_its_name_its_rule_or_its_site() -> None:
         assert not mandatory.searched_for(rules[key], SearchResult(text="x", search_queries=[query])), query
 
 
+@pytest.mark.parametrize("query", [
+    # A word that says "without": NOT, in either case, and the like.
+    "desk NOT unicor", "desk not unicor", "desk AND NOT unicor", "desk without unicor", "desk excluding UNICOR",
+    "desk NOT site:unicor.gov", "desk NOT (unicor OR amazon)", "desk NOT (amazon OR unicor)",
+    'desk NOT "federal unicor"',
+    # A minus sign that stands alone, and any other sign written for one.
+    "desk - unicor", "desk -- unicor", "desk \u2212unicor", "desk \u2212 unicor", "desk \u2013unicor",
+    "desk \u2014 unicor", "desk \u2010unicor", "desk \uff0dunicor", "desk \u2212site:unicor.gov",
+    # Quotes or brackets around what is left out, or after the sign that leaves it out.
+    'desk "-unicor"', "desk '-unicor'", "desk (-unicor)", "desk \u201c-unicor\u201d", 'desk "\u2212unicor"',
+    'desk -"office unicor"', "desk -(office OR unicor)", 'desk "-office unicor"',
+    # The source's site written inside an address or the name of another site.
+    "unicor.gov@evil.com desk", "desk https://unicor.gov@evil.com/shop", "desk unicor.gov:x@evil.com",
+    "desk site:unicor.gov@evil.com", "desk unicor.gov_evil.com", "desk unicor.gov\u00e9.com",
+    "desk unicor.gov%2eevil.com", "desk evil.com/unicor.gov", "desk shop/unicor.gov", "desk x_unicor.gov",
+    "desk unicor.gov\\evil.com", "desk someone@unicor.gov",
+])
+def test_a_query_that_negates_the_source_or_holds_its_site_in_an_address_does_not_name_it(query: str) -> None:
+    assert not mandatory.searched_for(UNICOR, SearchResult(text="x", search_queries=[query])), query
+
+
+@pytest.mark.parametrize("query", [
+    # What is left out is that word, or what its quotes or brackets hold, and no more.
+    "unicor desk NOT amazon", "desk NOT amazon unicor", "desk -amazon unicor", "desk - amazon unicor",
+    'desk -"amazon basics" unicor', "desk -(amazon OR staples) unicor", "desk NOT (amazon OR staples) unicor",
+    "desk \u2212amazon site:unicor.gov", 'desk "unicor"', "desk (unicor)", "desk 'unicor'", "desk unicor.",
+    "desk unicor-made", "desk site:unicor.gov.", "desk (site:unicor.gov)", '"unicor.gov" desk',
+    "desk https://www.unicor.gov/shop?item=1", "desk unicor.gov:443/shop", "desk site:https://unicor.gov/",
+    "desk unicor.gov, in stock",
+])
+def test_a_query_still_names_the_source_beside_something_else_it_leaves_out(query: str) -> None:
+    assert mandatory.searched_for(UNICOR, SearchResult(text="x", search_queries=[query])), query
+
+
+@pytest.mark.parametrize("query", [
+    # Another site's name between the words of the name.
+    "gsa evil.com advantage paper", "gsa site:amazon.com advantage",
+    # A word left out between them, however the minus sign is written.
+    "gsa -paper advantage", "gsa \u2212paper advantage", "gsa NOT paper advantage", "gsa - paper advantage",
+    'gsa -"copy paper" advantage',
+])
+def test_the_words_of_a_name_are_not_joined_across_another_site_or_a_word_left_out(query: str) -> None:
+    rule = mandatory.RULES_BY_KEY["gsa_os4"]
+    assert not mandatory.searched_for(rule, SearchResult(text="x", search_queries=[query])), query
+
+
+async def test_nothing_found_by_a_search_that_left_the_source_out_is_unclear(agent_provider) -> None:
+    for query in ("desk NOT unicor", "desk \u2212unicor", "unicor.gov@evil.com desk"):
+        agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="No reliable price found.",
+                                                                        search_queries=[query])
+        result = await mandatory.check(agent_provider, READ, [LINE])
+        assert result.sentences[1] == UNCLEAR.format(name="UNICOR"), query
+
+
 def test_the_model_cannot_write_the_sign_of_a_search() -> None:
     said = "I searched Google for unicor.gov. Search queries: unicor printer. No reliable price found."
     assert not mandatory.searched_for(UNICOR, SearchResult(text=said))
@@ -917,6 +971,7 @@ async def test_a_type_error_inside_a_search_is_still_a_failed_search(agent_provi
     "https://shop_1.unicor.gov/item",                         # an underscore: read differently by different software
     "https://" + "a" * 60 + "." + "b" * 60 + ".unicor.gov/item",   # too long to show whole
     "https://-shop.unicor.gov/item", "https://shop-.unicor.gov/item", "https://shop..unicor.gov/item",
+    "https://unicor.gov../item", "https://shop.unicor.gov.../item",   # more than the one full stop a name may end in
 ])
 async def test_a_price_on_a_host_that_can_be_no_row_is_unclear_not_a_finding(agent_provider, monkeypatch,
                                                                               reference: str) -> None:
@@ -929,6 +984,17 @@ async def test_a_price_on_a_host_that_can_be_no_row_is_unclear_not_a_finding(age
     result = await mandatory.check(agent_provider, READ, [LINE])
     assert result.findings == []
     assert result.sentences == [UNCLEAR.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+
+
+def test_a_site_may_end_in_one_full_stop_and_no_more() -> None:
+    from app.preparation import vendor
+    assert mandatory.plain_site("https://unicor.gov./shop") == "unicor.gov"
+    assert vendor.web_link("https://unicor.gov./shop") == "https://unicor.gov./shop"
+    # No such host: the link would be dead, and is not kept or shown as the site's.
+    for dead in ("https://unicor.gov../", "https://unicor.gov..", "https://www.unicor.gov.../shop",
+                 "https://cdw.com..:443/x"):
+        assert mandatory.plain_site(dead) is None, dead
+        assert vendor.web_link(dead) == "" and vendor.website(dead) is None, dead
 
 
 async def test_every_finding_is_a_row_of_step_5(agent_provider, monkeypatch) -> None:
@@ -1051,3 +1117,34 @@ async def test_a_check_stopped_from_outside_leaves_no_search_running() -> None:
         await asyncio.wait_for(mandatory.check(provider, READ, [LINE, LINE2], time_limit=30), 0.05)
     await asyncio.sleep(0)
     assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()]
+
+
+class _KeepsOn(FakeAgentProvider):
+    """A provider that does not stop when it is told to: its search comes back all the same, late."""
+
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+        if "Mandatory source to check: UNICOR" in prompt:
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                pass
+        return await super().search(prompt, http_timeout_seconds=http_timeout_seconds)
+
+
+@pytest.mark.parametrize("late_reply", [
+    grounded_reply(("UNICOR", "unicor.gov", 2.5)),
+    SearchResult(text="No reliable price found.", search_queries=["unicor label printer"]),
+    SearchResult(text="Nothing to say."),
+    RuntimeError("down"),
+])
+async def test_a_search_that_comes_back_after_the_time_ran_out_is_not_counted(late_reply: object) -> None:
+    # Stopped, the search still returned: what it brought came after the time the check was given.
+    provider = _KeepsOn()
+    provider.replies["Mandatory source to check: UNICOR"] = late_reply
+    provider.replies["Mandatory source to check: AbilityOne"] = grounded_reply(("AbilityOne", "abilityone.gov", 395.0))
+    result = await mandatory.check(provider, READ, [LINE], time_limit=0.2)
+    assert [(f.rule_key, f.unit_price) for f in result.findings] == [("abilityone", 395.0)]
+    assert result.sentences == ["AbilityOne lists the item with a price (checked by web search).",
+                                OUT_OF_TIME.format(names="UNICOR was")]
+    assert (result.outcome, result.cut, result.answered) == (OK, True, {"abilityone": 1, "unicor": 0})
+

@@ -211,7 +211,8 @@ def plain_site(link: object) -> str | None:
     and for the row it becomes (app.preparation.vendor): what passes here
     can be shown, and what does not is no site to either.
     """
-    site = (site_of(link) or "").rstrip(".")
+    # One full stop may end a name, and no more: "unicor.gov.." is no host, and a link to it leads nowhere.
+    site = (site_of(link) or "").removesuffix(".")
     if not isinstance(link, str) or len(site) > MAX_SITE_LENGTH or not _PLAIN_HOST.fullmatch(site):
         return None
     try:
@@ -274,6 +275,19 @@ def says_nothing_found(text: str) -> bool:
 
 # Something written as a site, anywhere in one word of a query.
 _HOST_IN_WORD = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+# What may stand before a site in a word: nothing, or what says how it is
+# meant ("site:", "https://"). And after it: nothing, or the rest of an
+# address. Anything else joined to it ("unicor.gov_evil.com", "shop/unicor.gov")
+# makes the word something other than that site.
+_BEFORE_A_HOST = re.compile(r"(?:[a-z]+:(?://)?)*")
+_AFTER_A_HOST = re.compile(r"(?:[/:?#].*)?")
+# Every sign written for a minus is read as one, and every quote as a quote.
+_MINUS_SIGNS = str.maketrans({sign: "-" for sign in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"}
+                             | {quote: '"' for quote in "'\u2018\u2019\u201c\u201d\u00ab\u00bb"})
+# Words that leave out what follows them, as a minus sign does.
+_LEFT_OUT_AFTER = frozenset({"not", "without", "except", "excluding", "minus"})
+# What can stand around a word of a query without being part of it.
+_AROUND_A_WORD = "\"().,;!"
 
 
 def _written_forms(rule: MandatoryRule) -> set[tuple[str, ...]]:
@@ -283,27 +297,69 @@ def _written_forms(rule: MandatoryRule) -> set[tuple[str, ...]]:
     return {form for form in forms if form}
 
 
+def _host_named(word: str) -> str | None:
+    """The site one word of a query is written as, "" when it holds a site but is not simply that site, None with none.
+
+    "site:unicor.gov", "https://www.unicor.gov/shop" and "unicor.gov." are
+    unicor.gov. An address with an "@" is whatever stands after it, or a
+    mailbox, and is nobody's site here ("unicor.gov@evil.com"); nor is a
+    site with anything else joined to it.
+    """
+    word = word.strip(_AROUND_A_WORD)
+    host = _HOST_IN_WORD.search(word)
+    if host is None:
+        return None
+    if ("@" in word or not _BEFORE_A_HOST.fullmatch(word[:host.start()])
+            or not _AFTER_A_HOST.fullmatch(word[host.end():])):
+        return ""
+    return host.group().removeprefix("www.")
+
+
 def _query_names(rule: MandatoryRule, query: str) -> bool:
     """Whether one search query names the source of ``rule``.
 
     It does when it holds one of the source's own sites ("site:unicor.gov",
     "www.gsaadvantage.gov") or one of the source's written forms as whole
     words in a row ("GSA Advantage", "gsaadvantage", "AbilityOne"). Not
-    counted: a word the query leaves out ("-unicor", "-site:unicor.gov");
-    a name inside the name of some other site ("abilityone.evil.com",
-    "abilityone.com"); and words that only together would spell a name
-    written as one word ("uni cor", "ability one touch").
+    counted: what the query leaves out, by a minus sign of any kind before
+    it, joined or apart ("-unicor", "- unicor", "\u2212unicor",
+    "-site:unicor.gov"), within quotes or brackets too ('"-unicor"',
+    '-"federal unicor"'), or by a word such as NOT ("NOT unicor"); a name
+    inside the name of some other site or inside an address
+    ("abilityone.evil.com", "abilityone.com", "unicor.gov@evil.com"); and
+    words that only together would spell a name written as one word ("uni
+    cor", "ability one touch"). What is left out is one word, or all that
+    its quotes or brackets hold; the words on either side of it are not a
+    name together.
     """
     forms = _written_forms(rule)
     run: list[str] = []
-    for word in query.lower().split():
-        if word.startswith("-"):
-            # Left out of the search; and what stood before it does not go on past it.
-            run = []
+    # Set by a sign or word that leaves out what follows it.
+    leave_next = False
+    # While what is left out is still open: the quote or bracket that closes it.
+    closes = ""
+    for word in query.lower().translate(_MINUS_SIGNS).split():
+        if closes:
+            # Still inside what was left out.
+            if closes in word:
+                closes = ""
             continue
-        host = _HOST_IN_WORD.search(word)
+        bare = word.lstrip('"(')
+        if bare.strip(_AROUND_A_WORD) in _LEFT_OUT_AFTER or (bare.startswith("-") and not bare.strip("-" + _AROUND_A_WORD)):
+            # A sign or a word on its own: it leaves out what comes next.
+            leave_next = True
+            continue
+        if leave_next or bare.startswith("-"):
+            # Left out of the search; and what stood before it does not go on past it.
+            leave_next, run = False, []
+            if word.count('"') % 2:
+                closes = '"'
+            elif word.count("(") > word.count(")"):
+                closes = ")"
+            continue
+        host = _host_named(word)
         if host is not None:
-            if is_source_site(rule, host.group().removeprefix("www.")):
+            if host and is_source_site(rule, host):
                 return True
             # Some other site, whatever its name holds.
             run = []
@@ -548,10 +604,15 @@ async def _search_all(provider: LLMProvider, pairs: list[tuple[MandatoryRule, Es
         for search in late:
             search.cancel()
     await asyncio.gather(*late, return_exceptions=True)
+    # Unfinished is what was not back when the time ran out, whatever it did
+    # after being stopped: a search that goes on and returns all the same
+    # brought its result too late to count.
+    unfinished = set(late)
     for search in searches:
         if not search.cancelled() and search.exception() is not None:
             raise search.exception()
-    return [_Answer.UNFINISHED if search.cancelled() else search.result() for search in searches]
+    return [_Answer.UNFINISHED if search in unfinished or search.cancelled() else search.result()
+            for search in searches]
 
 
 async def check(
