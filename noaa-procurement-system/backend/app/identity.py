@@ -32,6 +32,18 @@ def owner_of(record: dict | None) -> str | None:
     return (owner.strip().lower() or None) if isinstance(owner, str) else None
 
 
+SERVICE_MADE = "service"
+
+
+def made_by_service(record: dict | None) -> bool:
+    """Whether the workflow app made this intake (through /api/service).
+
+    The stamp is written only there. An intake without it - one made in the
+    wizard, or written before the stamp existed - is not the workflow app's.
+    """
+    return isinstance(record, dict) and record.get("source") == SERVICE_MADE
+
+
 def can_access(record: dict | None, user: str | None, settings: Settings) -> bool:
     """Identity off: everyone. Otherwise the owner and admins; a record with no owner is admins-only."""
     if user is None or is_admin(user, settings):

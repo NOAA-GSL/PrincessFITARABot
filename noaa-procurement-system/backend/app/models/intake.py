@@ -217,6 +217,7 @@ class IntakeData(IntakeUpdate):
     owner_email: str | None = None                                   # who may see it, when sign-in is on
     purchase_path: Literal["micropurchase", "over_micropurchase"] | None = None   # set by the workflow app
     return_url: str | None = None                                    # "Back to my request"
+    source: str | None = None                                        # "service" when the workflow app made it
 
 
 class IntakeResponse(BaseModel):

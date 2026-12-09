@@ -11,7 +11,9 @@ import hmac
 import json
 import logging
 import math
+import os
 import re
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -22,7 +24,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
-from app.api.routes.packages import documents_for_zip
+from app.api.routes.packages import _is_package_dir, documents_for_zip
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
@@ -149,14 +151,15 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     sessions_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC).isoformat()
     intake_id = body.external_ref
-    created = not (sessions_dir / f"intake-{intake_id}.json").exists()
+    created = not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
 
-    # A reference that is already an intake is brought up to date only for the
-    # same owner. Anyone else's (one with no owner included: made in the wizard,
-    # say) is left exactly as it is: the workflow app's request must not take
-    # over, or write into, another person's work. Read without migrating, so
-    # that a refusal changes nothing at all.
-    if not created and identity.owner_of(identity.intake_record(intake_id, settings)) != body.owner_email:
+    # A reference that is already an intake is brought up to date only when the
+    # workflow app made it, for the same owner (see _own_intake). Anything else
+    # - made in the wizard, someone else's, a record that cannot be read - is
+    # left exactly as it is: the workflow app's request must not take over, or
+    # write into, another person's work. Read without migrating, so that a
+    # refusal changes nothing at all.
+    if not created and _own_intake(intake_id, settings, owner=body.owner_email) is None:
         logger.info("service: intake %s refused, it belongs to someone else", intake_id)
         raise HTTPException(
             status_code=409,
@@ -172,15 +175,23 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
             contact_name=tm["name"], contact_phone=tm["phone"], contact_email=tm["email"],
             office=off["name"], fisma_id=off["fisma_id"],
             is_it_purchase=body.is_it_purchase, estimated_value=body.estimated_value,
-            owner_email=body.owner_email,
+            owner_email=body.owner_email, source=identity.SERVICE_MADE,
         )
         data = {"id": intake_id, "status": "draft", "created_at": now, "updated_at": now, **intake.model_dump()}
     else:
         data = load_intake(intake_id, sessions_dir)       # what the requestor has entered stays as it is
+        # ...except a settled "this is IT": the workflow app's yes reaches the
+        # intake. Its no, or no answer, never undoes what the intake holds.
+        if body.is_it_purchase is True:
+            data["is_it_purchase"] = True
 
     data["purchase_path"] = body.purchase_path
     data["return_url"] = body.return_url
     data["updated_at"] = now
+    if created:
+        # Before the intake exists, so that a package left by an earlier intake
+        # of this id is never reported as this one's.
+        _clear_leftover_package(output_dir, intake_id)
     save_intake(intake_id, data, sessions_dir)
     if created:
         # As when the wizard creates an intake: a new one starts with no estimate
@@ -191,22 +202,54 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     return {"id": intake_id, "created": created, "wizard_path": f"/new/{intake_id}"}
 
 
-def _package(intake_id: str, settings: Settings) -> tuple[dict | None, Path]:
+def _own_intake(intake_id: str, settings: Settings, owner: str | None = None) -> dict | None:
+    """The stored intake when this API may touch it, otherwise None. The one rule, used by every route.
+
+    Only an intake the workflow app made (it carries the stamp written at
+    create) is this API's. One made in the wizard, one written before the stamp
+    existed, and a file that does not hold a record are not: they are neither
+    read nor written here. With ``owner`` (a write), the stored owner must be
+    that person as well.
+    """
+    record = identity.intake_record(intake_id, settings)
+    if not identity.made_by_service(record):
+        return None
+    if owner is not None and identity.owner_of(record) != owner:
+        return None
+    return record
+
+
+def _no_intake(intake_id: str) -> HTTPException:
+    """The one answer for an intake that is missing or is not this API's (as load_intake words it)."""
+    return HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+
+
+def _clear_leftover_package(output_dir: Path, intake_id: str) -> None:
+    """Remove what an earlier intake of this id left at packages/pkg-{id}."""
+    package_id = f"pkg-{intake_id}"
+    leftover = output_dir / "packages" / package_id
+    if _is_package_dir(output_dir, package_id):
+        shutil.rmtree(leftover)
+    elif os.path.lexists(leftover) and (leftover.is_symlink() or not leftover.is_dir()):
+        leftover.unlink()                   # a link or a stray file: the name goes, whatever it points at stays
+
+
+def _package(intake_id: str, intake: dict, settings: Settings) -> tuple[dict | None, Path]:
     """The intake's package record (None when there is none that can be read) and its folder.
 
-    A package that records an owner other than the intake's is not this
-    intake's: it was made for an earlier intake of the same id, for someone
-    else, and its documents must not be attached to this request.
+    A package that names another intake, or records an owner other than the
+    intake's (it was made for an earlier intake of the same id, for someone
+    else), is not this intake's: its documents must not be attached to this request.
     """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
     try:
         pkg = json.loads((package_dir / "package.json").read_text())
     except (OSError, ValueError):
         return None, package_dir
-    if not isinstance(pkg, dict):
+    if not isinstance(pkg, dict) or pkg.get("intake_id") != intake_id:
         return None, package_dir
     made_for = identity.owner_of(pkg)
-    if made_for and made_for != identity.owner_of(identity.intake_record(intake_id, settings)):
+    if made_for and made_for != identity.owner_of(intake):
         return None, package_dir
     return pkg, package_dir
 
@@ -261,10 +304,12 @@ def read(intake_id: str, settings: Settings = Depends(get_settings)) -> dict:
     """The intake's state and, when it has one, its package with the documents to copy."""
     if not REF.fullmatch(intake_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    data = load_intake(intake_id, Path(settings.OUTPUT_DIR) / "sessions")
+    data = _own_intake(intake_id, settings)
+    if data is None:
+        raise _no_intake(intake_id)
     out: dict = {"id": intake_id, "status": data.get("status", "draft"),
                  "purchase_path": data.get("purchase_path"), "package": None}
-    pkg, package_dir = _package(intake_id, settings)
+    pkg, package_dir = _package(intake_id, data, settings)
     if pkg is not None:
         ready = _is_ready(pkg)
         documents = []
@@ -297,7 +342,10 @@ def document(intake_id: str, filename: str, settings: Settings = Depends(get_set
     """One document of a ready package. ``filename`` is only compared with the names the package lists."""
     if not REF.fullmatch(intake_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    pkg, package_dir = _package(intake_id, settings)
+    intake = _own_intake(intake_id, settings)
+    if intake is None:
+        raise _no_intake(intake_id)
+    pkg, package_dir = _package(intake_id, intake, settings)
     if pkg is None or not _is_ready(pkg):
         raise HTTPException(status_code=404, detail="No package")
     for doc, path in _final_documents(pkg, package_dir, settings):

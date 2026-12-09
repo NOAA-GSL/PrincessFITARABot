@@ -215,6 +215,14 @@ async def create_intake(
     owner = identity.owner_of(existing) or user
     if owner:
         session_data["owner_email"] = owner
+    # Starting over also leaves an intake the workflow app made with the workflow
+    # app. What only the server sets is carried over from the stored record and
+    # never taken from the request, so a browser can neither set nor clear it.
+    carried = (
+        {key: existing.get(key) for key in ("source", "purchase_path", "return_url")}
+        if identity.made_by_service(existing) else {}
+    )
+    session_data.update(carried)
 
     save_intake(intake_id, session_data, sessions_dir)
     # The ID is the requisition number, so this may replace an earlier intake.
@@ -227,7 +235,7 @@ async def create_intake(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         status="draft",
-        data=intake_data.model_copy(update={"owner_email": owner}),
+        data=intake_data.model_copy(update={"owner_email": owner, **carried}),
         created_at=now,
         updated_at=now,
     )

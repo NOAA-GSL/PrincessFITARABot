@@ -570,8 +570,8 @@ def test_a_package_left_by_another_owner_is_not_this_intakes_package(
 def test_a_package_stamped_for_the_intakes_owner_is_read_as_before(
     client: TestClient, on: None, temp_output_dir: Path
 ) -> None:
-    _package(temp_output_dir, owner_email="Ann@NOAA.gov")
     assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    _package(temp_output_dir, owner_email="Ann@NOAA.gov")       # generated after the intake was made
     got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()
     assert got["package"]["ready"] is True and [d["filename"] for d in got["package"]["documents"]] == ["son.pdf"]
     assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 200
@@ -581,3 +581,233 @@ def _empty_estimate():
     from app.models.estimate import Estimate
     return Estimate(intake_id="PROC-2026-0001", lines=[], created_at="2026-12-01T00:00:00",
                     updated_at="2026-12-01T00:00:00")
+
+
+# ── only the intakes this API made ──────────────────────────────────────────
+
+INTAKE_FILE = "sessions/intake-PROC-2026-0001.json"
+
+
+def _missing(ref: str = "PROC-2026-0001") -> dict:
+    return {"detail": f"Intake session not found: {ref}"}
+
+
+def _wizard_intake(client: TestClient, monkeypatch: pytest.MonkeyPatch, owner: str | None = "ann@noaa.gov") -> None:
+    """An intake made in the wizard under the reference the workflow app will use."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "IDENTITY_HEADER", "X-User" if owner else None)
+    made = client.post("/api/intake", json={"requisition_number": "PROC-2026-0001", "procurement_name": "Wizard work"},
+                       headers={"X-User": owner} if owner else {})
+    assert made.status_code == 200
+    monkeypatch.setattr(settings, "IDENTITY_HEADER", None)
+
+
+def _not_the_services(client: TestClient, output_dir: Path) -> None:
+    """Read, documents and a repeat POST all leave the intake alone, answering as for one that is not there."""
+    path = output_dir / INTAKE_FILE
+    before = path.read_bytes()
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert (got.status_code, got.json()) == (404, _missing())
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (doc.status_code, doc.json()) == (404, _missing())
+    again = client.post("/api/service/intakes", json={**NEW, "purchase_path": "over_micropurchase"}, headers=TOKEN)
+    assert (again.status_code, again.json()) == (409, REF_TAKEN)
+    assert path.read_bytes() == before
+
+
+def test_an_intake_that_is_missing_answers_the_same_on_both_read_routes(client: TestClient, on: None) -> None:
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (got.status_code, got.json()) == (doc.status_code, doc.json()) == (404, _missing())
+
+
+def test_create_stamps_the_intake_as_the_services(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    assert json.loads((temp_output_dir / INTAKE_FILE).read_text())["source"] == "service"
+
+
+@pytest.mark.parametrize("owner", ["ann@noaa.gov", "bob@noaa.gov", None])
+def test_a_wizard_made_intake_is_not_there_for_the_service_api(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, owner: str | None
+) -> None:
+    """Even the same person's: the workflow app reads and writes only what it made."""
+    _wizard_intake(client, monkeypatch, owner)
+    _package(temp_output_dir, **({"owner_email": owner} if owner else {}))
+    _not_the_services(client, temp_output_dir)
+    assert (temp_output_dir / "packages" / "pkg-PROC-2026-0001" / "son.pdf").exists()
+
+
+@pytest.mark.parametrize("stamp", [..., None, "", "Service", "service ", "wizard", True, 1, ["service"], {"service": 1}])
+def test_an_intake_without_the_exact_stamp_is_not_the_services(
+    client: TestClient, on: None, temp_output_dir: Path, stamp: object
+) -> None:
+    """``...`` is a record with no stamp at all, as every intake written before the stamp existed."""
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    path = temp_output_dir / INTAKE_FILE
+    data = json.loads(path.read_text())
+    del data["source"]
+    if stamp is not ...:
+        data["source"] = stamp
+    path.write_text(json.dumps(data))
+    _package(temp_output_dir)
+    _not_the_services(client, temp_output_dir)
+
+
+def test_saving_in_the_wizard_keeps_the_stamp_whatever_the_browser_sends(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    path = temp_output_dir / INTAKE_FILE
+    for sent in ({"procurement_name": "Better laptops", "current_step": 2}, {"source": None}, {"source": "wizard"},
+                 {"source": "", "purpose": "Field work"}):
+        assert client.put("/api/intake/PROC-2026-0001", json=sent).status_code == 200
+        assert json.loads(path.read_text())["source"] == "service", sent
+    assert client.patch("/api/intake/PROC-2026-0001/checklist/eo_14222", json={"provided": False}).status_code == 200
+    stored = json.loads(path.read_text())
+    assert stored["source"] == "service" and stored["procurement_name"] == "Better laptops"
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 200
+    again = client.post("/api/service/intakes", json={**NEW, "purchase_path": "over_micropurchase"}, headers=TOKEN)
+    assert again.status_code == 200 and again.json()["created"] is False
+
+
+def test_starting_over_in_the_wizard_leaves_the_intake_the_services(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    """POST /api/intake for a number in use writes the intake afresh; what the server set stays."""
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    over = client.post("/api/intake", json={"requisition_number": "PROC-2026-0001", "procurement_name": "Again",
+                                            "source": "wizard", "purchase_path": None, "return_url": "https://evil.example/"})
+    assert over.status_code == 200
+    assert (over.json()["data"]["source"], over.json()["data"]["purchase_path"]) == ("service", "micropurchase")
+    stored = json.loads((temp_output_dir / INTAKE_FILE).read_text())
+    assert (stored["source"], stored["purchase_path"], stored["return_url"], stored["owner_email"]) == (
+        "service", "micropurchase", NEW["return_url"], "ann@noaa.gov")
+    assert stored["procurement_name"] == "Again"
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 200
+
+
+def test_a_browser_cannot_stamp_an_intake(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wizard_intake(client, monkeypatch, owner=None)
+    path = temp_output_dir / INTAKE_FILE
+    assert client.put("/api/intake/PROC-2026-0001", json={"source": "service", "purpose": "x"}).status_code == 200
+    assert json.loads(path.read_text()).get("source") is None
+    over = client.post("/api/intake", json={"requisition_number": "PROC-2026-0001", "procurement_name": "Again",
+                                            "source": "service", "purchase_path": "micropurchase"})
+    assert over.status_code == 200
+    stored = json.loads(path.read_text())
+    assert stored.get("source") is None and stored.get("purchase_path") is None and stored.get("return_url") is None
+    _not_the_services(client, temp_output_dir)
+
+
+# ── the intake is checked before its package, and the package must be this intake's ──
+
+def test_documents_checks_the_intake_before_the_package(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    """A package folder with no intake: there is nothing to say whose documents these are."""
+    _package(temp_output_dir)
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (doc.status_code, doc.json()) == (404, _missing())
+
+
+@pytest.mark.parametrize("named", ["PROC-2026-0002", "proc-2026-0001", "", None, 7, ["PROC-2026-0001"], ...])
+def test_a_package_that_names_another_intake_is_not_this_intakes(
+    client: TestClient, on: None, temp_output_dir: Path, named: object
+) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    _package(temp_output_dir, intake_id=named)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert got.status_code == 200 and got.json()["package"] is None
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (doc.status_code, doc.json()) == (404, {"detail": "No package"})
+
+
+# ── create starts clean ─────────────────────────────────────────────────────
+
+def test_create_does_not_report_a_package_left_under_the_reference(
+    client: TestClient, on: None, temp_output_dir: Path, tmp_path: Path
+) -> None:
+    """Same id, no owner on it, ready: everything the read route would accept."""
+    leftover = _package(temp_output_dir)
+    assert tmp_path in leftover.parents                 # what create removes is inside this test's own folder
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert got.status_code == 200 and got.json()["package"] is None
+    doc = client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN)
+    assert (doc.status_code, doc.json()) == (404, {"detail": "No package"})
+    assert not leftover.exists()
+    assert (temp_output_dir / "packages").is_dir()
+
+
+def test_create_removes_a_leftover_link_but_not_what_it_points_at(
+    client: TestClient, on: None, temp_output_dir: Path, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.pdf").write_bytes(SECRET_FILE)
+    link = temp_output_dir / "packages" / "pkg-PROC-2026-0001"
+    assert tmp_path in link.parents and tmp_path in elsewhere.parents
+    link.symlink_to(elsewhere, target_is_directory=True)
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
+    assert not link.is_symlink() and (elsewhere / "keep.pdf").read_bytes() == SECRET_FILE
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"] is None
+
+
+def test_a_refused_or_repeated_post_removes_no_package(
+    client: TestClient, on: None, temp_output_dir: Path, tmp_path: Path
+) -> None:
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    pkg = _package(temp_output_dir)
+    assert tmp_path in pkg.parents
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is False
+    assert client.post("/api/service/intakes", json={**NEW, "owner_email": "bob@noaa.gov"}, headers=TOKEN).status_code == 409
+    assert (pkg / "son.pdf").exists() and (pkg / "package.json").exists()
+
+
+# ── a settled "this is IT" reaches the intake ───────────────────────────────
+
+@pytest.mark.parametrize(("first", "held", "again", "kept"), [
+    (None, None, True, True),          # not answered at create, settled later
+    (False, False, True, True),        # created as not IT, then settled as IT
+    (True, False, True, True),         # the requestor said no in the wizard; the settled yes wins
+    (True, True, False, True),         # a no never undoes a yes
+    (True, True, None, True),
+    (False, False, None, False),       # no answer leaves a no alone
+    (None, None, False, None),         # ...and a no leaves "not answered" alone
+    (None, None, None, None),
+])
+def test_a_repeat_post_carries_a_yes_to_the_it_question_and_nothing_else(
+    client: TestClient, on: None, temp_output_dir: Path, first: bool | None, held: bool | None,
+    again: bool | None, kept: bool | None,
+) -> None:
+    path = temp_output_dir / INTAKE_FILE
+    assert client.post("/api/service/intakes", json={**NEW, "is_it_purchase": first}, headers=TOKEN).status_code == 200
+    assert json.loads(path.read_text())["is_it_purchase"] is first       # the first POST stores what is sent
+    if held is not first:
+        assert client.put("/api/intake/PROC-2026-0001", json={"is_it_purchase": held}).status_code == 200
+    assert json.loads(path.read_text())["is_it_purchase"] is held
+    r = client.post("/api/service/intakes", json={**NEW, "is_it_purchase": again}, headers=TOKEN)
+    assert r.status_code == 200 and r.json()["created"] is False
+    assert json.loads(path.read_text())["is_it_purchase"] is kept
+
+
+def test_a_repeat_post_without_the_it_field_leaves_the_answer_alone(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    assert client.post("/api/service/intakes", json={**NEW, "is_it_purchase": False}, headers=TOKEN).status_code == 200
+    body = {k: v for k, v in NEW.items() if k != "is_it_purchase"}
+    assert client.post("/api/service/intakes", json=body, headers=TOKEN).status_code == 200
+    assert json.loads((temp_output_dir / INTAKE_FILE).read_text())["is_it_purchase"] is False
+
+
+# ── an intake file that does not hold a record ──────────────────────────────
+
+@pytest.mark.parametrize("content", [b"{not json", b"[]", b"null", b'"x"', b"", b"7", b"\xff\xfe\x00"])
+def test_a_corrupt_intake_file_is_refused_not_a_500(
+    client: TestClient, on: None, temp_output_dir: Path, content: bytes
+) -> None:
+    path = temp_output_dir / INTAKE_FILE
+    path.write_bytes(content)
+    _package(temp_output_dir)
+    _not_the_services(client, temp_output_dir)
+    assert path.read_bytes() == content
