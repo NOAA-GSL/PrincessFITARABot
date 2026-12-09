@@ -15,9 +15,11 @@ address is kept only when it is a plain http or https one, and a price only
 when it is a finite amount of at least a cent. A source is shown by its
 site, which is what the search vouched for; the name a model gave it is
 shown beside the site only when the label the site is registered under is
-or begins that name, and never with punctuation that could end a sentence. A site and its subdomains are one
-source, and so are a mandatory source's finding and what the research found
-on that very site.
+that name, and never with punctuation that could end a sentence. That is
+how a source is displayed; it does not establish who the vendor is. A site
+and its subdomains are one source. Everything the mandatory-source check
+found for one source is one row, on however many of the source's own hosts
+it was found, together with what the research found on those very hosts.
 """
 import re
 from dataclasses import dataclass, field
@@ -53,6 +55,11 @@ MAX_NAME = 120
 # A shorter name is too common to say whose a site is.
 _MIN_NAME = 3
 _NO_WEBSITE = " (no website)"
+# Before the title of a cited page whose price is not the one its row uses:
+# the mandatory-source check's price replaced it, or another price for the
+# item was found at the source first. Before, not after: the workflow app
+# cuts a long title at its end.
+NOT_USED = "Another price, not the one used: "
 # How many sites a note names before it counts the rest, and how many pairs
 # of prices at one site.
 _MAX_NAMED = 3
@@ -171,18 +178,18 @@ def _own_label(site: str) -> str:
 
 
 def _bears(site: str, name: str) -> bool:
-    """Whether ``site`` bears ``name``: the name, letters and digits only, is or begins the site's own label.
+    """Whether ``site`` bears ``name``: the name, letters and digits only, is the site's own label.
 
-    "CDW-G" is borne by cdwg.com and "Dell" by delltechnologies.com.
-    "Apple" is not borne by pineapple-supplies.com, nor "Shop" by
-    shop.example.com, nor any name by "www" or "com". Deliberately one way
-    only: a name that merely holds the site's label ("Evil, the official GSA
-    store" on evil.example) is not borne by it.
+    "CDW-G" is borne by cdwg.com and "B&H Photo" by bhphoto.com. A name
+    that only begins the label is not borne by it: anyone can register
+    unicor-store.com or dell-outlet.com. Nor is "Apple" by
+    pineapple-supplies.com, "Shop" by shop.example.com, a name of one or
+    two letters by any site, or any name by "www" or "com".
     """
     compact = re.sub(r"[^a-z0-9]", "", name.lower())
     label = _own_label(site)
     return (len(compact) >= _MIN_NAME and label not in _NEVER_A_NAME
-            and label.replace("-", "").startswith(compact))
+            and label.replace("-", "") == compact)
 
 
 def _shows_name(name: str, site: str | None, rule: bool = False) -> bool:
@@ -254,8 +261,13 @@ class PriceRow:
     # The page the check first found a price on, or "".
     check_link: str = ""
     # Whether ``source`` shows ``name``: only then is the name one that the
-    # site bears (or a mandatory source's own), fit to look up elsewhere.
+    # site bears (or a mandatory source's own). How the source is displayed,
+    # not proof of who the vendor is.
     name_shown: bool = False
+    # Line id -> the page the price used for the item was found on, or "".
+    pages: dict[str, str] = field(default_factory=dict)
+    # Pages that showed a price for an item other than the one used for it.
+    other_pages: list[str] = field(default_factory=list)
     # A second, different price for an item this row already priced:
     # (line id, the price used, the other price). The price used is the
     # mandatory-source check's when it found one, else the first found.
@@ -265,12 +277,23 @@ class PriceRow:
         if self.site is None:
             self.site = _site(self.link)
 
-    def add(self, line_id: str, unit_price: float) -> None:
-        """Take a price for an item: the first one is kept, a different later one is noted."""
+    def add(self, line_id: str, unit_price: float, page: str = "") -> None:
+        """Take a price for an item, found on ``page``: the first one is kept, a different later one is noted."""
+        if line_id not in self.unit_prices:
+            self.pages[line_id] = page
         kept = _amount(self.unit_prices.setdefault(line_id, unit_price))
         other = _amount(unit_price)
         if kept is not None and other is not None and kept != other:
             self.conflicts.append((line_id, kept, other))
+            if page:
+                self.other_pages.append(page)
+
+    def take(self, other: "PriceRow") -> None:
+        """Take everything another row of the same source holds, as if it had been found here after this row's own."""
+        for line_id, unit_price in other.unit_prices.items():
+            self.add(line_id, unit_price, other.pages.get(line_id, ""))
+        self.conflicts.extend(other.conflicts)
+        self.other_pages.extend(other.other_pages)
 
     def add_checked(self, line_id: str, unit_price: float, link: str) -> None:
         """Take the price the mandatory-source check found for an item.
@@ -287,9 +310,13 @@ class PriceRow:
             used = _amount(self.checked[line_id])
             if found != used:
                 self.conflicts.append((line_id, used, found))
+                self.other_pages.append(link)
             return
         # What the research found for the item, the price it kept first.
         others = [_amount(self.unit_prices.get(line_id))]
+        if others[0] not in (None, found) and self.pages.get(line_id):
+            self.other_pages.append(self.pages[line_id])
+        self.pages[line_id] = link
         others += [price for line, *pair in self.conflicts if line == line_id for price in pair]
         self.conflicts = [conflict for conflict in self.conflicts if conflict[0] != line_id]
         for other in dict.fromkeys(others):
@@ -357,27 +384,49 @@ def _kept_findings(
     return kept
 
 
-def _row_for(rows: list[PriceRow], found_alone: list[PriceRow], rule: MandatoryRule, site: str) -> PriceRow | None:
-    """The row a finding of ``rule`` on ``site`` belongs to, or None when it is a row of its own.
+def _rule_site(rule: MandatoryRule, sites: list[str]) -> str:
+    """The site a mandatory source's row stands for, given the hosts of the source its prices were found on.
 
-    The row on that very site. Else, as the finding is on a subdomain of the
-    source's own site, the row on the site it is a subdomain of. A row the
-    research found on a subdomain of the finding's site is never it: who
-    sells there is not known from the finding. ``found_alone`` are the rows
-    made of findings only, which are the source's own either way.
+    The host itself when there is one. With several ("store.unicor.gov",
+    "catalog.unicor.gov"), the site of the source they are all part of
+    ("unicor.gov"): the row is not any one of them.
     """
-    mine = [row for row in rows if row.site is not None and row.rule_key in (None, rule.key)]
-    for row in mine:
-        if row.site == site:
-            return row
-    for row in mine:
-        if site.endswith("." + row.site) and is_source_site(rule, row.site):
-            return row
-    for row in mine:
-        if row.site.endswith("." + site) and any(row is alone for alone in found_alone):
-            row.site = site
-            return row
-    return None
+    distinct = list(dict.fromkeys(sites))
+    if len(distinct) == 1:
+        return distinct[0]
+    for own in rule.sites:
+        if all(site == own or site.endswith("." + own) for site in distinct):
+            return own
+    return distinct[0]
+
+
+def _rule_row(rows: list[PriceRow], rule: MandatoryRule, sites: list[str]) -> PriceRow:
+    """The one row for everything the check of ``rule`` found, on the hosts ``sites``; made when there is none.
+
+    Whatever the order of the findings, and however many of the source's
+    own hosts they are on, they are one source and one row. The rows the
+    research made on those very hosts, or on a site of the source that one
+    of them is a subdomain of, are that same row and are folded into the
+    first of them. A row the research made on any other host of the source
+    is not: the check found nothing there, and who sells there is not known
+    from a finding elsewhere.
+    """
+    def there(row: PriceRow) -> bool:
+        return row.site is not None and any(
+            row.site == site or (site.endswith("." + row.site) and is_source_site(rule, row.site))
+            for site in sites)
+
+    mine = [row for row in rows if there(row)]
+    if mine:
+        row = mine[0]
+        for other in mine[1:]:
+            row.take(other)
+        rows[:] = [kept for kept in rows if kept is row or not any(kept is other for other in mine)]
+    else:
+        row = PriceRow("", "", OPEN_MARKET, "", site=sites[0])
+        rows.append(row)
+    row.site = _rule_site(rule, [*(other.site for other in mine), *sites])
+    return row
 
 
 def _research(lines: list[EstimateLine]) -> list[tuple[EstimateLine, PriceSource, str, str | None]]:
@@ -410,9 +459,10 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
     """One row per source: the research's sites in the order found, then the mandatory sources not among them.
 
     A site and its subdomains are one row, in whatever order they were
-    found (_home). A mandatory source's finding on a site the research also
-    found is that same row (_row_for): one site is never counted as two
-    prices. For an item the check priced, the check's price is the row's
+    found (_home). All the findings of one mandatory source are one row,
+    whichever of its own hosts they are on, and what the research found on
+    those hosts is that same row (_rule_row): one source is never counted
+    as two prices. For an item the check priced, the check's price is the row's
     and the research's is noted as the other (disagreements). The row is
     typed "Mandatory source" only when the check itself priced every item
     (PriceRow.by_check). A row with a finding links to the check's page,
@@ -434,20 +484,19 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
             row = by_key[key] = PriceRow(key, "", type_label(source.source_type), link,
                                          name=plain_name(source.name), site=home)
             rows.append(row)
-        row.add(line.id, source.unit_price)
-    found_alone: list[PriceRow] = []
-    for rule, finding, link in _kept_findings(lines, findings):
-        site = _site(link)
-        row = _row_for(rows, found_alone, rule, site)
-        if row is None:
-            row = PriceRow("", "", OPEN_MARKET, link, site=site)
-            rows.append(row)
-            found_alone.append(row)
+        row.add(line.id, source.unit_price, link)
+    by_rule: dict[str, list[tuple[MandatoryRule, MandatoryFinding, str]]] = {}
+    for kept in _kept_findings(lines, findings):
+        by_rule.setdefault(kept[0].key, []).append(kept)
+    for found in by_rule.values():
+        rule = found[0][0]
+        row = _rule_row(rows, rule, [_site(link) for _, _, link in found])
         # What was looked at ("GSA Advantage"), as the rule's sentences call
         # it: not the rule ("GSA OS4") and not a model's name. The site is
         # the source's own, so the name is the site's.
         row.rule_key, row.name = rule.key, rule.said
-        row.add_checked(finding.line_id, finding.unit_price, link)
+        for _, finding, link in found:
+            row.add_checked(finding.line_id, finding.unit_price, link)
     for row in rows:
         if row.rule_key in GSA_RULES:
             row.type = GSA
@@ -496,10 +545,14 @@ def disagreement_note(found: list[tuple[str, Decimal, Decimal]], *, named: bool 
         which = "one of them is used"
     # More disagreements than sources: say how many, so a site named once is not read as one.
     cases = f" in {len(found)} cases" if len(found) > len(by_site) else ""
+    # A source without a website has no site to check a price on.
+    sites_only = not any(where.endswith(_NO_WEBSITE) for where in by_site)
     if len(found) == 1:
-        end = ". Check the price on the site."
-    else:
+        end = ". Check the price on the site." if sites_only else ". Check the price at the source."
+    elif sites_only:
         end = f" for each. Check these prices on the {'site' if len(by_site) == 1 else 'sites'}."
+    else:
+        end = f" for each. Check these prices at the {'source' if len(by_site) == 1 else 'sources'}."
     return f"More than one price was found for the same item{cases} at {at}; {which}{end}"
 
 
@@ -591,7 +644,19 @@ def item_answer(line: EstimateLine) -> dict[str, str]:
 
 
 def cited_sources(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[dict[str, str]]:
-    """Every web page a price came from, once, in the order found, titled as its source is shown."""
+    """Every web page a price came from, once, in the order found, titled as its source is shown.
+
+    A page whose price is not the one its row uses for the item (the
+    mandatory-source check's price replaced it, or another price was found
+    at the source first) is still cited: the item's unit price in the
+    estimate counts it, and the note on prices that disagree gives it. Its
+    title says so (NOT_USED), so that it is not read as where the row's
+    price is published. A page that gave the price used for any item is
+    cited plainly.
+    """
+    rows = build_rows(lines, findings)
+    used = {page for row in rows for page in row.pages.values()}
+    not_used = {page for row in rows for page in row.other_pages} - used
     pairs = [(plain_name(s.name), s.reference, None)
              for line in lines for s in line.sources if _amount(s.unit_price) is not None]
     pairs += [(rule.said, link, rule) for rule, _, link in _kept_findings(lines, findings)]
@@ -602,5 +667,6 @@ def cited_sources(lines: list[EstimateLine], findings: list[MandatoryFinding]) -
         site = _site(url)
         if site is not None and url not in seen:
             seen.add(url)
-            out.append({"title": _rule_shown(name, site) if rule else shown_as(name, site), "url": url})
+            title = _rule_shown(name, site) if rule else shown_as(name, site)
+            out.append({"title": NOT_USED + title if url in not_used else title, "url": url})
     return out

@@ -103,6 +103,43 @@ def test_item_answer() -> None:
         "description": "Desk", "part_number": "", "quantity": "2", "unit_price": "", "link": ""}
 
 
+def test_a_page_whose_price_the_row_does_not_use_is_cited_as_such() -> None:
+    lines = _two([_src("UNICOR", "https://unicor.gov/a", 10.0), _src("UNICOR", "https://unicor.gov/a2", 11.0),
+                  _src("CDW", "https://cdw.com/a", 30.0), _src("CDW", "https://cdw.com/a-again", 30.0),
+                  _src("CDW", "https://cdw.com/a-dearer", 31.0)],
+                 [_src("UNICOR", "https://unicor.gov/b", 10.0), _src("CDW", "https://cdw.com/b", 1.0)])
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://www.unicor.gov/check"),
+             MandatoryFinding("unicor", "UNICOR", "l1", 13.0, "https://www.unicor.gov/check-again")]
+    other = vendor.NOT_USED
+    assert other == "Another price, not the one used: "
+    assert vendor.cited_sources(lines, found) == [
+        # The check priced this item at UNICOR: the research's pages for it show prices the row does not use.
+        {"title": other + "UNICOR (unicor.gov)", "url": "https://unicor.gov/a"},
+        {"title": other + "UNICOR (unicor.gov)", "url": "https://unicor.gov/a2"},
+        {"title": "CDW (cdw.com)", "url": "https://cdw.com/a"},
+        # The same price on another page is not another price.
+        {"title": "CDW (cdw.com)", "url": "https://cdw.com/a-again"},
+        {"title": other + "CDW (cdw.com)", "url": "https://cdw.com/a-dearer"},
+        {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/b"},
+        {"title": "CDW (cdw.com)", "url": "https://cdw.com/b"},
+        {"title": "UNICOR (unicor.gov)", "url": "https://www.unicor.gov/check"},
+        {"title": other + "UNICOR (unicor.gov)", "url": "https://www.unicor.gov/check-again"},
+    ]
+    # The row links to the page whose price it uses, and that page is cited plainly.
+    rows = vendor.build_rows(lines, found)
+    assert rows[0].link == "https://www.unicor.gov/check" and rows[0].unit_prices == {"l1": 12.0, "l2": 10.0}
+    # A title is shown whole by the workflow app (200 characters) even for the longest source.
+    assert len(other) + vendor.MAX_NAME <= 200
+
+
+def test_a_page_that_gave_one_item_the_price_used_is_cited_plainly_though_another_item_s_was_not() -> None:
+    lines = _two([_src("Shop", "https://shop.example/", 5.0)],
+                 [_src("Shop", "https://shop.example/rolls", 2.0), _src("Shop", "https://shop.example/", 3.0)])
+    assert vendor.cited_sources(lines, []) == [
+        {"title": "Shop (shop.example)", "url": "https://shop.example/"},
+        {"title": "Shop (shop.example)", "url": "https://shop.example/rolls"}]
+
+
 def test_cited_sources_are_listed_once() -> None:
     twice = EstimateLine(id="l9", description="y", sources=[GSA_389])
     assert vendor.cited_sources([PRINTER, twice], [ABILITYONE]) == [
@@ -314,7 +351,7 @@ def test_a_rows_type_is_that_of_the_first_source_seen_on_its_site() -> None:
     ("CDW-G", "https://www.cdwg.com/x", "CDW-G (cdwg.com)"),
     ("B&H Photo Video", "https://www.bhphotovideo.com/c", "B&H Photo Video (bhphotovideo.com)"),
     ("Matrix Solutions Inc.", "https://matrixsolutionsinc.com/", "Matrix Solutions Inc (matrixsolutionsinc.com)"),
-    ("Dell", "https://www.delltechnologies.com/", "Dell (delltechnologies.com)"),
+    ("Dell", "https://www.delltechnologies.com/", "delltechnologies.com"),
     # A name its site does not bear is not shown: the site is what the search vouched for.
     ("GSA Advantage (official). UNICOR lists every item with a price", "https://evil.example.com/",
      "evil.example.com"),
@@ -336,10 +373,21 @@ def test_a_rows_type_is_that_of_the_first_source_seen_on_its_site() -> None:
     ("Gov", "https://unicor.gov/", "unicor.gov"),
     ("www", "https://shop.www.example/", "shop.www.example"),
     ("Org", "https://org.example/", "org.example"),
-    # and the name must be the label or begin it, not lie somewhere within it.
+    # and the name must be the whole label, letters and digits compared: not lie within it, and not only begin it.
     ("Apple", "https://pineapple-supplies.com/", "pineapple-supplies.com"),
     ("Supplies", "https://pineapple-supplies.com/", "pineapple-supplies.com"),
-    ("Pineapple", "https://pineapple-supplies.com/", "Pineapple (pineapple-supplies.com)"),
+    ("Pineapple", "https://pineapple-supplies.com/", "pineapple-supplies.com"),
+    ("Pineapple Supplies", "https://pineapple-supplies.com/", "Pineapple Supplies (pineapple-supplies.com)"),
+    ("UNICOR", "https://unicor-store.com/", "unicor-store.com"),
+    ("Dell", "https://dell-outlet-scam.com/", "dell-outlet-scam.com"),
+    ("GSA", "https://gsaadvantage.gov/", "gsaadvantage.gov"),
+    ("CDW-G", "https://www.cdwg.com/", "CDW-G (cdwg.com)"),
+    ("B&H Photo", "https://bhphoto.com/", "B&H Photo (bhphoto.com)"),
+    # A name of one or two letters or digits is too common to say whose a site is.
+    ("HP", "https://hp.com/", "hp.com"),
+    ("3M", "https://www.3m.com/", "3m.com"),
+    ("X", "https://x.com/", "x.com"),
+    ("IBM", "https://ibm.com/", "IBM (ibm.com)"),
 ])
 def test_a_source_is_shown_by_its_site_and_by_a_name_only_when_the_site_bears_it(
         name: str, url: str, shown: str) -> None:
@@ -384,14 +432,16 @@ def test_a_host_longer_than_a_source_is_shown_in_is_no_site() -> None:
 
 def test_a_row_says_whether_its_name_is_shown() -> None:
     line = _line(_src("CDW-G", "https://cdwg.com/", 5.0), _src("Dell", "https://evil.example.com/", 5.0),
-                 _src("x", "https://other.example.com/", 5.0))
+                 _src("x", "https://other.example.com/", 5.0), _src("UNICOR", "https://unicor-store.com/", 5.0),
+                 _src("HP", "https://hp.com/", 5.0))
     line.sources[2].name = ""
     finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, "https://unicor.gov/x")
     rows = vendor.build_rows([line], [finding])
-    # Only a name its site bears is one to look up anywhere else.
+    # Only a name its site bears is shown. That is how it is displayed, not who the vendor is.
     assert [(r.source, r.name, r.name_shown) for r in rows] == [
         ("CDW-G (cdwg.com)", "CDW-G", True), ("evil.example.com", "Dell", False),
-        ("other.example.com", "", False), ("UNICOR (unicor.gov)", "UNICOR", True)]
+        ("other.example.com", "", False), ("unicor-store.com", "UNICOR", False), ("hp.com", "HP", False),
+        ("UNICOR (unicor.gov)", "UNICOR", True)]
     assert vendor.PriceRow("k", "x", vendor.OPEN_MARKET, "").name_shown is False
 
 
@@ -671,6 +721,70 @@ def test_findings_on_a_site_and_its_subdomain_are_one_row() -> None:
         rows = vendor.build_rows(lines, order)
         assert [(r.key, r.source, r.type, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
             ("site:unicor.gov", "UNICOR (unicor.gov)", "Mandatory source", order[0].reference, "14.00")]
+
+
+CDW_BOTH = ([_src("CDW", "https://cdw.com/a", 50.0)], [_src("CDW", "https://cdw.com/b", 5.0)])
+
+
+def test_findings_of_one_source_on_two_of_its_hosts_are_one_row_whatever_their_order() -> None:
+    lines = _two(*CDW_BOTH)
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://store.unicor.gov/item"),
+             MandatoryFinding("unicor", "UNICOR", "l2", 1.0, "https://catalog.unicor.gov/item")]
+    for order in (found, found[::-1]):
+        rows = vendor.build_rows(lines, order)
+        # One source, one row: shown by the site both hosts are part of, linked to the first page found.
+        assert [(r.key, r.source, r.site, r.type, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
+            ("site:cdw.com", "CDW (cdw.com)", "cdw.com", "Open market", "https://cdw.com/a", "60.00"),
+            ("site:unicor.gov", "UNICOR (unicor.gov)", "unicor.gov", "Mandatory source", order[0].reference, "14.00")]
+        assert rows[1].by_check(lines) and vendor.choose(rows, lines) is rows[1]
+        assert [s["url"] for s in vendor.cited_sources(lines, order)][2:] == [f.reference for f in order]
+    # On one host only, the row is shown by that host.
+    rows = vendor.build_rows(lines, [found[0], MandatoryFinding("unicor", "UNICOR", "l2", 1.0, "https://store.unicor.gov/2")])
+    assert [(r.source, r.type) for r in rows[1:]] == [("UNICOR (store.unicor.gov)", "Mandatory source")]
+
+
+@pytest.mark.parametrize("researched", [("catalog",), ("store",), ("catalog", "store"), ("store", "catalog")])
+def test_what_the_research_found_on_the_hosts_of_the_findings_is_that_same_row(researched: tuple[str, ...]) -> None:
+    lines = _two([_src("UNICOR", f"https://{researched[0]}.unicor.gov/a", 20.0)],
+                 [_src("UNICOR", f"https://{researched[-1]}.unicor.gov/b", 2.0)])
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://store.unicor.gov/item"),
+             MandatoryFinding("unicor", "UNICOR", "l2", 1.0, "https://catalog.unicor.gov/item")]
+    for order in (found, found[::-1]):
+        rows = vendor.build_rows(lines, order)
+        assert [(r.key, r.source, r.type, r.unit_prices, vendor.answer_row(r, lines)["price"]) for r in rows] == [
+            ("site:unicor.gov", "UNICOR (unicor.gov)", "Mandatory source", {"l1": 12.0, "l2": 1.0}, "14.00")]
+        assert sorted(vendor.disagreements(rows)) == [
+            ("unicor.gov", Decimal("1.00"), Decimal("2.00")), ("unicor.gov", Decimal("12.00"), Decimal("20.00"))]
+
+
+def test_a_host_of_the_source_the_check_found_nothing_on_stays_a_row_of_the_research() -> None:
+    # The check found the item on one host; what the research found on another is not thereby the check's.
+    lines = _two([_src("UNICOR", "https://outlet.unicor.gov/a", 20.0)], [])
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://store.unicor.gov/item")]
+    assert [(r.source, r.type, r.rule_key) for r in vendor.build_rows(lines, found)] == [
+        ("UNICOR (outlet.unicor.gov)", "Open market", None), ("UNICOR (store.unicor.gov)", "Open market", "unicor")]
+
+
+def test_a_disagreement_at_a_source_without_a_website_is_checked_at_the_source() -> None:
+    line = _line(_doc("Last year", "PO 1234", 10.0), _doc("Last year", "PO 1234", 12.0))
+    rows = vendor.build_rows([line], [])
+    assert vendor.disagreements(rows) == [("Last year (no website)", Decimal("10.00"), Decimal("12.00"))]
+    # There is no site to check it on.
+    assert vendor.disagreement_note(vendor.disagreements(rows)) == (
+        "More than one price was found for the same item at Last year (no website) ($10.00 and $12.00 per unit); "
+        "the price listed first is used. Check the price at the source.")
+    site = ("shop.example", Decimal("1.00"), Decimal("2.00"))
+    both = [*vendor.disagreements(rows), site]
+    assert vendor.disagreement_note(both).endswith("the price listed first is used for each. "
+                                                   "Check these prices at the sources.")
+    assert vendor.disagreement_note(both, named=False) == (
+        "More than one price was found for the same item at 2 sources; one of them is used for each. "
+        "Check these prices at the sources.")
+    twice = vendor.disagreements(rows) * 2
+    assert vendor.disagreement_note(twice).endswith("for each. Check these prices at the source.")
+    # Sites only: as before.
+    assert vendor.disagreement_note([site, site]).endswith("for each. Check these prices on the site.")
+    assert vendor.disagreement_note([site]).endswith("Check the price on the site.")
 
 
 def test_a_second_research_price_is_still_noted_when_the_check_priced_the_item() -> None:
