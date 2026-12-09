@@ -469,34 +469,42 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
 
     The record is only a file on disk, so nothing in it is trusted as a path: a
     document counts only when its file is a real file directly inside this
-    package's own folder, under the name the record gives it. An entry that
-    could be no document of this package (a name or an address that leads
-    elsewhere) is passed over, as before. One that names a place directly
-    inside the folder where there is no file is a document that is missing:
-    the set is then not whole. A place that cannot be looked at for any
-    other reason than its name raises the ``OSError``: whether the document
-    is there is then not known (see ``_one_reading``).
+    package's own folder, under the name the record gives it.
+
+    An entry whose file name could be no document's in this folder is passed
+    over: one that is no entry at all, a name that is not one plain name
+    (it leads elsewhere), ``package.json`` and a name that starts with a dot
+    (the app's own files). Every other entry says that the package has a
+    document of that name. When no entry for the name can be handed on (its
+    address leads out of the folder or to another name, a link under it
+    leads out, there is no file, it does not say what it is called or what
+    type it is), the set is not whole: without it the list would be short
+    of a document and be copied as the package. One entry that can be
+    handed on is enough for a name; the first such has it.
+
+    A place that cannot be looked at for any other reason than its name
+    raises the ``OSError``: whether the document is there is then not known
+    (see ``_one_reading``).
     """
     listed = pkg.get("documents")
     if not isinstance(listed, list):
         return [], True
-    usable = [d for d in listed if isinstance(d, dict)
-              and all(isinstance(d.get(k), str) and d[k] for k in ("name", "filename", "file_type", "download_url"))
-              and "\x00" not in d["filename"]]
+    named = [d for d in listed if isinstance(d, dict) and isinstance(d.get("filename"), str) and d["filename"]
+             and "\x00" not in d["filename"]]
+    complete = [d for d in named if all(isinstance(d.get(k), str) and d[k] for k in ("name", "file_type", "download_url"))]
     base = Path(settings.OUTPUT_DIR).resolve()
     folder = package_dir.resolve()
     out: list[tuple[dict, Path]] = []
     seen: set[str] = set()
-    whole = True
-    for doc in documents_for_zip(usable):
+    # Which entries are Word siblings is decided among the complete entries, as before.
+    for doc in documents_for_zip(complete):
         name = doc["filename"]
         # A name is reported once: the first record that can be served has it.
         if name.startswith(".") or name == "package.json" or name in seen:
             continue
         try:
             path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
-            inside = path.parent == folder and path.name == name
-            there = inside and path.is_file()
+            there = path.parent == folder and path.name == name and path.is_file()
         except ValueError:                  # a NUL in the record
             continue
         except OSError as e:
@@ -506,9 +514,14 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
         if there:
             seen.add(name)
             out.append((doc, path))
-        elif inside:
-            whole = False
-    return out, whole
+    set_aside = {d["filename"] for d in complete} - {d["filename"] for d in documents_for_zip(complete)}
+    said_to_be_here = {d["filename"] for d in named if _could_be_a_document(d["filename"])} - set_aside
+    return out, said_to_be_here <= seen
+
+
+def _could_be_a_document(name: str) -> bool:
+    """Whether a file name in a package's record could be that of a document in the package's folder."""
+    return identity.plain_name(name) and not name.startswith(".") and name != "package.json"
 
 
 def _texts(value: object) -> list[str]:

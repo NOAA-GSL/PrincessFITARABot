@@ -1238,3 +1238,72 @@ def test_a_package_that_keeps_what_the_last_attempt_left_says_so_when_a_document
     package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
     assert package["ready"] is False and package["documents"] == [] and package["status"] == "failed"
     assert package["last_attempt_failed"] is True
+
+
+# ── an entry for a document of this package that cannot be handed on (B5) ───
+
+HERE = "/api/files/packages/pkg-PROC-2026-0001/"
+
+
+@pytest.mark.parametrize("entry", [
+    _doc("igce.pdf", "/api/files/packages/pkg-OTHER/igce.pdf", name="IGCE"),
+    _doc("igce.pdf", "/api/files/sessions/igce.pdf", name="IGCE"),
+    _doc("igce.pdf", "/api/files/../igce.pdf", name="IGCE"),
+    _doc("igce.pdf", HERE + "sub/igce.pdf", name="IGCE"),
+    _doc("igce.pdf", HERE + "son.pdf", name="IGCE"),
+    _doc("igce.pdf", "igce.pdf", name="IGCE"),
+    {**_doc("igce.pdf", HERE + "igce.pdf", name="IGCE"), "file_type": ""},
+    {key: value for key, value in _doc("igce.pdf", HERE + "igce.pdf", name="IGCE").items() if key != "file_type"},
+    {**_doc("igce.pdf", HERE + "igce.pdf", name="IGCE"), "download_url": ""},
+    {**_doc("igce.pdf", HERE + "igce.pdf"), "name": ""},
+    _doc("link.pdf", HERE + "link.pdf", name="IGCE"),
+], ids=["another package", "another folder", "above the output folder", "a folder inside", "another name's file",
+        "no address under the folder", "no file type", "file type left out", "no address", "no name",
+        "a link that leads out"])
+def test_a_plain_named_document_that_cannot_be_handed_on_makes_the_package_not_whole(
+    client: TestClient, on: None, temp_output_dir: Path, entry: dict
+) -> None:
+    """It is in the record as a document of this package, and the list without it would be copied as the package."""
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _package(temp_output_dir, documents=[_doc("son.pdf", HERE + "son.pdf", name="Statement of Need"), entry])
+    (temp_output_dir.parent / "secret.pdf").write_bytes(SECRET_FILE)
+    for folder in (pkg, pkg / "sub", temp_output_dir / "packages" / "pkg-OTHER", temp_output_dir / "sessions",
+                   temp_output_dir.parent):
+        folder.mkdir(exist_ok=True)
+        if not (folder / "igce.pdf").exists():
+            (folder / "igce.pdf").write_bytes(b"%PDF-1.4 estimate")
+    (pkg / "link.pdf").symlink_to(temp_output_dir.parent / "secret.pdf")
+    _not_whole(client)
+    for name in ("son.pdf", "igce.pdf", "link.pdf"):
+        got = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
+        assert got.status_code == 404 and SECRET_FILE not in got.content
+
+
+@pytest.mark.parametrize("entry", [
+    None, 7, "igce.pdf", [], {}, {"name": "No file"}, {"filename": 7}, {"filename": ""},
+    _doc("../../../secret.pdf", HERE + "son.pdf"),
+    _doc("sub/inner.pdf", HERE + "sub/inner.pdf"),
+    _doc("..", HERE + ".."),
+    _doc("package.json", HERE + "package.json"),
+    _doc(".pending.json", HERE + ".pending.json"),
+    _doc(".hidden.pdf", HERE + ".hidden.pdf"),
+    _doc("nul\x00.pdf", HERE + "nul\x00.pdf"),
+    _doc("a" * 5000 + ".pdf", HERE + "a" * 5000 + ".pdf"),
+    _doc("son.pdf", "/api/files/packages/pkg-OTHER/son.pdf", name="The same name, elsewhere"),
+    {**_doc("son.pdf", HERE + "son.pdf", name="The same name, no type"), "file_type": ""},
+], ids=["null", "a number", "text", "a list", "empty", "no file name", "a number for a name", "an empty name",
+        "a name that climbs", "a name with a folder", "dot-dot", "the record", "the note", "a dot-name", "a NUL",
+        "an over-long name", "a name that is served by another entry", "a second entry of a served name"])
+def test_an_entry_that_could_be_no_document_of_this_package_is_passed_over_as_before(
+    client: TestClient, on: None, temp_output_dir: Path, entry: object
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _package(temp_output_dir,
+                   documents=[entry, _doc("son.pdf", HERE + "son.pdf", name="Statement of Need"), entry])
+    (pkg / ".hidden.pdf").write_bytes(SECRET_FILE)
+    (pkg / ".pending.json").write_text("{}")
+    package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert package["ready"] is True and package["status"] == "completed" and package["issues"] == []
+    assert [(d["name"], d["filename"]) for d in package["documents"]] == [("Statement of Need", "son.pdf")]
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 200
+
