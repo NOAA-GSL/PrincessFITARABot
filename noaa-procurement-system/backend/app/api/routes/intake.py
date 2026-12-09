@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from app import defaults, json_file, package_rules
+from app import defaults, identity, json_file, package_rules
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import basis
@@ -110,6 +110,7 @@ def _require_opt_out_allowed(data: dict, output_dir: Path) -> None:
 async def list_intakes(
     page: int = 1,
     per_page: int = 20,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> IntakeListResponse:
     """List all intake sessions, newest first."""
@@ -122,6 +123,8 @@ async def list_intakes(
             with intake_file.open("r") as f:
                 data = json.load(f)
             migrate_intake(data)
+            if not identity.can_access(data, user, settings):
+                continue
             records.append(_intake_response(data, Path(settings.OUTPUT_DIR)))
         except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
             logger.warning("Skipping unreadable intake %s: %s", intake_file.name, e)
@@ -141,6 +144,7 @@ async def list_intakes(
 @router.post("/intake", response_model=IntakeResponse)
 async def create_intake(
     request: IntakeCreate,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Create a new intake session."""
@@ -149,6 +153,9 @@ async def create_intake(
 
     # Use requisition number as ID (sanitized)
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
+    existing = identity.intake_record(intake_id, settings)
+    if existing is not None and not identity.can_access(existing, user, settings):
+        raise HTTPException(status_code=409, detail="That requisition number is already in use.")
     now = datetime.now(UTC).isoformat()
 
     # Initialize intake data with per-team defaults from defaults.json
@@ -181,6 +188,8 @@ async def create_intake(
         "updated_at": now,
         **intake_data.model_dump(),
     }
+    if user is not None:
+        session_data["owner_email"] = user
 
     save_intake(intake_id, session_data, sessions_dir)
     # The ID is the requisition number, so this may replace an earlier intake.
@@ -193,13 +202,13 @@ async def create_intake(
         requisition_number=request.requisition_number,
         procurement_name=request.procurement_name,
         status="draft",
-        data=intake_data,
+        data=intake_data.model_copy(update={"owner_email": user}),
         created_at=now,
         updated_at=now,
     )
 
 
-@router.get("/intake/{intake_id}", response_model=IntakeResponse)
+@router.get("/intake/{intake_id}", response_model=IntakeResponse, dependencies=[Depends(identity.guard_intake)])
 async def get_intake(
     intake_id: str,
     settings: Settings = Depends(get_settings)
@@ -211,7 +220,7 @@ async def get_intake(
     return _intake_response(data, Path(settings.OUTPUT_DIR))
 
 
-@router.put("/intake/{intake_id}", response_model=IntakeResponse)
+@router.put("/intake/{intake_id}", response_model=IntakeResponse, dependencies=[Depends(identity.guard_intake)])
 async def update_intake(
     intake_id: str,
     request: IntakeUpdate,
@@ -264,7 +273,10 @@ async def update_intake(
     return _intake_response(data, output_dir)
 
 
-@router.get("/intake/{intake_id}/checklist", response_model=ChecklistPreviewResponse)
+@router.get(
+    "/intake/{intake_id}/checklist", response_model=ChecklistPreviewResponse,
+    dependencies=[Depends(identity.guard_intake)],
+)
 async def get_intake_checklist(
     intake_id: str,
     settings: Settings = Depends(get_settings)
@@ -276,7 +288,10 @@ async def get_intake_checklist(
     return ChecklistPreviewResponse(entries=package_rules.build_checklist(data))
 
 
-@router.patch("/intake/{intake_id}/checklist/{key}", response_model=IntakeResponse)
+@router.patch(
+    "/intake/{intake_id}/checklist/{key}", response_model=IntakeResponse,
+    dependencies=[Depends(identity.guard_intake)],
+)
 async def set_checklist_provided(
     intake_id: str,
     key: str,
@@ -314,7 +329,7 @@ async def set_checklist_provided(
     return _intake_response(data, output_dir)
 
 
-@router.delete("/intake/{intake_id}", response_model=SuccessResponse)
+@router.delete("/intake/{intake_id}", response_model=SuccessResponse, dependencies=[Depends(identity.guard_intake)])
 async def delete_intake(
     intake_id: str,
     settings: Settings = Depends(get_settings)

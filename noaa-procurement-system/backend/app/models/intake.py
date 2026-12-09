@@ -213,6 +213,10 @@ class IntakeData(IntakeUpdate):
     price_basis: IntakePriceBasis = "independent_estimate"
     checked_agency_inventory: bool = False
     checked_excess_property: bool = False
+    # Set by the server only (never through PUT /intake/{id}, which takes IntakeUpdate).
+    owner_email: str | None = None                                   # who may see it, when sign-in is on
+    purchase_path: Literal["micropurchase", "over_micropurchase"] | None = None   # set by the workflow app
+    return_url: str | None = None                                    # "Back to my request"
 
 
 class IntakeResponse(BaseModel):
