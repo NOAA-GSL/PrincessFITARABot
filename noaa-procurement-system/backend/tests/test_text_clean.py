@@ -39,6 +39,9 @@ def test_clean_drops_what_shows_nothing_whatever_its_category() -> None:
     # Variation selectors, the grapheme joiner, the Hangul fillers, the Khmer
     # inherent vowels and the blank braille pattern are letters, marks or symbols to Unicode.
     unseen = "\ufe00\ufe0f\U000e0100\U000e01ef\u034f\u115f\u1160\u3164\uffa0\u2800\u17b4\u17b5"
+    # The Mongolian variation selectors, the Khitan filler, the musical null
+    # notehead and the object replacement character show nothing either.
+    unseen += "\u180b\u180c\u180d\u180f\U00016fe4\U0001d159\ufffc"
     for normalise in (True, False):
         assert text_clean.clean(unseen, 100, normalise=normalise) == ""
         assert text_clean.clean("a" + "b".join(unseen) + "c", 100, normalise=normalise) == "a" + "b" * (len(unseen) - 1) + "c"

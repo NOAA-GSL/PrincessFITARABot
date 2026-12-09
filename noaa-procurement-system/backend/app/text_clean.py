@@ -6,11 +6,13 @@ import unicodedata
 
 # Characters that show nothing but are not in a dropped category: the
 # combining grapheme joiner, the Hangul fillers, the Khmer inherent vowels,
-# the blank braille pattern and the variation selectors. Between two "<" they
-# would leave what reads as a marker, and a text of nothing else would count
-# as text.
+# the blank braille pattern, the variation selectors (the Mongolian ones too),
+# the Khitan filler, the musical null notehead and the object replacement
+# character. Between two "<" they would leave what reads as a marker, and a
+# text of nothing else would count as text.
 _INVISIBLE = frozenset(map(chr, (
     0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0,
+    0x180B, 0x180C, 0x180D, 0x180F, 0x16FE4, 0x1D159, 0xFFFC,
     *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0),
 )))
 # Control, format, surrogate and private-use. Not "Cn": which characters are
