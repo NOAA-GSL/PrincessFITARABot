@@ -80,7 +80,7 @@ def generate_package(
     # The id becomes a file name and a directory name: one plain name or nothing.
     if not identity.plain_name(request.intake_id):
         raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
-    identity.guard_intake(request.intake_id, user, settings)
+    identity.guard_intake(request.intake_id, user, settings, f"Intake not found: {request.intake_id}")
     # Load intake data
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{request.intake_id}.json"
@@ -454,14 +454,15 @@ async def list_packages(
     )
 
 
-@router.get("/packages/{package_id}", response_model=PackageResponse, dependencies=[Depends(identity.guard_package)])
+@router.get("/packages/{package_id}", response_model=PackageResponse)
 def get_package(
     package_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
     """Get package details."""
-    if not identity.plain_name(package_id):
-        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
+    # Not a plain name, or not this person's: the same answer as a package that is not there.
+    identity.guard_package(package_id, user, settings, f"Package not found: {package_id}")
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     package_file = package_dir / "package.json"
 
@@ -502,7 +503,7 @@ async def delete_package(
     # Everything below removes files.
     if not _is_package_dir(base, package_id):
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
-    identity.guard_package(package_id, user, settings)
+    identity.guard_package(package_id, user, settings, f"Package not found: {package_id}")
 
     # Read the package's metadata first to find the linked intake (and via it, the quote).
     pkg_data = identity.package_record(package_id, settings)
@@ -550,14 +551,14 @@ async def delete_package(
     return SuccessResponse(message=f"Package {package_id} and its source intake/quote deleted")
 
 
-@router.get("/packages/{package_id}/download", dependencies=[Depends(identity.guard_package)])
+@router.get("/packages/{package_id}/download")
 async def download_package(
     package_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> FileResponse:
     """Download package as ZIP file."""
-    if not identity.plain_name(package_id):
-        raise HTTPException(status_code=404, detail=f"Package ZIP not found: {package_id}")
+    identity.guard_package(package_id, user, settings, f"Package ZIP not found: {package_id}")
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     zip_path = package_dir / f"{package_id}.zip"
 

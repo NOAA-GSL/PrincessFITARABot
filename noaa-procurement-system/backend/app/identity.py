@@ -8,9 +8,6 @@ from fastapi import Depends, HTTPException, Request
 
 from app.config import Settings, get_settings
 
-NOT_FOUND = "Not found"
-
-
 def current_user(request: Request, settings: Settings = Depends(get_settings)) -> str | None:
     """The signed-in email, or None when identity is off."""
     if not settings.IDENTITY_HEADER:
@@ -88,14 +85,17 @@ def quote_record(quote_id: str, settings: Settings) -> dict | None:
     return _read(Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json")
 
 
-def guard_intake(intake_id: str, user: str | None = Depends(current_user),
-                 settings: Settings = Depends(get_settings)) -> None:
-    """404 when the intake exists and is not this person's. A missing intake is left to the route."""
-    if user is None:
-        return
-    record = intake_record(intake_id, settings)
-    if record is not None and not can_access(record, user, settings):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+def guard_intake(intake_id: str, user: str | None, settings: Settings, detail: str) -> None:
+    """Stop with the route's own "not found" unless this person may see the intake.
+
+    Called by the route itself, after the request has been validated, with the
+    ``detail`` that route gives for an intake that does not exist. Someone
+    else's intake and a missing one then answer the same in every case - same
+    status, same body, same validation errors first - so nothing tells which
+    requisition numbers are in use. Identity off: nothing is checked.
+    """
+    if not intake_allowed(intake_id, user, settings):
+        raise HTTPException(status_code=404, detail=detail)
 
 
 def package_allowed(package_id: str, user: str | None, settings: Settings) -> bool:
@@ -146,19 +146,19 @@ def left_behind_by_another(intake_id: str, user: str, settings: Settings) -> boo
     return False
 
 
-def guard_package(package_id: str, user: str | None = Depends(current_user),
-                  settings: Settings = Depends(get_settings)) -> None:
+def guard_package(package_id: str, user: str | None, settings: Settings, detail: str) -> None:
+    """As ``guard_intake``, for a package."""
     if not package_allowed(package_id, user, settings):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+        raise HTTPException(status_code=404, detail=detail)
 
 
-def guard_quote(quote_id: str, user: str | None = Depends(current_user),
-                settings: Settings = Depends(get_settings)) -> None:
-    if user is None:
+def guard_quote(quote_id: str, user: str | None, settings: Settings, detail: str) -> None:
+    """As ``guard_intake``, for a quote: it must exist and be this person's."""
+    if user is None or is_admin(user, settings):
         return
     record = quote_record(quote_id, settings)
-    if record is not None and not can_access(record, user, settings):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if record is None or not can_access(record, user, settings):
+        raise HTTPException(status_code=404, detail=detail)
 
 
 def require_admin(user: str | None = Depends(current_user), settings: Settings = Depends(get_settings)) -> None:

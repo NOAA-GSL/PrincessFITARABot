@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _guard(quote_id: str, user: str | None, settings: Settings) -> None:
+    """Someone else's quote answers exactly as one that is not there (see identity.guard_intake)."""
+    identity.guard_quote(quote_id, user, settings, f"Quote not found: {quote_id}")
+
+
 @router.post("/quotes/upload", response_model=QuoteUploadResponse)
 async def upload_quote(
     file: UploadFile = File(...),
@@ -34,7 +39,8 @@ async def upload_quote(
 ) -> QuoteUploadResponse:
     """Upload a vendor quote PDF and persist metadata."""
     if intake_id:
-        identity.guard_intake(intake_id, user, settings)
+        # With sign-in on, a quote is uploaded for an intake that exists and is the caller's.
+        identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
@@ -77,16 +83,15 @@ async def upload_quote(
     )
 
 
-@router.post(
-    "/quotes/{quote_id}/analyze", response_model=QuoteAnalysisResponse,
-    dependencies=[Depends(identity.guard_quote)],
-)
+@router.post("/quotes/{quote_id}/analyze", response_model=QuoteAnalysisResponse)
 async def analyze_quote(
     quote_id: str,
     request: QuoteAnalysisRequest | None = None,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
     """Analyze an uploaded quote and persist the result."""
+    _guard(quote_id, user, settings)
     start_time = time.time()
 
     metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
@@ -142,12 +147,14 @@ async def analyze_quote(
         return QuoteAnalysisResponse(**metadata)
 
 
-@router.get("/quotes/{quote_id}", response_model=QuoteAnalysisResponse, dependencies=[Depends(identity.guard_quote)])
+@router.get("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
 async def get_quote(
     quote_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
     """Get quote metadata and analysis results (if any)."""
+    _guard(quote_id, user, settings)
     metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
     if not metadata_file.exists():
         raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
@@ -155,13 +162,15 @@ async def get_quote(
     return QuoteAnalysisResponse(**metadata)
 
 
-@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse, dependencies=[Depends(identity.guard_quote)])
+@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
 async def update_quote(
     quote_id: str,
     extracted_data: ExtractedQuoteData,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteAnalysisResponse:
     """Overwrite the extracted_data for a quote (manual edit after LLM extraction)."""
+    _guard(quote_id, user, settings)
     metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
     if not metadata_file.exists():
         raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")

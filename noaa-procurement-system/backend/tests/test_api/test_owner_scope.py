@@ -76,7 +76,9 @@ def test_quotes(client: TestClient, anns: Path) -> None:
     qid = up.json()["id"]
     assert client.get(f"/api/quotes/{qid}", headers=ANN).status_code == 200
     assert client.get(f"/api/quotes/{qid}", headers=BOB).status_code == 404
-    assert client.post(f"/api/quotes/{qid}/analyze", json={}, headers=BOB).status_code == 404
+    # (A body that validates: one that does not is a 422 for everyone, before any quote is looked up.)
+    assert client.post(f"/api/quotes/{qid}/analyze", json={"quote_id": qid}, headers=BOB).status_code == 404
+    assert client.post(f"/api/quotes/{qid}/analyze", headers=BOB).status_code == 404
     # An empty list, not a 404: the same answer as for an intake that does not exist.
     listed = client.get("/api/quotes", params={"intake_id": "PR-9"}, headers=BOB)
     assert (listed.status_code, listed.json()) == (200, {"quotes": [], "total": 0})

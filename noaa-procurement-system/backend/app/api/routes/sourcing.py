@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
+from app import identity
 from app.api.routes.intake import _intake_response
 from app.config import Settings, get_settings
 from app.models import IntakeResponse
@@ -27,6 +28,11 @@ def _intake(output_dir: Path, intake_id: str) -> dict:
     return data
 
 
+def _guard(intake_id: str, user: str | None, settings: Settings) -> None:
+    """Someone else's intake answers exactly as one that is not there (see identity.guard_intake)."""
+    identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
+
+
 def _respond(output_dir: Path, intake_id: str, sourcing: Sourcing) -> SourcingResponse:
     intake = _intake(output_dir, intake_id)
     return SourcingResponse(
@@ -47,9 +53,11 @@ def _schedule(background_tasks, output_dir, intake_id, **kwargs) -> Sourcing:
 
 @router.get("/intake/{intake_id}/sourcing", response_model=SourcingResponse)
 def get_sourcing(
-    intake_id: str, background_tasks: BackgroundTasks, settings: Settings = Depends(get_settings),
+    intake_id: str, background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user), settings: Settings = Depends(get_settings),
 ) -> SourcingResponse:
     """The intake's sourcing results. Starts any check that is due."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sourcing = _schedule(background_tasks, output_dir, intake_id)
     return _respond(output_dir, intake_id, sourcing)
@@ -60,9 +68,11 @@ def run_sourcing(
     intake_id: str,
     request: SourcingRunRequest,
     background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> SourcingResponse:
     """Check again: all checks with ``force``, or only the given entries."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sourcing = _schedule(
         background_tasks, output_dir, intake_id, force=request.force, entry_ids=request.entry_ids
@@ -97,8 +107,9 @@ def _validate(result: CheckResult, request: DecisionRequest) -> None:
 @router.put("/intake/{intake_id}/sourcing/{entry_id}/{check}/decision", response_model=SourcingResponse)
 def set_decision(
     intake_id: str, entry_id: str, check: str, request: DecisionRequest,
-    settings: Settings = Depends(get_settings),
+    user: str | None = Depends(identity.current_user), settings: Settings = Depends(get_settings),
 ) -> SourcingResponse:
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     _intake(output_dir, intake_id)
     comment = (request.comment or "").strip() or None
@@ -120,8 +131,10 @@ def set_decision(
 
 @router.delete("/intake/{intake_id}/sourcing/{entry_id}/{check}/decision", response_model=SourcingResponse)
 def clear_decision(
-    intake_id: str, entry_id: str, check: str, settings: Settings = Depends(get_settings),
+    intake_id: str, entry_id: str, check: str,
+    user: str | None = Depends(identity.current_user), settings: Settings = Depends(get_settings),
 ) -> SourcingResponse:
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     _intake(output_dir, intake_id)
 
@@ -133,8 +146,12 @@ def clear_decision(
 
 
 @router.post("/intake/{intake_id}/sourcing/suggest-fields", response_model=IntakeResponse)
-async def suggest_fields(intake_id: str, settings: Settings = Depends(get_settings)) -> IntakeResponse:
+async def suggest_fields(
+    intake_id: str,
+    user: str | None = Depends(identity.current_user), settings: Settings = Depends(get_settings),
+) -> IntakeResponse:
     """Suggest PSC, NAICS and salient characteristics now (an intake without a quote)."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     _intake(output_dir, intake_id)
     if suggest.get_provider() is None:

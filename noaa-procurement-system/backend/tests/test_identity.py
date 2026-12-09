@@ -62,9 +62,21 @@ def test_a_stored_owner_is_compared_as_the_header_is_read(settings) -> None:
 
 
 def test_guard_intake_hides_other_peoples_intakes(settings, temp_output_dir: Path) -> None:
+    """The guard answers with the route's own "not found", for someone else's intake and a missing one alike."""
     (temp_output_dir / "sessions" / "intake-A.json").write_text(json.dumps({"id": "A", "owner_email": "ann@noaa.gov"}))
-    identity.guard_intake("A", "ann@noaa.gov", settings)
-    identity.guard_intake("missing", "bob@noaa.gov", settings)             # the route reports its own 404
-    with pytest.raises(HTTPException) as e:
-        identity.guard_intake("A", "bob@noaa.gov", settings)
-    assert e.value.status_code == 404
+    identity.guard_intake("A", "ann@noaa.gov", settings, "Nothing called A")
+    identity.guard_intake("A", "admin@noaa.gov", settings, "Nothing called A")
+    identity.guard_intake("missing", "admin@noaa.gov", settings, "x")      # the route reports its own 404
+    for intake_id in ("A", "missing"):
+        with pytest.raises(HTTPException) as e:
+            identity.guard_intake(intake_id, "bob@noaa.gov", settings, f"Nothing called {intake_id}")
+        assert (e.value.status_code, e.value.detail) == (404, f"Nothing called {intake_id}")
+
+
+def test_guards_check_nothing_when_identity_is_off(temp_output_dir: Path) -> None:
+    s = get_settings()
+    (temp_output_dir / "sessions" / "intake-A.json").write_text(json.dumps({"id": "A", "owner_email": "ann@noaa.gov"}))
+    identity.guard_intake("A", None, s, "x")
+    identity.guard_intake("missing", None, s, "x")
+    identity.guard_quote("missing", None, s, "x")
+    identity.guard_package("pkg-missing", None, s, "x")

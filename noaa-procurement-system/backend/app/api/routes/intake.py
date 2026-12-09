@@ -57,6 +57,11 @@ def load_intake(intake_id: str, sessions_dir: Path) -> dict:
     return data
 
 
+def _guard(intake_id: str, user: str | None, settings: Settings) -> None:
+    """Someone else's intake answers exactly as one that is not there (see identity.guard_intake)."""
+    identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
+
+
 def save_intake(intake_id: str, data: dict, sessions_dir: Path) -> None:
     """Save intake data to file, whole or not at all."""
     json_file.write_atomic(sessions_dir / f"intake-{intake_id}.json", data)
@@ -156,6 +161,9 @@ async def create_intake(
     # Use requisition number as ID (sanitized)
     intake_id = request.requisition_number.replace("/", "-").replace(" ", "-")
     existing = identity.intake_record(intake_id, settings)
+    # The one place that tells a person a number is someone else's: an accepted
+    # exception to "not yours answers as not there". Without it they could not
+    # be told why their own number cannot be used.
     if existing is not None and not identity.can_access(existing, user, settings):
         raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
     # A number whose intake was deleted may still have a package and quotes
@@ -217,19 +225,21 @@ async def create_intake(
     )
 
 
-@router.get("/intake/{intake_id}", response_model=IntakeResponse, dependencies=[Depends(identity.guard_intake)])
+@router.get("/intake/{intake_id}", response_model=IntakeResponse)
 async def get_intake(
     intake_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Get intake session data."""
+    _guard(intake_id, user, settings)
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     data = load_intake(intake_id, sessions_dir)
 
     return _intake_response(data, Path(settings.OUTPUT_DIR))
 
 
-@router.put("/intake/{intake_id}", response_model=IntakeResponse, dependencies=[Depends(identity.guard_intake)])
+@router.put("/intake/{intake_id}", response_model=IntakeResponse)
 async def update_intake(
     intake_id: str,
     request: IntakeUpdate,
@@ -237,6 +247,7 @@ async def update_intake(
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Update intake session data."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
@@ -248,7 +259,7 @@ async def update_intake(
     # one this person may see. The link already stored is not asked about again.
     new_quote_id = update_data.get("quote_id")
     if new_quote_id and new_quote_id != previous_quote_id:
-        identity.guard_quote(new_quote_id, user, settings)
+        identity.guard_quote(new_quote_id, user, settings, f"Quote not found: {new_quote_id}")
     # Ticks are managed only by PATCH /intake/{id}/checklist/{key}.
     update_data.pop("checklist_provided", None)
     code_reasons = {f"{field}_reason" for field in CLEARABLE_FIELDS}
@@ -290,13 +301,14 @@ async def update_intake(
 
 @router.get(
     "/intake/{intake_id}/checklist", response_model=ChecklistPreviewResponse,
-    dependencies=[Depends(identity.guard_intake)],
 )
 async def get_intake_checklist(
     intake_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> ChecklistPreviewResponse:
     """Which Requirements Package Checklist items apply right now, before generating."""
+    _guard(intake_id, user, settings)
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     data = load_intake(intake_id, sessions_dir)
 
@@ -305,15 +317,16 @@ async def get_intake_checklist(
 
 @router.patch(
     "/intake/{intake_id}/checklist/{key}", response_model=IntakeResponse,
-    dependencies=[Depends(identity.guard_intake)],
 )
 async def set_checklist_provided(
     intake_id: str,
     key: str,
     request: ChecklistProvidedRequest,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
     """Mark an outside checklist item provided (or not). Ticking a generated item is refused."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sessions_dir = output_dir / "sessions"
     data = load_intake(intake_id, sessions_dir)
@@ -344,12 +357,14 @@ async def set_checklist_provided(
     return _intake_response(data, output_dir)
 
 
-@router.delete("/intake/{intake_id}", response_model=SuccessResponse, dependencies=[Depends(identity.guard_intake)])
+@router.delete("/intake/{intake_id}", response_model=SuccessResponse)
 async def delete_intake(
     intake_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> SuccessResponse:
     """Delete an intake session."""
+    _guard(intake_id, user, settings)
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{intake_id}.json"
 
