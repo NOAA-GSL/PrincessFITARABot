@@ -22,7 +22,6 @@ on that very site.
 import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from urllib.parse import urlsplit
 
 from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, PriceSource, SourceType
 from app.preparation.mandatory import (
@@ -32,9 +31,9 @@ from app.preparation.mandatory import (
     MandatoryFinding,
     MandatoryRule,
     is_source_site,
+    plain_site,
 )
 from app.preparation.models import MAX_TEXT_LENGTH, money
-from app.research.findings import site_of
 from app.text_clean import clean
 
 # The workflow app's four source types.
@@ -61,10 +60,6 @@ _MAX_NAMED = 3
 _MAX_LISTED = 10
 _LEAST = Decimal(str(MIN_UNIT_PRICE))
 _CENT = Decimal("0.01")
-# A host that is a name and nothing else: labels of letters, digits and
-# hyphens, the last one not a number. An IP address is not a vendor's site,
-# and a "%" or "_" is read differently by different software.
-_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 
 # Marketplaces and payment processors: the site is not the seller. Matched by
 # the site and its subdomains only, never by a part of a name.
@@ -113,18 +108,13 @@ def _amount(value: object) -> Decimal | None:
 
 
 def _site(link: object) -> str | None:
-    """The site of a plain web address; "amazon.com." is amazon.com."""
-    site = (site_of(link) or "").rstrip(".")
-    # A host too long to show whole is no site: cut, it would lose the end
-    # that says whose it is.
-    if not isinstance(link, str) or len(site) > MAX_NAME or not _HOST.fullmatch(site):
-        return None
-    try:
-        # Reading the port is what refuses one that is not a number.
-        urlsplit(link).port
-    except ValueError:
-        return None
-    return site
+    """The site of a plain web address; "amazon.com." is amazon.com.
+
+    A host that is no plain name, or too long to show whole, is no site:
+    the same test the mandatory-source check puts its findings to
+    (app.preparation.mandatory.plain_site).
+    """
+    return plain_site(link)
 
 
 def _front_page(site: str) -> str | None:

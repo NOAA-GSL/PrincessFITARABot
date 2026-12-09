@@ -7,12 +7,12 @@ These prices are shown as price sources; they do not enter the estimate.
 
 The sentences go into a purchase file. A search that finds no price shows
 only that the search engine gave none: the source is never said not to list
-an item. "A web search found no price for the item on the source" is said
-only when the reply to its search was the one sentence the prompt gives for
-that, and the search service's own record (not the model's text) names the
-source or its site in a search query or cites a page of the source's site: a
-model can write that sentence without searching, and a search for something
-else says nothing about this source. Any other reply without a price that
+an item. "A web search that named the source found no price for the item" is
+said only when the reply to its search was the one sentence the prompt gives
+for that, and the search service's own record (not the model's text) names
+the source or its site in a search query: a model can write that sentence
+without searching, and a search for something else says nothing about this
+source. Any other reply without a price that
 counts (nothing at all, prose, a price the search did not back, a price
 somewhere else) settles nothing and is worded as unclear.
 """
@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
-from app.llm.base import LLMProvider, SearchCitation, SearchResult
+from app.llm.base import LLMProvider, SearchResult
 from app.models.estimate import EstimateLine
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome
 from app.preparation.reading import Reading
@@ -57,6 +57,14 @@ MAX_CARD_UNIT_PRICE = 25_000
 _CENT = Decimal("0.01")
 # A longer address is replaced by the front page of its site.
 MAX_REFERENCE_LENGTH = 2000
+# The longest host that is still a site: the most a source is shown in
+# (app.preparation.vendor.MAX_NAME). Cut to fit, a longer one would lose the
+# end that says whose it is.
+MAX_SITE_LENGTH = 120
+# A host that is a name and nothing else: labels of letters, digits and
+# hyphens, the last one not a number. An IP address is not a vendor's site,
+# and a "%" or "_" is read differently by different software.
+_PLAIN_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 
 
 def _office_supplies(reading: Reading | None) -> bool:
@@ -133,7 +141,7 @@ Rules:
 Reply with one plain sentence, exactly in this form:
 {SENTENCE_FORM}
 No JSON, lists, tables or code blocks, and nothing before or after the
-sentence. If the source does not list the item with a price, reply with only
+sentence. If you found no price for this exact item on the source's own published page, reply with only
 this sentence:
 {NOTHING_FOUND_REPLY}
 """
@@ -186,6 +194,24 @@ def is_source_site(rule: MandatoryRule, domain: str) -> bool:
     return any(domain == site or domain.endswith("." + site) for site in rule.sites)
 
 
+def plain_site(link: object) -> str | None:
+    """The site of a plain web address, or None; "amazon.com." is amazon.com.
+
+    The one test of what a site is, for the finding of a mandatory source
+    and for the row it becomes (app.preparation.vendor): what passes here
+    can be shown, and what does not is no site to either.
+    """
+    site = (site_of(link) or "").rstrip(".")
+    if not isinstance(link, str) or len(site) > MAX_SITE_LENGTH or not _PLAIN_HOST.fullmatch(site):
+        return None
+    try:
+        # Reading the port is what refuses one that is not a number.
+        urlsplit(link).port
+    except ValueError:
+        return None
+    return site
+
+
 def not_searchable_sentence(rule: MandatoryRule) -> str:
     """For a rule that applies and has no confirmed site to search."""
     return f"{rule.said} could not be checked by web search; check it directly."
@@ -226,48 +252,66 @@ def says_nothing_found(text: str) -> bool:
     return _ONLY_NOTHING_FOUND.fullmatch(" ".join(text.split()).casefold()) is not None
 
 
-def _joined(words: list[str], wanted: str) -> bool:
-    """Whether some run of ``words``, written together, is ``wanted``: "ability one" is "abilityone"."""
-    for start in range(len(words)):
-        run = ""
-        for word in words[start:]:
-            run += word
-            if run == wanted:
+# Something written as a site, anywhere in one word of a query.
+_HOST_IN_WORD = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
+
+def _written_forms(rule: MandatoryRule) -> set[tuple[str, ...]]:
+    """The ways the source is written, each as its words: its two names, and the first label of each site."""
+    forms = {tuple(_words(name)) for name in (rule.said, rule.name)}
+    forms |= {tuple(_words(site.split(".")[0])) for site in rule.sites}
+    return {form for form in forms if form}
+
+
+def _query_names(rule: MandatoryRule, query: str) -> bool:
+    """Whether one search query names the source of ``rule``.
+
+    It does when it holds one of the source's own sites ("site:unicor.gov",
+    "www.gsaadvantage.gov") or one of the source's written forms as whole
+    words in a row ("GSA Advantage", "gsaadvantage", "AbilityOne"). Not
+    counted: a word the query leaves out ("-unicor", "-site:unicor.gov");
+    a name inside the name of some other site ("abilityone.evil.com",
+    "abilityone.com"); and words that only together would spell a name
+    written as one word ("uni cor", "ability one touch").
+    """
+    forms = _written_forms(rule)
+    run: list[str] = []
+    for word in query.lower().split():
+        if word.startswith("-"):
+            # Left out of the search; and what stood before it does not go on past it.
+            run = []
+            continue
+        host = _HOST_IN_WORD.search(word)
+        if host is not None:
+            if is_source_site(rule, host.group().removeprefix("www.")):
                 return True
-            if not wanted.startswith(run):
-                break
+            # Some other site, whatever its name holds.
+            run = []
+            continue
+        for part in _words(word):
+            run.append(part)
+            if any(tuple(run[-len(form):]) == form for form in forms):
+                return True
     return False
 
 
 def searched_for(rule: MandatoryRule, result: SearchResult) -> bool:
-    """Whether the search service's record of a reply, not the model's text, shows a search for this source.
+    """Whether the search service's record of a reply, not the model's text, shows a search that named this source.
 
-    Either of: a search query that names the source, its rule or its site
-    as whole words ("GSA Advantage", "gsaadvantage.gov", "Ability One";
-    not "unicorn" for UNICOR), or a citation of a page on the source's own
-    site. A query about something else, a citation of another site and the
-    search-suggestions HTML (a widget for display) show nothing about this
-    source. Their absence does not prove that no search ran; it means
-    nothing shows that one did. Neither is proof that this item was looked
-    for on the source: the sentence built on it claims only that a web
-    search found no price.
+    It does when one of its search queries names the source (_query_names).
+    A query about something else, a citation of any site (the source's own
+    too: it does not show what was searched for) and the search-suggestions
+    HTML (a widget for display) show nothing. Their absence does not prove
+    that no search ran; it means nothing shows that one did. Nor is a query
+    proof that this item was looked for on the source's site: the sentence
+    built on it claims only that a web search that named the source found
+    no price.
     """
     if not rule.sites:
         return False
-    names = {"".join(_words(name)) for name in (rule.said, rule.name)}
-    names |= {"".join(_words(site.split(".")[0])) for site in rule.sites}
     queries = result.search_queries
-    for query in queries if isinstance(queries, list) else []:
-        if isinstance(query, str):
-            words = _words(query)
-            if any(_joined(words, name) for name in names if name):
-                return True
-    citations = result.citations
-    for citation in citations if isinstance(citations, list) else []:
-        domain = citation.domain if isinstance(citation, SearchCitation) else None
-        if isinstance(domain, str) and is_source_site(rule, domain.strip().lower().removeprefix("www.")):
-            return True
-    return False
+    return any(isinstance(query, str) and _query_names(rule, query)
+               for query in (queries if isinstance(queries, list) else []))
 
 
 _BY_SEARCH = "(checked by web search)"
@@ -278,8 +322,9 @@ def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed
     """What one rule's searches came to, in one sentence.
 
     The items that are not found, unclear or failed are the ones for which
-    a search for the source answered that it found no price: only those are
-    ever said to have no price found, and never to be "not listed".
+    a search that named the source answered that it found no price: only
+    those are ever said to have no price found, and never to be "not
+    listed", nor to have none "on" the source.
     ``unclear`` counts the searches whose reply settled nothing, ``failed``
     the ones that did not come back.
     """
@@ -288,7 +333,7 @@ def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed
         return f"{name} lists {'the item' if items == 1 else 'every item'} with a price {_BY_SEARCH}."
     if absent == items:
         which = "the item" if items == 1 else "any of the items"
-        return (f"A web search found no price for {which} on {name} {_NOT_SEEN}; "
+        return (f"A web search that named {name} found no price for {which} {_NOT_SEEN}; "
                 f"check {name} directly if it must be used.")
     if unclear == items:
         return f"{name} could not be confirmed either way by web search; check {name} directly."
@@ -304,7 +349,7 @@ def outcome_sentence(name: str, items: int, found: int, unclear: int = 0, failed
     if found:
         settled.append(f"{name} lists {found} with a price {_BY_SEARCH}")
     if absent:
-        settled.append(f"a web search found no price for {absent} on {name} {_NOT_SEEN}")
+        settled.append(f"a web search that named {name} found no price for {absent} {_NOT_SEEN}")
     start = f"Of the {items} items, {'; '.join(settled)}"
     if not unclear and not failed:
         return f"{start}; check {name} directly if it must be used."
@@ -369,16 +414,14 @@ def _price(value: object) -> float | None:
 
 
 def _reference(rule: MandatoryRule, value: object) -> str | None:
-    """A plain http or https address on the source's own site, or None."""
-    if not isinstance(value, str):
-        return None
-    domain = site_of(value)
-    if domain is None or not is_source_site(rule, domain):
-        return None
-    try:
-        # Reading the port is what refuses one that is not a number.
-        urlsplit(value).port
-    except ValueError:
+    """A plain http or https address on the source's own site, or None.
+
+    Its host must be one step 5 can show as a row (plain_site): a price on
+    any other is no finding, or the source would be said to list an item
+    with no row of it to be seen.
+    """
+    domain = plain_site(value)
+    if not isinstance(value, str) or domain is None or not is_source_site(rule, domain):
         return None
     return value if len(value) <= MAX_REFERENCE_LENGTH else f"https://{domain}/"
 
@@ -386,8 +429,8 @@ def _reference(rule: MandatoryRule, value: object) -> str | None:
 class _Answer(enum.Enum):
     """What a search that came back with no price that counts says about the source."""
     # The reply was the nothing-found sentence, and the search service shows
-    # a search for the source: a web search found no price. Not "the source
-    # does not list it".
+    # a search that named the source: that search found no price. Not "the
+    # source does not list it".
     NOT_LISTED = "no price found"
     # Anything else: nothing was established either way.
     UNCLEAR = "unclear"
@@ -414,7 +457,7 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         length = len(result.text)
         if says_nothing_found(result.text):
             # The sentence alone is the model's word. Without a sign from the
-            # search service that it searched for this source, nothing was
+            # search service that a search named this source, nothing was
             # established.
             return _Answer.NOT_LISTED if searched_for(rule, result) else _Answer.UNCLEAR
         # build_sources may look up a redirect over HTTP; keep it off the loop.
