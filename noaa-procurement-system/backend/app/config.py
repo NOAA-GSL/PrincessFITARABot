@@ -44,6 +44,18 @@ class Settings(BaseSettings):
     # role allows only 10 requests a day. Unset means the SAM checks are skipped.
     SAM_API_KEY: str | None = None
 
+    # --- Shared deployment behind a sign-in proxy (all optional; unset = single-user behaviour) ---
+    # Request header carrying the signed-in person's email, e.g. Cf-Access-Authenticated-User-Email.
+    # When set, every intake has an owner and a person sees only their own. The app must then be
+    # reachable only through the proxy that sets the header.
+    IDENTITY_HEADER: str | None = None
+    # People who see every intake and may change Settings. JSON list in the environment.
+    ADMIN_EMAILS: list[str] = []
+    # Shared secret for /api/service (the workflow app). Unset = the service API does not exist.
+    SERVICE_API_TOKEN: str | None = None
+    # A return link is accepted only when it starts with this, e.g. https://workflow.example.gov/
+    RETURN_URL_PREFIX: str | None = None
+
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
     UPLOAD_DIR: str = "/app/uploads"
