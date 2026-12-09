@@ -179,6 +179,14 @@ FORMS_UNFINISHED = ("The forms were still being generated when the preparation e
                     "shortly. If they are not, generate them in PrincessFITARABot's wizard.")
 FORMS_INCOMPLETE = ("The forms were generated, but a document is missing from the package. Check it in "
                     "PrincessFITARABot's wizard.")
+FORMS_NOT_READ_BACK = ("The forms were generated but could not be read back just now; check them in "
+                       "PrincessFITARABot's wizard.")
+FORMS_NOT_KNOWN = ("Whether forms generated earlier are stored could not be read just now; check in "
+                   "PrincessFITARABot's wizard.")
+# The forms step's outcome when the package its generation left could not be read.
+NOT_READ_BACK = "error:PackageNotRead"
+# How long a reading of the package waits before it is taken again after an error of the disk or the share.
+READ_AGAIN_AFTER = 0.05
 
 
 def get_provider() -> LLMProvider | None:
@@ -680,6 +688,20 @@ def _package_dir(output_dir: Path, intake_id: str) -> Path:
     return Path(output_dir) / "packages" / f"pkg-{intake_id}"
 
 
+def _read_again(read: Callable[[], T]) -> T:
+    """What ``read`` gives; after an error of the disk or the share, what it gives a moment later.
+
+    One reading that went wrong says nothing about the package (see
+    app.api.routes.packages.current_record). When the second goes wrong as
+    well, its ``OSError`` is raised: what is stored is then not known.
+    """
+    try:
+        return read()
+    except OSError:
+        time.sleep(READ_AGAIN_AFTER)
+        return read()
+
+
 def _other_forms(run: _Run) -> tuple[bool, bool]:
     """Whether a package that can be used is stored, and whether forms this run did not ask for are being generated.
 
@@ -688,12 +710,20 @@ def _other_forms(run: _Run) -> tuple[bool, bool]:
     own, which it says itself was not waited for. The package code does not
     publish an earlier run's forms once this run is the current one, so
     nothing is said about whether such forms will appear.
+
+    Raises the ``OSError`` when the package cannot be read just now, twice
+    over: that is not "no forms are stored".
     """
     package_dir = _package_dir(run.output_dir, run.intake_id)
-    try:
+
+    def both() -> tuple[dict | None, dict | None]:
         # The note first, as the package code reads the two (see its current_record).
-        waiting_for = packages_route._pending_of(package_dir)
-        record = packages_route.current_record(package_dir)
+        return packages_route._pending_of(package_dir), packages_route.current_record(package_dir)
+
+    try:
+        waiting_for, record = _read_again(both)
+    except OSError:
+        raise
     except Exception:
         return False, False
     if record is None:
@@ -732,8 +762,11 @@ def _made_by(output_dir: Path, intake_id: str, token: str) -> dict | None:
     in place, still marked completed, and another generation may complete
     one meanwhile: only the record that carries this generation's token
     holds this run's forms.
+
+    Raises the ``OSError`` when the record cannot be read just now, twice
+    over: whether the forms are there is then not known.
     """
-    record = packages_route.current_record(_package_dir(output_dir, intake_id))
+    record = _read_again(partial(packages_route.current_record, _package_dir(output_dir, intake_id)))
     if record is None or record.get("status") != PackageStatus.COMPLETED.value or record.get("generation") != token:
         return None
     return record
@@ -795,7 +828,14 @@ async def _forms(run: _Run) -> str:
         logger.warning("Forms for a preparation failed: %s", type(e).__name__)
         run.note(FORMS_FAILED)
         return error_outcome(e)
-    record = await _in_thread(_made_by, run.output_dir, run.intake_id, token)
+    try:
+        record = await _in_thread(_made_by, run.output_dir, run.intake_id, token)
+    except OSError as e:
+        # The generation has ended; what it left could not be read. Everything
+        # the run found stands, and the forms are for a person to look at.
+        logger.warning("Forms for a preparation could not be read back: %s", type(e).__name__)
+        run.note(FORMS_NOT_READ_BACK)
+        return NOT_READ_BACK
     if record is None:
         run.note(FORMS_FAILED)
         return "error:PackageFailed"
@@ -808,10 +848,15 @@ async def _forms_step(run: _Run) -> None:
     record = run.begin("forms")
     outcome = await _forms(run)
     run.end(record, outcome)
-    if outcome != OK:
+    if outcome not in (OK, NOT_READ_BACK):
         # Whatever stopped this run's forms, an earlier package may still be
         # there, and forms asked for elsewhere may be on their way.
-        stored, others = await _in_thread(_other_forms, run)
+        try:
+            stored, others = await _in_thread(_other_forms, run)
+        except OSError as e:
+            logger.warning("The package of a preparation could not be read: %s", type(e).__name__)
+            run.note(FORMS_NOT_KNOWN)
+            return
         if stored:
             run.note(OLD_PACKAGE)
         if others:

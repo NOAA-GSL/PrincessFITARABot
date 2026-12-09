@@ -32,6 +32,7 @@ from app.preparation.models import (
     Preparation,
     now_iso,
 )
+from tests import faults
 from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
 
 REF = "PROC-2026-0007"
@@ -909,6 +910,73 @@ async def test_a_package_that_lacks_a_document_is_said(ready_to_run: Path, prepa
     assert outcomes(prep)["forms"] == "ok" and notes(prep)[-1] == runner.FORMS_INCOMPLETE
 
 
+# ── forms that cannot be read back (B-R1) ────────────────────────────────────
+
+def _record_unreadable_while(monkeypatch: pytest.MonkeyPatch, name: str, output_dir: Path,
+                             times: int | None) -> faults.Fault:
+    """The package's record cannot be read, that often or always, while that function of the runner runs."""
+    record = output_dir / "packages" / f"pkg-{REF}" / "package.json"
+    fault = faults.fail(monkeypatch, "open", lambda path: path == record, times=times, armed=False)
+    real = getattr(runner, name)
+
+    def runs(*args: object) -> object:
+        fault.armed = True
+        try:
+            return real(*args)
+        finally:
+            fault.armed = False
+
+    monkeypatch.setattr(runner, name, runs)
+    monkeypatch.setattr(runner, "READ_AGAIN_AFTER", 0.0)
+    return fault
+
+
+async def test_one_read_error_after_the_forms_were_generated_does_not_throw_the_result_away(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record is read again a moment later: the forms are this run's, and nothing is said."""
+    fault = _record_unreadable_while(monkeypatch, "_made_by", ready_to_run, times=1)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert fault.calls == 2
+    assert (prep.status, prep.message, outcomes(prep)["forms"]) == ("ready", None, "ok")
+    assert "price_sources" in prep.result["answers"] and "price_reasonable" in prep.result["answers"]
+    assert not [text for text in notes(prep) if "forms" in text.lower()]
+    assert package(ready_to_run)["status"] == "completed"
+
+
+async def test_forms_that_cannot_be_read_back_are_a_note_and_everything_found_is_kept(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    fault = _record_unreadable_while(monkeypatch, "_made_by", ready_to_run, times=None)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert fault.calls == 2                                 # read, and read again: no more
+    assert (prep.status, prep.message) == ("ready", None)
+    assert outcomes(prep)["forms"] == "error:PackageNotRead"
+    assert notes(prep)[-1] == runner.FORMS_NOT_READ_BACK == (
+        "The forms were generated but could not be read back just now; check them in PrincessFITARABot's wizard.")
+    assert runner.FORMS_FAILED not in notes(prep) and runner.OLD_PACKAGE not in notes(prep)
+    answers = prep.result["answers"]
+    assert answers["items"] and answers["price_sources"] and answers["price_reasonable"]
+    assert answers["vendor_website"] and prep.result["sources"]
+    assert package(ready_to_run)["status"] == "completed"
+
+
+@pytest.mark.parametrize(("times", "said"), [(1, runner.OLD_PACKAGE), (None, runner.FORMS_NOT_KNOWN)],
+                         ids=["once", "every time"])
+async def test_earlier_forms_that_cannot_be_read_are_not_passed_over_in_silence(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, times: int | None, said: str) -> None:
+    """Read as "no earlier forms", a stored package that may not match these answers went unmentioned."""
+    _write_package(ready_to_run, "completed")
+    fault = _record_unreadable_while(monkeypatch, "_other_forms", ready_to_run, times=times)
+    prep = await run(ready_to_run)                      # nothing answered: no price, so no forms of its own
+    assert fault.calls == 2 and prep.status == "ready"
+    assert notes(prep)[-2:] == [runner.NO_PACKAGE, said]
+    assert (runner.OLD_PACKAGE in notes(prep)) == (said == runner.OLD_PACKAGE)
+
+
 # ── a run that is no longer the preparation's ────────────────────────────────
 
 async def test_a_superseded_run_does_nothing(ready_to_run: Path, preparing: FakeAgentProvider,
@@ -1124,6 +1192,52 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
                            is_property_reason="r", is_office_supplies=False, is_it_hardware=True,
                            prohibited=[], extra_approvals=[])
     assert mandatory.not_read_sentence() not in runner._not_checked(read, "error:TimeoutError").sentences
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["cut by its time limit", "ended by itself"])
+async def test_the_run_takes_the_mandatory_step_for_cut_exactly_when_its_check_says_it_was(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: bool) -> None:
+    """Why a failed run failed is said from this: "ran out of time" must be the check's word, not the run's."""
+    hand = _hand_run(tmp_path)
+    result = mandatory.MandatoryResult([], ["s"], ["s"], "error:TimeoutError", {"unicor": 0}, cut)
+
+    async def check(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+        return result
+
+    monkeypatch.setattr(mandatory, "check", check)
+    record = hand.begin("mandatory")
+    assert await runner._mandatory(hand, record, None, []) is result
+    assert hand.cut == ({"mandatory"} if cut else set())
+    assert record.outcome == "error:TimeoutError"
+
+
+async def test_a_check_the_run_had_to_stop_is_cut_and_came_back_for_no_item_of_any_source(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statement counts on both: a source that "came back for 0 items" was not checked, and none is left out."""
+    hand = _hand_run(tmp_path)
+    hand.limit = 2.0
+    monkeypatch.setattr(runner, "SEARCH_BY", 0.05)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
+
+    async def hangs(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+        await asyncio.sleep(30)
+        raise AssertionError("never reached")
+
+    monkeypatch.setattr(mandatory, "check", hangs)
+    record = hand.begin("mandatory")
+    stopped = await runner._mandatory(hand, record, None, [])
+    searched = [rule.key for rule in mandatory.applicable_rules(None) if rule.sites]
+    assert len(searched) >= 2
+    assert stopped.cut is True and stopped.answered == dict.fromkeys(searched, 0)
+    assert (stopped.findings, stopped.outcome, record.outcome) == ([], "error:TimeoutError", "error:TimeoutError")
+    assert hand.cut == {"mandatory"}
+    # ...and so it is whatever was read of the purchase.
+    for found in (None, reading.Reading(
+            kind="Supplies", kind_reason="r", is_it=True, is_it_reason="r", is_property=False, is_property_reason="r",
+            is_office_supplies=True, is_it_hardware=True, prohibited=[], extra_approvals=[])):
+        direct = runner._not_checked(found, "error:TimeoutError")
+        keys = [rule.key for rule in mandatory.applicable_rules(found) if rule.sites]
+        assert keys and direct.cut is True and direct.answered == dict.fromkeys(keys, 0)
 
 
 # ── nothing is written between finding the run current and its being replaced ─
