@@ -1,7 +1,11 @@
 """Tests for the GET /api/files/{path} download route."""
+import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+
+from app.config import get_settings
 
 
 def test_download_file_returns_200_for_existing_file(client: TestClient, temp_output_dir: Path) -> None:
@@ -39,3 +43,59 @@ def test_download_file_rejects_absolute_path(client: TestClient, temp_output_dir
 def test_download_file_rejects_nul_byte(client: TestClient, temp_output_dir: Path) -> None:
     response = client.get("/api/files/pkg/%00..%2Fsecret.txt")
     assert response.status_code == 400
+
+
+# ── what is kept in a package's folder for the app itself ───────────────────
+
+RECORD = {"id": "pkg-PR-1", "intake_id": "PR-1", "requisition_number": "PR-1", "procurement_name": "Laptops",
+          "status": "completed", "documents": [], "created_at": "2026-12-02T00:00:00", "owner_email": "ann@noaa.gov",
+          "generation": "0123456789abcdef0123456789abcdef", "last_attempt_error": "what went wrong inside"}
+KEPT = ["package.json", ".pending.json", ".package.json.x1y2z3.tmp", ".hidden.pdf", ".kept/inside.pdf",
+        "deeper/.kept/inside.pdf", "deeper/package.json"]
+
+
+@pytest.mark.parametrize("who", [None, "ann@noaa.gov", "admin@noaa.gov"], ids=["sign-in off", "its owner", "an administrator"])
+def test_the_record_and_dot_names_in_a_package_are_not_served(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, who: str | None
+) -> None:
+    """The record says how the package came to be (its generation, what the last error was), not what it holds."""
+    headers = {}
+    if who is not None:
+        monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+        monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
+        headers = {"X-User": who}
+    pkg = temp_output_dir / "packages" / "pkg-PR-1"
+    (pkg / ".kept").mkdir(parents=True)
+    (pkg / "deeper" / ".kept").mkdir(parents=True)
+    for name in KEPT:
+        (pkg / name).write_text(json.dumps(RECORD))
+    (pkg / "IGCE.xlsx").write_bytes(b"a document")
+    (pkg / "deeper" / "doc.pdf").write_bytes(b"a document")
+    missing = client.get("/api/files/packages/pkg-PR-1/not-there.pdf", headers=headers)
+    assert missing.status_code == 404
+    for name in KEPT:
+        r = client.get(f"/api/files/packages/pkg-PR-1/{name}", headers=headers)
+        assert (r.status_code, r.json()) == (404, missing.json()), name
+        assert "generation" not in r.text
+    # Reached another way, it is the same file and the same answer.
+    r = client.get("/api/files/packages/pkg-PR-1/deeper/..%2Fpackage.json", headers=headers)
+    assert r.status_code == 404 and "generation" not in r.text
+    # The documents themselves are served as before, and so is the record's own view.
+    assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx", headers=headers).content == b"a document"
+    assert client.get("/api/files/packages/pkg-PR-1/deeper/doc.pdf", headers=headers).content == b"a document"
+    shown = client.get("/api/packages/pkg-PR-1", headers=headers)
+    assert shown.status_code == 200 and "generation" not in shown.json() and "last_attempt_error" not in shown.json()
+
+
+def test_an_administrator_still_reaches_a_document_of_a_package_that_was_moved_aside(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+    monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
+    aside = temp_output_dir / "packages" / ".replaced" / "pkg-PR-1-20261208T000000000000Z"
+    aside.mkdir(parents=True)
+    (aside / "doc.pdf").write_bytes(b"theirs")
+    (aside / "package.json").write_text(json.dumps(RECORD))
+    admin = {"X-User": "admin@noaa.gov"}
+    assert client.get(f"/api/files/packages/.replaced/{aside.name}/doc.pdf", headers=admin).content == b"theirs"
+    assert client.get(f"/api/files/packages/.replaced/{aside.name}/package.json", headers=admin).status_code == 404
