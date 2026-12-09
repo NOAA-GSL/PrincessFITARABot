@@ -2,8 +2,10 @@
 import asyncio
 import re
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +28,8 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     # Sourcing: no SAM key and no LLM unless a test supplies fakes.
     monkeypatch.setattr("app.sourcing.sam.get_client", lambda: None)
     monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: None)
+    # Preparations: no real provider unless a test asks for ``preparing``.
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +190,13 @@ def agent_provider() -> FakeAgentProvider:
 
 
 @pytest.fixture
+def preparing(monkeypatch: pytest.MonkeyPatch, agent_provider: FakeAgentProvider) -> FakeAgentProvider:
+    """Preparations run with the fake agent provider."""
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: agent_provider)
+    return agent_provider
+
+
+@pytest.fixture
 def agent_mode(
     monkeypatch: pytest.MonkeyPatch, fake_provider: FakeSearchProvider
 ) -> FakeSearchProvider:
@@ -195,3 +206,44 @@ def agent_mode(
         "app.api.routes.estimates.get_cached_llm_provider", lambda: fake_provider
     )
     return fake_provider
+
+
+@dataclass
+class FillerSpy:
+    """What the fake filler was asked to do, and how it should misbehave."""
+    calls: list[str] = field(default_factory=list)
+    skip: set[str] = field(default_factory=set)                              # methods that return None
+    before: dict[str, Callable[[], None]] = field(default_factory=dict)      # run first; may raise
+    intake_data: dict[str, Any] = field(default_factory=dict)
+
+
+@pytest.fixture
+def fake_filler(monkeypatch: pytest.MonkeyPatch) -> FillerSpy:
+    """A form filler that writes a tiny file for every method it is asked for and
+    records which ones were called. Only methods the real filler has exist."""
+    from app.processors.form_filler import NOAAFormFiller as RealFiller
+
+    spy = FillerSpy()
+
+    class FakeFiller:
+        def __init__(self, intake_data: dict[str, Any], output_dir: Path, **_: Any) -> None:
+            self.output_dir = output_dir
+            spy.intake_data = intake_data
+
+        def __getattr__(self, name: str) -> Any:
+            if not hasattr(RealFiller, name):
+                raise AttributeError(name)
+
+            def fill(*args: Any, **kwargs: Any):
+                spy.calls.append(name)
+                if name in spy.before:
+                    spy.before[name]()
+                if name in spy.skip:
+                    return None
+                path = self.output_dir / f"{name}.pdf"
+                path.write_bytes(b"%PDF-1.4 fake")
+                return path
+            return fill
+
+    monkeypatch.setattr("app.processors.form_filler.NOAAFormFiller", FakeFiller)
+    return spy
