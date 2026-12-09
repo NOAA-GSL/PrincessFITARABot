@@ -273,15 +273,28 @@ class PriceRow:
     # Line id -> the page the price used for the item was found on, or "".
     pages: dict[str, str] = field(default_factory=dict)
     # Pages that showed a price for an item other than the one used for it.
+    # Never a page whose price for that item equals the one used.
     other_pages: list[str] = field(default_factory=list)
     # A second, different price for an item this row already priced:
     # (line id, the price used, the other price). The price used is the
     # mandatory-source check's when it found one, else the first found.
     conflicts: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
+    # What each of ``other_pages`` showed: (line id, the price, the page).
+    noted: list[tuple[str, Decimal, str]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         if self.site is None:
             self.site = _site(self.link)
+
+    def _note(self, line_id: str, used: Decimal, other: Decimal, page: str = "") -> None:
+        """Note a price for an item that is not the one used for it, and the page it was on."""
+        self.conflicts.append((line_id, used, other))
+        if page:
+            self._note_page(line_id, other, page)
+
+    def _note_page(self, line_id: str, price: Decimal, page: str) -> None:
+        self.noted.append((line_id, price, page))
+        self.other_pages.append(page)
 
     def add(self, line_id: str, unit_price: float, page: str = "") -> None:
         """Take a price for an item, found on ``page``: the first one is kept, a different later one is noted."""
@@ -290,22 +303,32 @@ class PriceRow:
         kept = _amount(self.unit_prices.setdefault(line_id, unit_price))
         other = _amount(unit_price)
         if kept is not None and other is not None and kept != other:
-            self.conflicts.append((line_id, kept, other))
-            if page:
-                self.other_pages.append(page)
+            self._note(line_id, kept, other, page)
 
     def take(self, other: "PriceRow") -> None:
-        """Take everything another row of the same source holds, as if it had been found here after this row's own."""
+        """Take everything another row of the same source holds, as if it had been found here after this row's own.
+
+        What the other row noted is said against the price this row uses
+        for the item: a price it noted that equals the one used here is no
+        other price, and its page is not another price's.
+        """
         for line_id, unit_price in other.unit_prices.items():
             self.add(line_id, unit_price, other.pages.get(line_id, ""))
-        self.conflicts.extend(other.conflicts)
-        self.other_pages.extend(other.other_pages)
+        for line_id, _, price in other.conflicts:
+            used = _amount(self.unit_prices.get(line_id))
+            if used is not None and price != used:
+                self.conflicts.append((line_id, used, price))
+        for line_id, price, page in other.noted:
+            if price != _amount(self.unit_prices.get(line_id)):
+                self._note_page(line_id, price, page)
 
     def add_checked(self, line_id: str, unit_price: float, link: str) -> None:
         """Take the price the mandatory-source check found for an item.
 
         It is the one used: any other price found for the item, by the
-        research or by a later finding, is noted as the other.
+        research or by a later finding, is noted as the other. A page noted
+        before for a price that equals it shows the price used, and is no
+        longer a page of another price.
         """
         found = _amount(unit_price)
         if found is None:
@@ -315,19 +338,20 @@ class PriceRow:
         if line_id in self.checked:
             used = _amount(self.checked[line_id])
             if found != used:
-                self.conflicts.append((line_id, used, found))
-                self.other_pages.append(link)
+                self._note(line_id, used, found, link)
             return
         # What the research found for the item, the price it kept first.
         others = [_amount(self.unit_prices.get(line_id))]
         if others[0] not in (None, found) and self.pages.get(line_id):
-            self.other_pages.append(self.pages[line_id])
+            self._note_page(line_id, others[0], self.pages[line_id])
         self.pages[line_id] = link
         others += [price for line, *pair in self.conflicts if line == line_id for price in pair]
         self.conflicts = [conflict for conflict in self.conflicts if conflict[0] != line_id]
         for other in dict.fromkeys(others):
             if other is not None and other != found:
                 self.conflicts.append((line_id, found, other))
+        self.noted = [(line, price, page) for line, price, page in self.noted if line != line_id or price != found]
+        self.other_pages = [page for _, _, page in self.noted]
         self.checked[line_id] = self.unit_prices[line_id] = unit_price
 
     def check_priced(self, lines: list[EstimateLine]) -> int:

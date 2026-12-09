@@ -828,3 +828,77 @@ def test_a_row_called_mandatory_without_the_checks_own_prices_does_not_come_firs
     assert vendor.choose(rows, [line]) is rows[1]
     rows[0].checked = {"l1": 9.0}
     assert vendor.choose(rows, [line]) is rows[0]
+
+
+# --- a page is "another price" only when its price is not the one used ----------------------------
+
+OTHER = vendor.NOT_USED
+
+
+def test_a_page_whose_price_equals_the_one_the_check_found_is_not_cited_as_another_price() -> None:
+    # The research kept $10.00 and noted $12.00 as the other; the check then found $12.00, which is the one used.
+    lines = [_line(_src("UNICOR", "https://unicor.gov/a", 10.0), _src("UNICOR", "https://unicor.gov/a2", 12.0),
+                   _src("UNICOR", "https://unicor.gov/a3", 13.0))]
+    found = [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://www.unicor.gov/check")]
+    assert vendor.cited_sources(lines, found) == [
+        {"title": OTHER + "UNICOR (unicor.gov)", "url": "https://unicor.gov/a"},
+        {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/a2"},
+        {"title": OTHER + "UNICOR (unicor.gov)", "url": "https://unicor.gov/a3"},
+        {"title": "UNICOR (unicor.gov)", "url": "https://www.unicor.gov/check"},
+    ]
+    [row] = vendor.build_rows(lines, found)
+    assert row.unit_prices == {"l1": 12.0} and row.other_pages == ["https://unicor.gov/a3", "https://unicor.gov/a"]
+    assert row.conflicts == [("l1", Decimal("12.00"), Decimal("10.00")), ("l1", Decimal("12.00"), Decimal("13.00"))]
+
+
+def test_a_page_with_the_price_used_for_one_item_is_still_another_price_for_the_item_it_was_noted_for() -> None:
+    # $12.00 is the other price for the printer; that the check found $12.00 for the rolls does not make it used.
+    lines = _two([_src("UNICOR", "https://unicor.gov/a", 10.0), _src("UNICOR", "https://unicor.gov/a2", 12.0)], [])
+    found = [MandatoryFinding("unicor", "UNICOR", "l2", 12.0, "https://www.unicor.gov/check")]
+    assert vendor.cited_sources(lines, found)[1] == {"title": OTHER + "UNICOR (unicor.gov)",
+                                                      "url": "https://unicor.gov/a2"}
+
+
+def _on_two_hosts(first: list[PriceSource]) -> tuple[list[EstimateLine], list[MandatoryFinding]]:
+    """Research prices for the printer on two hosts of UNICOR, which the check's findings for the rolls make one row."""
+    found = [MandatoryFinding("unicor", "UNICOR", "l2", 5.0, "https://store.unicor.gov/rolls"),
+             MandatoryFinding("unicor", "UNICOR", "l2", 5.0, "https://catalog.unicor.gov/rolls")]
+    return _two(first, []), found
+
+
+def test_a_folded_row_brings_the_prices_that_disagreed_in_it_and_their_pages() -> None:
+    lines, found = _on_two_hosts([_src("UNICOR", "https://store.unicor.gov/a", 10.0),
+                                  _src("UNICOR", "https://catalog.unicor.gov/a", 10.0),
+                                  _src("UNICOR", "https://catalog.unicor.gov/a-dearer", 11.0)])
+    # Without a finding they are two rows, and the second holds the two prices that disagree.
+    assert [row.conflicts for row in vendor.build_rows(lines, [])] == [
+        [], [("l1", Decimal("10.00"), Decimal("11.00"))]]
+    [row] = vendor.build_rows(lines, found)
+    assert (row.site, row.unit_prices) == ("unicor.gov", {"l1": 10.0, "l2": 5.0})
+    assert row.conflicts == [("l1", Decimal("10.00"), Decimal("11.00"))]
+    assert row.other_pages == ["https://catalog.unicor.gov/a-dearer"]
+    assert vendor.disagreements([row]) == [("unicor.gov", Decimal("10.00"), Decimal("11.00"))]
+    cited = {source["url"]: source["title"] for source in vendor.cited_sources(lines, found)}
+    # A page of the research is titled by the host it is on.
+    assert cited["https://catalog.unicor.gov/a-dearer"] == OTHER + "UNICOR (catalog.unicor.gov)"
+    assert cited["https://catalog.unicor.gov/a"] == "UNICOR (catalog.unicor.gov)"
+    assert cited["https://store.unicor.gov/a"] == "UNICOR (store.unicor.gov)"
+
+
+def test_what_a_folded_row_noted_is_said_against_the_price_the_row_it_joins_uses() -> None:
+    # The second host kept $12.00 and noted $10.00; joined to a row that uses $10.00, $12.00 is the other price.
+    lines, found = _on_two_hosts([_src("UNICOR", "https://store.unicor.gov/a", 10.0),
+                                  _src("UNICOR", "https://catalog.unicor.gov/a", 12.0),
+                                  _src("UNICOR", "https://catalog.unicor.gov/a-same", 10.0),
+                                  _src("UNICOR", "https://catalog.unicor.gov/a-dearer", 13.0)])
+    [row] = vendor.build_rows(lines, found)
+    assert row.unit_prices["l1"] == 10.0
+    # The price used is always the one listed first, and is never listed as the other.
+    assert row.conflicts == [("l1", Decimal("10.00"), Decimal("12.00")), ("l1", Decimal("10.00"), Decimal("13.00"))]
+    assert row.other_pages == ["https://catalog.unicor.gov/a", "https://catalog.unicor.gov/a-dearer"]
+    cited = {source["url"]: source["title"] for source in vendor.cited_sources(lines, found)}
+    assert cited["https://catalog.unicor.gov/a-same"] == "UNICOR (catalog.unicor.gov)"
+    assert cited["https://catalog.unicor.gov/a"] == OTHER + "UNICOR (catalog.unicor.gov)"
+    assert cited["https://catalog.unicor.gov/a-dearer"] == OTHER + "UNICOR (catalog.unicor.gov)"
+    note = vendor.disagreement_note(vendor.disagreements([row]))
+    assert "$10.00 and $12.00 per unit; $10.00 and $13.00 per unit" in note and "$12.00 and $10.00" not in note
