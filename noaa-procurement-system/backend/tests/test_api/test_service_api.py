@@ -1086,12 +1086,16 @@ def _two_documents(output_dir: Path) -> Path:
     return pkg
 
 
-def _not_whole(client: TestClient) -> None:
-    """Told as a package whose generation failed: nothing ready, nothing listed, nothing under way."""
+NOT_READ = "A document of this package could not be read on the server; generate the package again if this persists."
+
+
+def _not_whole(client: TestClient, issues: tuple[str, ...] = ()) -> None:
+    """Told as a package whose generation failed: nothing ready, nothing listed, nothing under way, and why."""
     package = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
     assert package["ready"] is False and package["documents"] == [] and package["status"] == "failed"
     assert package["regenerating"] is False and package["last_attempt_failed"] is False
     assert package["id"] == "pkg-PROC-2026-0001" and package["total_amount"] == 4200.0
+    assert package["issues"] == [*issues, NOT_READ]
 
 
 @pytest.mark.parametrize("gone", ["igce.pdf", "son.pdf"])
@@ -1113,22 +1117,103 @@ def test_a_ready_package_with_a_listed_document_missing_is_not_ready(
     assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
 
 
-def test_a_ready_package_with_a_listed_document_that_cannot_be_read_is_not_ready(
+def test_what_a_generation_found_is_still_reported_when_a_listed_document_is_missing(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    record = json.loads((pkg / "package.json").read_text())
+    (pkg / "package.json").write_text(json.dumps({**record, "validation_issues": ["IGCE was not generated."]}))
+    (pkg / "igce.pdf").unlink()
+    _not_whole(client, issues=("IGCE was not generated.",))
+
+
+# ── a listed document that is there but cannot be read just now (B2) ────────
+
+CANNOT_READ = {"detail": "A document of this package could not be read just now. Ask again shortly."}
+AS_IT_IS = {"read_bytes": Path.read_bytes, "is_file": Path.is_file}
+
+
+def _fails(monkeypatch: pytest.MonkeyPatch, method: str, times: int | None, error: OSError) -> list[int]:
+    """Make reading igce.pdf (``read_bytes``) or looking at it (``is_file``) fail: that often, or always."""
+    real, calls = getattr(Path, method), []
+
+    def fails(self: Path, *args: object, **kwargs: object) -> object:
+        if self.name == "igce.pdf":
+            calls.append(1)
+            if times is None or len(calls) <= times:
+                raise error
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, fails)
+    return calls
+
+
+@pytest.mark.parametrize("method", ["read_bytes", "is_file"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_document_that_cannot_be_read_once_is_read_again_and_the_package_is_ready(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, method: str, times: int
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    calls = _fails(monkeypatch, method, times, OSError(5, "Input/output error"))
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert got.status_code == 200 and len(calls) == times + 1
+    package = got.json()["package"]
+    assert package["ready"] is True and package["status"] == "completed" and package["issues"] == []
+    assert [(d["filename"], d["sha256"]) for d in package["documents"]] == [
+        (name, hashlib.sha256((pkg / name).read_bytes()).hexdigest()) for name in ("son.pdf", "igce.pdf")]
+
+
+@pytest.mark.parametrize("method", ["read_bytes", "is_file"])
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "Input/output error"),
+                                   OSError(116, "Stale file handle")], ids=["EACCES", "EIO", "ESTALE"])
+def test_a_document_that_still_cannot_be_read_is_an_error_not_a_failed_package(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, method: str, error: OSError
+) -> None:
+    from app.api.routes import service
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    record = (pkg / "package.json").read_bytes()
+    calls = _fails(monkeypatch, method, None, error)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    # No package is described at all: nothing for the caller to store as this package's state.
+    assert (got.status_code, got.json()) == (503, CANNOT_READ)
+    assert len(calls) == service.READINGS                   # it gives up; it does not go on for ever
+    assert (pkg / "package.json").read_bytes() == record
+    monkeypatch.setattr(Path, method, AS_IT_IS[method])
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+
+
+def test_a_document_that_went_while_it_was_being_read_is_a_document_that_is_missing(
     client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """There when the folder was looked at, gone when it was read: the next reading finds it missing."""
     client.post("/api/service/intakes", json=NEW, headers=TOKEN)
     _two_documents(temp_output_dir)
     real = Path.read_bytes
 
-    def cannot_be_read(self: Path) -> bytes:
+    def goes(self: Path) -> bytes:
         if self.name == "igce.pdf":
-            raise PermissionError(13, "Permission denied")
+            self.unlink()
         return real(self)
 
-    monkeypatch.setattr(Path, "read_bytes", cannot_be_read)
+    monkeypatch.setattr(Path, "read_bytes", goes)
     _not_whole(client)
-    monkeypatch.setattr(Path, "read_bytes", real)
-    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+
+
+def test_the_document_address_says_so_when_the_folder_cannot_be_looked_at(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _two_documents(temp_output_dir)
+    _fails(monkeypatch, "is_file", None, OSError(5, "Input/output error"))
+    for name in ("son.pdf", "igce.pdf"):
+        got = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
+        assert (got.status_code, got.json()) == (503, CANNOT_READ)
+    monkeypatch.setattr(Path, "is_file", AS_IT_IS["is_file"])
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/igce.pdf", headers=TOKEN).status_code == 200
 
 
 def test_a_word_original_that_is_missing_does_not_make_the_package_unready(

@@ -6,6 +6,7 @@ and later reads the package and copies its documents.
 
 Nothing here logs the token, a request body or an owner's address.
 """
+import errno
 import hashlib
 import hmac
 import json
@@ -55,6 +56,9 @@ READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
 NOT_FOUND = "Not Found"
 # How often a read takes the package again when it changed under it, before it says that nothing is ready.
 READINGS = 3
+# Added to what a generation found, when a ready package is reported as failed for want of a document it lists.
+NOT_READ = "A document of this package could not be read on the server; generate the package again if this persists."
+CANNOT_READ = "A document of this package could not be read just now. Ask again shortly."
 
 
 # A shared secret shorter than this can be guessed; it is treated as not set at all.
@@ -405,30 +409,45 @@ def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict
     hold still is reported as being made again, with no documents.
 
     A package is handed on whole or not at all. When a document its record
-    lists is not there, or cannot be read, and the package has not changed
-    meanwhile, it is reported as one whose generation failed (``_not_whole``):
-    a list that is short of a document would be copied as the package.
+    lists is not there, and the package has not changed meanwhile, it is
+    reported as one whose generation failed (``_not_whole``): a list that is
+    short of a document would be copied as the package.
+
+    A document that is there and cannot be read just now (the disk or the
+    network share answered with an error) says nothing about the package:
+    the reading is taken again, and when that still cannot be done the
+    caller is told so with a 503 and is told nothing about the package,
+    which is as it was. Reported as failed, a good package would be stored
+    as failed by the workflow app because of one read that went wrong.
     """
     pkg, package_dir = _package(intake_id, intake, settings)
+    unread = False
     for _ in range(READINGS):
         if pkg is None or not _to_copy(pkg):
             return pkg, package_dir, []
-        listed, whole = _final_documents(pkg, package_dir, settings)
-        documents = []
-        for doc, path in listed:
-            try:
+        whole, documents, unread = True, [], False
+        try:
+            listed, whole = _final_documents(pkg, package_dir, settings)
+            for doc, path in listed:
                 content = path.read_bytes()
-            except OSError:             # removed since it was listed, or not to be read
-                whole = False
-                continue
-            documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
-                              "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+                documents.append({"name": doc["name"], "filename": doc["filename"], "file_type": doc["file_type"],
+                                  "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        except OSError:                 # also one removed since it was listed: the next reading finds it missing
+            unread = True
         before, (pkg, package_dir) = pkg, _package(intake_id, intake, settings)
-        if pkg == before:
+        if pkg == before and not unread:
             return (pkg, package_dir, documents) if whole else (_not_whole(pkg), package_dir, [])
     if pkg is not None and _to_copy(pkg):
+        if unread:
+            raise _cannot_read(intake_id)
         pkg = {**pkg, "regenerating": True}
     return pkg, package_dir, []
+
+
+def _cannot_read(intake_id: str) -> HTTPException:
+    """The answer when a document of a ready package is there and cannot be read: an error, and no word on the package."""
+    logger.warning("service: a document of the package of %s cannot be read", intake_id)
+    return HTTPException(status_code=503, detail=CANNOT_READ)
 
 
 def _not_whole(pkg: dict) -> dict:
@@ -436,11 +455,13 @@ def _not_whole(pkg: dict) -> dict:
 
     Nothing to copy, and nothing under way that would change that: the
     answer is the one a failed generation gets, and so is what to do about
-    it (generate the package again). Only reported: the record is not
-    written, and the wizard goes on showing it as it is.
+    it (generate the package again), which is said beside what the
+    generation itself found. Only reported: the record is not written, and
+    the wizard goes on showing it as it is.
     """
-    logger.warning("service: package %s lists a document that is not there or cannot be read", pkg.get("intake_id"))
-    return {**pkg, "status": PackageStatus.FAILED.value}
+    logger.warning("service: package %s lists a document that is not there", pkg.get("intake_id"))
+    return {**pkg, "status": PackageStatus.FAILED.value,
+            "validation_issues": [*_texts(pkg.get("validation_issues")), NOT_READ]}
 
 
 def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[list[tuple[dict, Path]], bool]:
@@ -452,7 +473,9 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
     could be no document of this package (a name or an address that leads
     elsewhere) is passed over, as before. One that names a place directly
     inside the folder where there is no file is a document that is missing:
-    the set is then not whole.
+    the set is then not whole. A place that cannot be looked at for any
+    other reason than its name raises the ``OSError``: whether the document
+    is there is then not known (see ``_one_reading``).
     """
     listed = pkg.get("documents")
     if not isinstance(listed, list):
@@ -474,7 +497,11 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
             path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
             inside = path.parent == folder and path.name == name
             there = inside and path.is_file()
-        except (OSError, ValueError):       # a NUL or an over-long name in the record
+        except ValueError:                  # a NUL in the record
+            continue
+        except OSError as e:
+            if e.errno != errno.ENAMETOOLONG:   # an over-long name in the record is no file's name
+                raise
             continue
         if there:
             seen.add(name)
@@ -538,6 +565,7 @@ def document(intake_id: str, filename: str, settings: Settings = Depends(get_set
 
     A package that is being generated again is not ready here (see ``_to_copy``),
     and neither is one that lacks a document it lists (see ``_one_reading``).
+    503 when the folder cannot be looked at just now, as there.
     """
     if not REF.fullmatch(intake_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -547,7 +575,10 @@ def document(intake_id: str, filename: str, settings: Settings = Depends(get_set
     pkg, package_dir = _package(intake_id, intake, settings)
     if pkg is None or not _to_copy(pkg):
         raise HTTPException(status_code=404, detail="No package")
-    listed, whole = _final_documents(pkg, package_dir, settings)
+    try:
+        listed, whole = _final_documents(pkg, package_dir, settings)
+    except OSError:
+        raise _cannot_read(intake_id) from None
     if not whole:
         raise HTTPException(status_code=404, detail="No package")
     for doc, path in listed:
