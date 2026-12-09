@@ -247,6 +247,35 @@ cloud provider's secret manager over storing keys in a YAML file on disk.
 
 ---
 
+## Shared Deployment with the Workflow App
+
+One copy of PrincessFITARABot can serve everyone behind a sign-in proxy and
+work with the GSL workflow app's procurement area. Four settings switch this
+on (see `.env.example`); with them unset the app behaves as a single-user tool.
+
+| Setting | Effect |
+|---------|--------|
+| `IDENTITY_HEADER` | Intakes, quotes and packages belong to the signed-in person. Others get "not found". |
+| `ADMIN_EMAILS` | See everything; only they can change Settings. Intakes created before sign-in was on have no owner and are visible to administrators only. |
+| `SERVICE_API_TOKEN` | Enables `/api/service`: the workflow app creates an intake per purchase request, reads the package, and copies its documents. Must be at least 32 characters; a shorter value counts as unset, with a warning at startup. |
+| `RETURN_URL_PREFIX` | The package page shows **Back to my request** for intakes the workflow app created. A return link is accepted only when it starts with this value. |
+
+A purchase path set by the workflow app can limit which forms a package gets;
+see `forms_by_path` in `defaults.example.json`.
+
+**The identity header is trusted as given.** The backend does not check that
+the sign-in proxy sent it, so anyone who can reach the backend port directly
+can send the header and be anyone, an administrator included. Set
+`IDENTITY_HEADER` only when the backend is reachable solely through the proxy,
+and have the proxy strip the header from what clients send. The backend logs a
+warning at startup as a reminder.
+
+The service API trusts its token alone. Keep it off the public internet: route
+it only between the two apps, and exclude `/api/service` from anything a
+browser can reach if your proxy allows it.
+
+---
+
 ## Configuration
 
 ### Environment Variables
