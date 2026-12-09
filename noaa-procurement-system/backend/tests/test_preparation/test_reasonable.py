@@ -65,7 +65,8 @@ def test_evidence_holds_what_each_source_priced() -> None:
              r.check_priced) for r in evidence.rows] == [
         (GSA_ROW, "GSA", "389.00", "gsaadvantage.gov", False, 1, False, None, 0),
         (CDW_ROW, "Open market", "412.50", "cdwg.com", False, 1, False, None, 0),
-        (ABILITYONE_ROW, "Mandatory source", "395.00", "abilityone.gov", True, 1, False, "abilityone", 1),
+        # Marked as chosen by hand, but it priced one item of two: the mark is not evidence.
+        (ABILITYONE_ROW, "Mandatory source", "395.00", "abilityone.gov", False, 1, False, "abilityone", 1),
         ("Last year (no website)", "Prior purchase", "12.00", "", False, 1, False, None, 0),
     ]
     assert evidence.items == 2
@@ -75,7 +76,7 @@ def test_evidence_holds_what_each_source_priced() -> None:
 def test_three_sources_and_a_mandatory_one_suggested() -> None:
     evidence = reasonable.evidence_from(_rows(), LINES, SENTENCES)
     assert reasonable.write(evidence) == (
-        "3 sources priced the item, from $389.00 to $412.50. "
+        "3 sources with a website priced the item, from $389.00 to $412.50. "
         "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
         + " ".join(SENTENCES))
 
@@ -83,21 +84,21 @@ def test_three_sources_and_a_mandatory_one_suggested() -> None:
 def test_one_source_only() -> None:
     evidence = reasonable.evidence_from(_rows(GSA_ROW)[:1], LINES, [])
     assert reasonable.write(evidence) == (
-        "One source priced the item: GSA Advantage (gsaadvantage.gov), $389.00. "
-        "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source that priced the item, "
+        "One source with a website priced the item: GSA Advantage (gsaadvantage.gov), $389.00. "
+        "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source with a website that priced the item, "
         "and it is a GSA source.")
     evidence = reasonable.evidence_from(_rows(CDW_ROW)[1:2], LINES, [])
     assert reasonable.write(evidence) == (
-        "One source priced the item: CDW-G (cdwg.com), $412.50. "
-        "CDW-G (cdwg.com) is suggested because it is the only source that priced the item.")
+        "One source with a website priced the item: CDW-G (cdwg.com), $412.50. "
+        "CDW-G (cdwg.com) is suggested because it is the only source with a website that priced the item.")
 
 
 def test_the_lowest_of_several_open_market_prices() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
         _src("B", "https://b.example.com/", 20.0), _src("A", "https://a.example.com/", 10.0)])
     assert _written([line]) == (
-        "2 sources priced the item, from $10.00 to $20.00. a.example.com at $10.00 is suggested because "
-        "it is the lowest price among the sources that priced the item.")
+        "2 sources with a website priced the item, from $10.00 to $20.00. a.example.com at $10.00 is suggested because "
+        "it is the lowest price among the sources with a website that priced the item.")
 
 
 def test_a_gsa_source_before_a_cheaper_one() -> None:
@@ -105,14 +106,26 @@ def test_a_gsa_source_before_a_cheaper_one() -> None:
         _src("Cheap", "https://cheap.example.com/", 300.0),
         _src("GSA Advantage", "https://gsaadvantage.gov/", 389.0, SourceType.GSA_ADVANTAGE)])
     assert _written([line]) == (
-        "2 sources priced the item, from $300.00 to $389.00. "
+        "2 sources with a website priced the item, from $300.00 to $389.00. "
         "GSA Advantage (gsaadvantage.gov) at $389.00 is suggested because it is a GSA source.")
 
 
 def test_sources_at_one_price() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
         _src("A", "https://a.example.com/", 10.0), _src("B", "https://b.example.com/", 10.0)])
-    assert _written([line]).startswith("2 sources priced the item, each at $10.00. a.example.com at $10.00 is")
+    assert _written([line]) == (
+        "2 sources with a website priced the item, each at $10.00. a.example.com at $10.00 is suggested because "
+        "no source with a website that priced the item was lower; it was listed first.")
+    # The same when a dearer source stands beside the two.
+    line.sources.insert(0, _src("C", "https://c.example.com/", 30.0))
+    assert _written([line]) == (
+        "3 sources with a website priced the item, from $10.00 to $30.00. a.example.com at $10.00 is suggested "
+        "because no source with a website that priced the item was lower; it was listed first.")
+    # Marked by hand and not the first of the two: no reason is given.
+    rows = vendor.build_rows([line], [])
+    rows[2].chosen = True
+    assert reasonable.write(reasonable.evidence_from(rows, [line], [])).endswith(
+        "from $10.00 to $30.00. b.example.com at $10.00 is suggested.")
 
 
 def test_one_complete_source_and_one_partial() -> None:
@@ -122,9 +135,9 @@ def test_one_complete_source_and_one_partial() -> None:
         [_src("CDW-G", "https://www.cdwg.com/item/2", 2.5)])
     # Nothing was compared: the statement does not say "lowest", and says what was left out.
     assert _written(lines) == (
-        "One source priced every item: CDW-G (cdwg.com), $442.50. "
+        "One source with a website priced every item: CDW-G (cdwg.com), $442.50. "
         "One other source priced only some of the items and was not compared. "
-        "CDW-G (cdwg.com) is suggested because it is the only source that priced every item.")
+        "CDW-G (cdwg.com) is suggested because it is the only source with a website that priced every item.")
 
 
 def test_partial_sources_are_not_counted_among_the_complete_ones() -> None:
@@ -134,10 +147,10 @@ def test_partial_sources_are_not_counted_among_the_complete_ones() -> None:
         [_src("CDW-G", "https://cdwg.com/2", 2.5), _src("Uline", "https://uline.com/2", 3.0),
          _src("Shop", "https://shop.example.com/", 0.5)])
     assert _written(lines) == (
-        "2 sources priced every item, from $436.00 to $442.50. "
+        "2 sources with a website priced every item, from $436.00 to $442.50. "
         "2 other sources priced only some of the items and were not compared. "
         "Uline (uline.com) at $436.00 is suggested because it is the lowest price among the sources "
-        "that priced every item.")
+        "with a website that priced every item.")
 
 
 def test_partial_sources_only() -> None:
@@ -170,14 +183,14 @@ def test_no_priced_row_is_no_statement() -> None:
 def test_complete_sources_and_none_marked_says_none_is_suggested() -> None:
     evidence = reasonable.evidence_from(_rows(None)[:2], LINES, [])
     assert reasonable.write(evidence) == (
-        "2 sources priced the item, from $389.00 to $412.50. No vendor is suggested.")
+        "2 sources with a website priced the item, from $389.00 to $412.50. No vendor is suggested.")
 
 
 def test_a_reason_is_given_only_when_the_evidence_bears_it() -> None:
     # Marked by hand, and not the lowest: the statement does not say it is.
     evidence = reasonable.evidence_from(_rows(CDW_ROW)[:2], LINES, [])
     assert reasonable.write(evidence) == (
-        "2 sources priced the item, from $389.00 to $412.50. CDW-G (cdwg.com) at $412.50 is suggested.")
+        "2 sources with a website priced the item, from $389.00 to $412.50. CDW-G (cdwg.com) at $412.50 is suggested.")
 
 
 def test_a_price_found_in_the_gsa_os4_check_is_not_said_to_be_gsa_os4() -> None:
@@ -185,7 +198,7 @@ def test_a_price_found_in_the_gsa_os4_check_is_not_said_to_be_gsa_os4() -> None:
     finding = MandatoryFinding("gsa_os4", "GSA Advantage", "l1", 12.0, "https://www.gsaadvantage.gov/item")
     sentence = mandatory.outcome_sentence("GSA Advantage", 1, 1)
     assert _written([line], [finding], [sentence]) == (
-        "2 sources priced the item, from $9.00 to $12.00. GSA Advantage (gsaadvantage.gov) at $12.00 is "
+        "2 sources with a website priced the item, from $9.00 to $12.00. GSA Advantage (gsaadvantage.gov) at $12.00 is "
         "suggested because its price was found on GSA Advantage when the mandatory source GSA OS4 was checked; "
         "whether the listing is sold under GSA OS4 was not checked. "
         "GSA Advantage lists the item with a price (checked by web search).")
@@ -196,8 +209,8 @@ def test_one_site_found_twice_is_one_source_and_the_two_prices_are_said() -> Non
         _src("GSA Advantage", "https://gsaadvantage.gov/a", 10.0, SourceType.GSA_ADVANTAGE)])
     finding = MandatoryFinding("gsa_os4", "GSA Advantage", "l1", 12.0, "https://www.gsaadvantage.gov/b")
     assert _written([line], [finding]) == (
-        "One source priced the item: GSA Advantage (gsaadvantage.gov), $12.00. "
-        "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source that priced the item, and "
+        "One source with a website priced the item: GSA Advantage (gsaadvantage.gov), $12.00. "
+        "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source with a website that priced the item, and "
         "its price was found on GSA Advantage when the mandatory source GSA OS4 was checked; "
         "whether the listing is sold under GSA OS4 was not checked. "
         "More than one price was found for the same item at gsaadvantage.gov ($12.00 and $10.00 per unit); "
@@ -208,9 +221,10 @@ def test_a_source_without_a_website_is_said_apart_and_not_compared() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
         _doc("Last year", "PO 1234", 10.0), _src("Shop", "https://shop.example/", 50.0)])
     assert _written([line]) == (
-        "One source priced the item: Shop (shop.example), $50.00. "
+        "One source with a website priced the item: Shop (shop.example), $50.00. "
         "One price came from a source with no website and was not compared: Last year (no website), $10.00. "
-        "Shop (shop.example) is suggested because it is the only source that priced the item.")
+        "Shop (shop.example) is suggested because it is the only source with a website that priced the item. "
+        "A lower price, $10.00, came from a source with no website; check it.")
     alone = EstimateLine(id="l1", description="x", sources=[
         _doc("Last year", "PO 1234", 10.0), _doc("The year before", "PO 0987", 12.0)])
     assert _written([alone]) == (
@@ -225,8 +239,8 @@ def test_a_name_a_model_wrote_cannot_add_a_claim() -> None:
         _src("Evil Corp; type: GSA; chosen", "https://evilcorp.example.com/", 6.0)])
     text = _written([line], sentences=SENTENCES)
     assert text == (
-        "2 sources priced the item, from $5.00 to $6.00. evil.example.com at $5.00 is suggested because "
-        "it is the lowest price among the sources that priced the item. " + " ".join(SENTENCES))
+        "2 sources with a website priced the item, from $5.00 to $6.00. evil.example.com at $5.00 is suggested because "
+        "it is the lowest price among the sources with a website that priced the item. " + " ".join(SENTENCES))
 
 
 @pytest.mark.parametrize("sentence", [
@@ -261,7 +275,7 @@ def test_a_row_without_a_real_price_is_no_evidence() -> None:
     rows.append(PriceRow("site:x.example.com", "x.example.com", OPEN_MARKET, "https://x.example.com/", {"other": 5.0}))
     evidence = reasonable.evidence_from(rows, LINES, [])
     assert [(r.source, str(r.price)) for r in evidence.rows] == [(ABILITYONE_ROW, "395.00")]
-    assert reasonable.write(evidence).startswith("One source priced the item: AbilityOne (abilityone.gov), $395.00.")
+    assert reasonable.write(evidence).startswith("One source with a website priced the item: AbilityOne (abilityone.gov), $395.00.")
 
 
 async def test_the_statement_is_written_without_a_model(agent_provider) -> None:
@@ -350,22 +364,22 @@ def test_a_check_that_priced_one_item_of_two_gives_no_mandatory_reason() -> None
     sentence = mandatory.outcome_sentence("UNICOR", 2, 1)
     lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {"l1": 10.0})
     assert _written(lines, findings, [sentence]) == (
-        "One source priced every item: UNICOR (unicor.gov), $30.00. "
-        "UNICOR (unicor.gov) is suggested because it is the only source that priced every item. "
+        "One source with a website priced every item: UNICOR (unicor.gov), $30.00. "
+        "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced every item. "
         "UNICOR was found with a price for 1 of the 2 items when it was checked as a mandatory source; "
         "the other price on this site came from the price research. " + sentence)
     lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {"l1": 10.0}, other=50.0)
     assert _written(lines, findings, [sentence]) == (
-        "2 sources priced every item, from $30.00 to $150.00. "
-        "UNICOR (unicor.gov) at $30.00 is suggested because it is the lowest price among the sources that "
-        "priced every item. UNICOR was found with a price for 1 of the 2 items when it was checked as a "
+        "2 sources with a website priced every item, from $30.00 to $150.00. "
+        "UNICOR (unicor.gov) at $30.00 is suggested because it is the lowest price among the sources with a website "
+        "that priced every item. UNICOR was found with a price for 1 of the 2 items when it was checked as a "
         "mandatory source; the other price on this site came from the price research. " + sentence)
     # Dearer than another source, it is not suggested, and nothing is said of it but the check's own sentence.
     lines, findings = _unicor({"l1": 10.0, "l2": 10.0}, {"l1": 10.0}, other=5.0)
     assert _written(lines, findings, [sentence]) == (
-        "2 sources priced every item, from $15.00 to $30.00. "
-        "CDW (cdw.com) at $15.00 is suggested because it is the lowest price among the sources that "
-        "priced every item. " + sentence)
+        "2 sources with a website priced every item, from $15.00 to $30.00. "
+        "CDW (cdw.com) at $15.00 is suggested because it is the lowest price among the sources with a website "
+        "that priced every item. " + sentence)
 
 
 def test_the_same_for_gsa_advantage_and_three_items() -> None:
@@ -374,7 +388,7 @@ def test_the_same_for_gsa_advantage_and_three_items() -> None:
         _src("Cheap", f"https://cheap.example/{n}", 1.0)]) for n in (1, 2, 3)]
     findings = [MandatoryFinding("gsa_os4", "GSA Advantage", "l2", 10.0, "https://gsaadvantage.gov/check")]
     assert _written(lines, findings) == (
-        "2 sources priced every item, from $3.00 to $30.00. "
+        "2 sources with a website priced every item, from $3.00 to $30.00. "
         "GSA Advantage (gsaadvantage.gov) at $30.00 is suggested because it is a GSA source. "
         "GSA Advantage was found with a price for 1 of the 3 items when the mandatory source GSA OS4 was "
         "checked; the other prices on this site came from the price research.")
@@ -409,6 +423,80 @@ def test_a_row_called_mandatory_by_hand_is_given_no_mandatory_reason_without_the
     rows = _rows()
     rows[2].checked = {}
     text = reasonable.write(reasonable.evidence_from(rows, LINES, []))
-    assert text == "3 sources priced the item, from $389.00 to $412.50. AbilityOne (abilityone.gov) at $395.00 is suggested."
+    assert text == "3 sources with a website priced the item, from $389.00 to $412.50. AbilityOne (abilityone.gov) at $395.00 is suggested."
     rows[2].checked, rows[2].rule_key = {"l1": 395.0}, None
     assert reasonable.write(reasonable.evidence_from(rows, LINES, [])) == text
+
+
+# --- what a source with no website does to what is said -------------------------------------------
+
+def test_a_lower_price_from_a_source_with_no_website_is_said() -> None:
+    line = EstimateLine(id="l1", description="x", sources=[
+        _doc("Last year", "PO 1234", 5.0), _src("CDW-G", "https://cdwg.com/", 50.0),
+        _doc("The year before", "PO 0987", 7.5), _doc("Dear", "PO 1", 80.0)])
+    assert _written([line]) == (
+        "One source with a website priced the item: CDW-G (cdwg.com), $50.00. "
+        "3 prices came from sources with no website and were not compared: Last year (no website), $5.00; "
+        "The year before (no website), $7.50; Dear (no website), $80.00. "
+        "CDW-G (cdwg.com) is suggested because it is the only source with a website that priced the item. "
+        "A lower price, $5.00, came from a source with no website; check it.")
+    line.sources.append(_src("Uline", "https://uline.com/", 60.0))
+    assert _written([line]).endswith(
+        "CDW-G (cdwg.com) at $50.00 is suggested because it is the lowest price among the sources with a "
+        "website that priced the item. A lower price, $5.00, came from a source with no website; check it.")
+    # Counted instead of named, it is still said.
+    rows = vendor.build_rows([line], [])
+    vendor.choose(rows, [line])
+    assert reasonable.write(reasonable.evidence_from(rows, [line], []), named=False).endswith(
+        "3 prices came from sources with no website and were not compared. "
+        "CDW-G (cdwg.com) at $50.00 is suggested because it is the lowest price among the sources with a "
+        "website that priced the item. A lower price, $5.00, came from a source with no website; check it.")
+
+
+def test_a_price_with_no_website_that_is_not_lower_or_not_for_every_item_is_not_called_lower() -> None:
+    same = EstimateLine(id="l1", description="x", sources=[
+        _doc("Last year", "PO 1234", 50.0), _src("CDW-G", "https://cdwg.com/", 50.0)])
+    assert "lower price" not in _written([same])
+    # $5.00 for one item of two is not a lower price for the purchase.
+    lines = _two_items([_doc("Last year", "PO 1234", 5.0), _src("CDW-G", "https://cdwg.com/", 50.0)],
+                       [_src("CDW-G", "https://cdwg.com/2", 1.0)])
+    text = _written(lines)
+    assert "Last year (no website), $5.00 for 1 of the 2 items." in text and "lower price" not in text
+    # With no vendor suggested there is nothing for it to be lower than.
+    alone = EstimateLine(id="l1", description="x", sources=[_doc("Last year", "PO 1234", 5.0)])
+    assert "lower price" not in _written([alone])
+
+
+def test_sources_with_no_website_are_named_up_to_three() -> None:
+    assert reasonable.MAX_LISTED_NO_WEBSITE == 3
+    line = EstimateLine(id="l1", description="x", sources=[_doc(f"PO {n}", f"PO {n}", 10.0 + n) for n in range(5)])
+    assert _written([line]) == (
+        "No source with a website gave a price, so no vendor is suggested. "
+        "5 prices came from sources with no website and were not compared: PO 0 (no website), $10.00; "
+        "PO 1 (no website), $11.00; PO 2 (no website), $12.00; and 2 more.")
+    line.sources = line.sources[:3]
+    assert _written([line]).endswith("PO 1 (no website), $11.00; PO 2 (no website), $12.00.")
+
+
+def test_a_mark_on_a_source_that_cannot_be_suggested_is_not_evidence() -> None:
+    # Marked by hand: a source with no website, beside one that could have been suggested.
+    line = EstimateLine(id="l1", description="x", sources=[
+        _doc("Last year", "PO 1234", 5.0), _src("CDW-G", "https://cdwg.com/", 50.0)])
+    rows = vendor.build_rows([line], [])
+    rows[0].chosen = True
+    evidence = reasonable.evidence_from(rows, [line], [])
+    assert [r.chosen for r in evidence.rows] == [False, False]
+    assert "No vendor is suggested." in reasonable.write(evidence)
+    # The table does not say "Yes" beside a statement that says no vendor is suggested.
+    assert [vendor.answer_row(r, [line])["chosen"] for r in rows] == ["", ""]
+    # The same for a source that priced only some of the items.
+    lines = _two_items([_src("CDW-G", "https://cdwg.com/", 50.0)], [])
+    rows = vendor.build_rows(lines, [])
+    rows[0].chosen = True
+    assert [r.chosen for r in reasonable.evidence_from(rows, lines, []).rows] == [False]
+    assert vendor.answer_row(rows[0], lines)["chosen"] == ""
+    # A mark choose() gave stays.
+    rows = vendor.build_rows([line], [])
+    vendor.choose(rows, [line])
+    assert [r.chosen for r in reasonable.evidence_from(rows, [line], []).rows] == [False, True]
+    assert [vendor.answer_row(r, [line])["chosen"] for r in rows] == ["", "Yes"]

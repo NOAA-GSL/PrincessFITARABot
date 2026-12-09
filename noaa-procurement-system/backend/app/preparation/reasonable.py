@@ -14,9 +14,11 @@ those of the same check as the findings the rows were built from: then that
 reason never stands beside a sentence saying the check found no price.
 
 Only sources that have a website and priced every item are counted and
-compared. A source that priced some of the items, or has no website, is said
-apart and never compared. A reason for the suggestion is given only when the
-evidence bears it.
+compared, and every count and reason says "with a website". A source that
+priced some of the items, or has no website, is said apart and never
+compared; when one with no website priced every item for less than the
+suggested vendor, that is said. A reason for the suggestion is given only
+when the evidence bears it.
 """
 import logging
 from dataclasses import dataclass
@@ -89,12 +91,15 @@ def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sen
         price = row.total(lines)
         if not price.is_finite() or price <= 0:
             continue
+        site = clean(row.site or "", MAX_NAME, normalise=False)
         kept.append(EvidenceRow(
             clean(row.source, MAX_NAME, normalise=False) or "A source",
             clean(row.type, MAX_NAME, normalise=False),
             price,
-            clean(row.site or "", MAX_NAME, normalise=False),
-            row.chosen is True,
+            site,
+            # A mark on a source that cannot be suggested (no website, or
+            # not every item priced) is not evidence of a suggestion.
+            row.chosen is True and bool(site) and row.complete(lines),
             row.priced(lines),
             len(lines),
             row.rule_key,
@@ -159,21 +164,37 @@ def _part_checked(row: EvidenceRow) -> str | None:
 
 
 def _suggestion(compared: list[EvidenceRow], every: str) -> str:
-    """The sentences about the suggested vendor, among the sources that were compared."""
+    """The sentences about the suggested vendor, among the sources that were compared.
+
+    Those are the sources with a website that priced every item, and each
+    reason says so: a source with no website may have priced everything too.
+    """
     chosen = next((row for row in compared if row.chosen), None)
     if chosen is None:
         return "No vendor is suggested."
     reason = _type_reason(chosen)
     if len(compared) == 1:
-        only = f"{chosen.source} is suggested because it is the only source that priced {every}"
+        only = f"{chosen.source} is suggested because it is the only source with a website that priced {every}"
         said = f"{only}, and {reason}." if reason else only + "."
     else:
-        if reason is None and chosen.price == min(row.price for row in compared):
-            reason = f"it is the lowest price among the sources that priced {every}"
+        lowest = [row for row in compared if row.price == min(other.price for other in compared)]
+        if reason is None and lowest == [chosen]:
+            reason = f"it is the lowest price among the sources with a website that priced {every}"
+        elif reason is None and lowest[0] is chosen:
+            reason = f"no source with a website that priced {every} was lower; it was listed first"
         suggested = f"{chosen.source} at {_dollars(chosen.price)} is suggested"
         said = f"{suggested} because {reason}." if reason else suggested + "."
     part = _part_checked(chosen)
     return f"{said} {part}" if part else said
+
+
+def _lower_elsewhere(compared: list[EvidenceRow], no_website: list[EvidenceRow]) -> str | None:
+    """Said when a source with no website priced every item for less than the suggested vendor."""
+    chosen = next((row for row in compared if row.chosen), None)
+    lower = [row.price for row in no_website if row.complete and chosen is not None and row.price < chosen.price]
+    if not lower:
+        return None
+    return f"A lower price, {_dollars(min(lower))}, came from a source with no website; check it."
 
 
 def write(evidence: Evidence, *, named: bool = True) -> str | None:
@@ -192,12 +213,13 @@ def write(evidence: Evidence, *, named: bool = True) -> str | None:
     if len(compared) > 1:
         prices = sorted(row.price for row in compared)
         if prices[0] == prices[-1]:
-            parts.append(f"{len(compared)} sources priced {every}, each at {_dollars(prices[0])}.")
+            parts.append(f"{len(compared)} sources with a website priced {every}, each at {_dollars(prices[0])}.")
         else:
-            parts.append(
-                f"{len(compared)} sources priced {every}, from {_dollars(prices[0])} to {_dollars(prices[-1])}.")
+            parts.append(f"{len(compared)} sources with a website priced {every}, "
+                         f"from {_dollars(prices[0])} to {_dollars(prices[-1])}.")
     elif compared:
-        parts.append(f"One source priced {every}: {compared[0].source}, {_dollars(compared[0].price)}.")
+        parts.append(
+            f"One source with a website priced {every}: {compared[0].source}, {_dollars(compared[0].price)}.")
     elif partial:
         parts.append("No single source priced every item, so no vendor is suggested and no price for the "
                      "whole purchase was found.")
@@ -226,6 +248,9 @@ def write(evidence: Evidence, *, named: bool = True) -> str | None:
         parts.append(f"{apart}: {_listed(no_website, MAX_LISTED_NO_WEBSITE)}." if named else apart + ".")
     if compared:
         parts.append(_suggestion(compared, every))
+        lower = _lower_elsewhere(compared, no_website)
+        if lower:
+            parts.append(lower)
     disagreement = disagreement_note(list(evidence.disagreements), named=named)
     if disagreement:
         parts.append(disagreement)

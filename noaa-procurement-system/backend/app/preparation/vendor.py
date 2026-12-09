@@ -527,8 +527,10 @@ def answer_row(row: PriceRow, lines: list[EstimateLine]) -> dict[str, str]:
     source = row.source
     if row.partial(lines):
         source += f": price for {row.priced(lines)} of the {len(lines)} items only"
+    # A mark on a row that cannot be suggested (choose never gives one) is not shown.
+    chosen = row.chosen is True and row.site is not None and row.complete(lines)
     return {"source": source, "type": row.type, "price": money(row.total(lines)),
-            "link": row.link, "chosen": "Yes" if row.chosen else ""}
+            "link": row.link, "chosen": "Yes" if chosen else ""}
 
 
 def partial_note(rows: list[PriceRow], lines: list[EstimateLine]) -> str | None:
