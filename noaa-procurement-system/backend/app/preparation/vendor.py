@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
-from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, SourceType
+from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, PriceSource, SourceType
 from app.preparation.mandatory import (
     MAX_REFERENCE_LENGTH,
     MIN_UNIT_PRICE,
@@ -66,6 +66,16 @@ THIRD_PARTY_SITES = {
     "square.site": "Square",
     "groupon.com": "Groupon",
 }
+
+
+# Sites where each subdomain is another seller's shop or another party's
+# pages: a subdomain there is never counted as the parent's.
+SHARED_SITES = frozenset({
+    "myshopify.com", "square.site", "wixsite.com", "weebly.com", "bigcartel.com", "squarespace.com",
+    "godaddysites.com", "wordpress.com", "blogspot.com", "github.io", "web.app", "pages.dev", "netlify.app",
+    "herokuapp.com", "azurewebsites.net", "amazonaws.com", "cloudfront.net", "appspot.com",
+})
+_WEB_ADDRESS = re.compile(r"\s*https?:", re.IGNORECASE)
 
 
 def type_label(source_type: SourceType) -> str:
@@ -199,13 +209,23 @@ def _rule_shown(said: str, site: str) -> str:
     return f"{said} ({site})" if _shows_name(said, site, rule=True) else site
 
 
-def _same_site(a: str, b: str) -> bool:
-    """One site, or one a subdomain of the other, as the research counts sites (app.research.findings).
+def _shared(site: str) -> bool:
+    """Whether the subdomains of ``site`` belong to others: a platform, or "co.uk" and the like."""
+    labels = site.split(".")
+    return site in SHARED_SITES or (len(labels) == 2 and labels[0] in _SECOND_LEVEL)
 
-    Two subdomains of a site not itself seen ("a.shop.example", "b.shop.example")
-    stay two: they may be two sellers on one platform.
+
+def _home(site: str, seen: set[str]) -> str:
+    """The site a page on ``site`` is counted under: the shortest site found that it is, or is a subdomain of.
+
+    A site and its subdomains are one source, as the research counts sites
+    (app.research.findings), in whatever order they were found. Two
+    subdomains of a site not itself found ("a.shop.example",
+    "b.shop.example") stay two, and so does every subdomain of a shared
+    site: they may be two sellers on one platform.
     """
-    return a == b or a.endswith("." + b) or b.endswith("." + a)
+    homes = [other for other in seen if site.endswith("." + other) and not _shared(other)]
+    return min([site, *homes], key=len)
 
 
 @dataclass
@@ -293,45 +313,64 @@ def _kept_findings(
 def _row_on(rows: list[PriceRow], site: str) -> PriceRow | None:
     """The row for ``site``: the first one on it, on a subdomain of it or on the site it is a subdomain of."""
     for row in rows:
-        if row.site is not None and _same_site(row.site, site):
+        if row.site is not None and (
+                row.site == site or row.site.endswith("." + site) or site.endswith("." + row.site)):
             # The row is known by the shorter name: the site, not its subdomain.
             row.site = min(row.site, site, key=len)
             return row
     return None
 
 
-def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[PriceRow]:
-    """One row per source: the research's sites in the order found, then the mandatory sources not among them.
+def _research(lines: list[EstimateLine]) -> list[tuple[EstimateLine, PriceSource, str, str | None]]:
+    """The estimate's sources that can be rows, in the order found: (line, source, link, site).
 
-    A site and its subdomains are one row. A mandatory source's finding on
-    a site the research also found is that same row, which then is the
-    mandatory source's: one site is never counted as two prices. Where two
-    prices for one item meet in a row, the first is kept and the other
-    noted (disagreements). A reference that is no web address (a document)
-    is a row of its own, without a website. A price that is not a finite
-    amount of at least a cent is no row.
+    A price that is not a finite amount of at least a cent is none. Nor is
+    a web address whose host is not a plain name (an IP address, a name
+    with other characters, one too long to show), whoever entered it: with
+    no site to show, only the name would be left, and nothing vouches for
+    a name. A reference that is no web address at all (a purchase order, a
+    quote on paper) is one, without a website, only when a person entered
+    it.
     """
-    rows: list[PriceRow] = []
-    documents: dict[str, PriceRow] = {}
+    kept = []
     for line in lines:
         for source in line.sources:
             if _amount(source.unit_price) is None:
                 continue
             link = web_link(source.reference)
             site = _site(link)
-            kind = type_label(source.source_type)
             if site is None:
-                key = "reference:" + str(source.reference)
-                row = documents.get(key)
-                if row is None:
-                    row = documents[key] = PriceRow(key, "", kind, "", name=plain_name(source.name))
-                    rows.append(row)
-            else:
-                row = _row_on(rows, site)
-                if row is None:
-                    row = PriceRow("", "", kind, link, name=plain_name(source.name), site=site)
-                    rows.append(row)
-            row.add(line.id, source.unit_price)
+                reference = source.reference
+                if source.found_by != "user" or not isinstance(reference, str) or _WEB_ADDRESS.match(reference):
+                    continue
+            kept.append((line, source, link, site))
+    return kept
+
+
+def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> list[PriceRow]:
+    """One row per source: the research's sites in the order found, then the mandatory sources not among them.
+
+    A site and its subdomains are one row, in whatever order they were
+    found (_home). A mandatory source's finding on a site the research also
+    found is that same row, which then is the mandatory source's: one site
+    is never counted as two prices. Where two prices for one item meet in a
+    row, the first is kept and the other noted (disagreements). What a
+    person entered with a reference that is no web address (a document) is
+    a row of its own, without a website. See _research for what is no row.
+    """
+    rows: list[PriceRow] = []
+    by_key: dict[str, PriceRow] = {}
+    research = _research(lines)
+    seen = {site for _, _, _, site in research if site is not None}
+    for line, source, link, site in research:
+        home = None if site is None else _home(site, seen)
+        key = "reference:" + str(source.reference) if home is None else "site:" + home
+        row = by_key.get(key)
+        if row is None:
+            row = by_key[key] = PriceRow(key, "", type_label(source.source_type), link,
+                                         name=plain_name(source.name), site=home)
+            rows.append(row)
+        row.add(line.id, source.unit_price)
     for rule, finding, link in _kept_findings(lines, findings):
         site = _site(link)
         row = _row_on(rows, site)

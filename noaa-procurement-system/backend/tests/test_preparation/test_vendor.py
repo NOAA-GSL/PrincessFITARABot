@@ -13,6 +13,12 @@ def _src(name: str, url: str, price: float, kind: SourceType = SourceType.COMMER
                        reference=url, unit_price=price, as_of_date="2026-12-07")
 
 
+def _doc(name: str, reference: str, price: float, kind: SourceType = SourceType.PRIOR_PURCHASE) -> PriceSource:
+    """A source a person entered, as a prior purchase or a quote on paper is."""
+    return PriceSource(id=name[:12], found_by="user", source_type=kind, name=name,
+                       reference=reference, unit_price=price, as_of_date="2026-12-07")
+
+
 GSA_389 = _src("GSA Advantage", "https://gsaadvantage.gov/", 389.0, SourceType.GSA_ADVANTAGE)
 CDW_412 = _src("CDW-G", "https://cdwg.com/", 412.5)
 PRINTER = EstimateLine(id="l1", description="Thermal label printer", part_number="ZD421", sources=[GSA_389, CDW_412])
@@ -145,22 +151,39 @@ def test_a_mandatory_price_for_an_item_not_in_the_list_is_no_row() -> None:
 
 
 @pytest.mark.parametrize("reference", [
-    "javascript:alert(1)", "ftp://files.example.com/x", "file:///etc/passwd", "PO 1234 (2025)",
-    "https://user@cdwg.com/", "https://cdwg.com:port/", "https://localhost/",
+    "javascript:alert(1)", "ftp://files.example.com/x", "file:///etc/passwd", "PO 1234 (2025)", "www.cdwg.com/item",
 ])
-def test_only_a_plain_web_address_leaves_as_a_link(reference: str) -> None:
-    line = _line(_src("Shop", reference, 10.0))
+def test_what_a_person_entered_that_is_no_web_address_is_a_row_without_a_website(reference: str) -> None:
+    line = _line(_doc("Shop", reference, 10.0, SourceType.COMMERCIAL_CATALOG))
     rows = vendor.build_rows([line], [])
-    assert [(r.source, r.link) for r in rows] == [("Shop (no website)", "")]
+    assert [(r.source, r.link, r.site) for r in rows] == [("Shop (no website)", "", None)]
     assert vendor.answer_row(rows[0], [line])["link"] == ""
     assert vendor.item_answer(line)["link"] == ""
     assert vendor.cited_sources([line], []) == []
     assert vendor.website(reference) is None and vendor.third_party(reference) is None
+    # What a search found with such a reference is no row: a model's name is never shown on its own.
+    found = _line(_src("Shop", reference, 10.0))
+    assert vendor.build_rows([found], []) == []
+    assert vendor.cited_sources([found], []) == []
+
+
+@pytest.mark.parametrize("reference", [
+    "https://user@cdwg.com/", "https://cdwg.com:port/", "https://localhost/", "https://1.2.3.4/shop",
+    "https://b\u00fccher.example/", "https://shop_.example.com/", "HTTP://[::1]/", " https://1.2.3.4/",
+    "https://" + "a" * 121 + ".example.com/",
+])
+def test_a_web_address_whose_host_is_no_plain_name_is_no_row_whoever_found_it(reference: str) -> None:
+    for source in (_src("GSA Advantage", reference, 10.0), _doc("GSA Advantage", reference, 10.0)):
+        line = _line(source, CDW_412)
+        rows = vendor.build_rows([line], [])
+        assert [r.source for r in rows] == ["CDW-G (cdwg.com)"]
+        assert [s["url"] for s in vendor.cited_sources([line], [])] == ["https://cdwg.com/"]
+        assert vendor.partial_note(rows, [line]) is None
+    assert vendor.website(reference) is None and vendor.web_link(reference) == ""
 
 
 def test_two_documents_are_two_rows() -> None:
-    line = _line(_src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE),
-                 _src("The year before", "PO 0987", 12.0, SourceType.PRIOR_PURCHASE))
+    line = _line(_doc("Last year", "PO 1234", 10.0), _doc("The year before", "PO 0987", 12.0))
     assert [(r.source, r.type) for r in vendor.build_rows([line], [])] == [
         ("Last year (no website)", "Prior purchase"), ("The year before (no website)", "Prior purchase")]
 
@@ -245,7 +268,7 @@ def test_an_address_whose_host_is_not_a_plain_name_is_no_site(link: str) -> None
     assert vendor.website(link) is None and vendor.third_party(link) is None
     assert vendor.web_link(link) == ""
     line = _line(_src("Shop", link, 10.0))
-    assert [r.link for r in vendor.build_rows([line], [])] == [""]
+    assert vendor.build_rows([line], []) == []
 
 
 def test_a_plain_host_name_is_a_site() -> None:
@@ -333,7 +356,7 @@ def test_a_name_keeps_no_punctuation_that_could_end_a_sentence_or_a_field(name: 
     kept = vendor.plain_name(name)
     assert kept.startswith("Evil") and not set(kept) & set(";:!?()[]{}\"$,")
     assert ". " not in kept and not kept.endswith(".")
-    line = _line(_src("x", "PO 1", 10.0, SourceType.PRIOR_PURCHASE))
+    line = _line(_doc("x", "PO 1", 10.0))
     line.sources[0].name = name
     assert vendor.build_rows([line], [])[0].source == kept + " (no website)"
 
@@ -442,7 +465,7 @@ def test_a_second_price_from_another_page_of_a_site_is_a_disagreement() -> None:
 
 
 def test_a_source_without_a_website_is_never_suggested() -> None:
-    line = _line(_src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE), _src("Shop", "https://shop.example.com/", 50.0))
+    line = _line(_doc("Last year", "PO 1234", 10.0), _src("Shop", "https://shop.example.com/", 50.0))
     rows = vendor.build_rows([line], [])
     assert rows[0].complete([line]) and rows[0].site is None
     assert vendor.choose(rows, [line]) is rows[1]
@@ -476,7 +499,7 @@ def test_a_long_list_of_partial_sources_is_counted_past_the_tenth() -> None:
 
 def test_no_source_is_shown_in_more_than_the_most_a_name_takes() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
-        _src("N" * 200, "PO 1", 5.0, SourceType.PRIOR_PURCHASE),
+        _doc("N" * 200, "PO 1", 5.0),
         _src("s" * 50, f"https://{'s' * 50}.{'t' * 57}.example.com/", 5.0)])
     finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, f"https://{'u' * 50}.{'v' * 58}.unicor.gov/")
     rows = vendor.build_rows([line], [finding])
@@ -485,3 +508,37 @@ def test_no_source_is_shown_in_more_than_the_most_a_name_takes() -> None:
     assert rows[0].source.endswith(" (no website)") and rows[2].source.endswith(".unicor.gov")
     assert not rows[2].name_shown
     assert all(len(s["title"]) <= vendor.MAX_NAME for s in vendor.cited_sources([line], [finding]))
+
+
+def _three(*urls: str) -> list[EstimateLine]:
+    return [EstimateLine(id=f"l{n}", description="x", sources=[_src("Shop", url, float(n))])
+            for n, url in enumerate(urls, 1)]
+
+
+@pytest.mark.parametrize("urls", [
+    ("https://a.shop.example/1", "https://b.shop.example/2", "https://shop.example/3"),
+    ("https://shop.example/1", "https://a.shop.example/2", "https://b.shop.example/3"),
+    ("https://a.shop.example/1", "https://shop.example/2", "https://b.shop.example/3"),
+    ("https://x.a.shop.example/1", "https://b.shop.example/2", "https://www.shop.example/3"),
+])
+def test_one_site_is_one_row_in_whatever_order_its_pages_were_found(urls: tuple[str, ...]) -> None:
+    lines = _three(*urls)
+    rows = vendor.build_rows(lines, [])
+    assert [(r.key, r.source, r.site, r.link, r.unit_prices) for r in rows] == [
+        ("site:shop.example", "Shop (shop.example)", "shop.example", urls[0], {"l1": 1.0, "l2": 2.0, "l3": 3.0})]
+    assert vendor.choose(rows, lines) is rows[0]
+
+
+def test_two_subdomains_of_a_site_not_itself_found_stay_two() -> None:
+    lines = _three("https://a.shop.example/1", "https://b.shop.example/2", "https://x.a.shop.example/3")
+    assert [(r.site, sorted(r.unit_prices)) for r in vendor.build_rows(lines, [])] == [
+        ("a.shop.example", ["l1", "l3"]), ("b.shop.example", ["l2"])]
+
+
+@pytest.mark.parametrize("parent", ["myshopify.com", "square.site", "wixsite.com", "co.uk", "com.au"])
+def test_sellers_on_a_platform_are_not_one_row_with_the_platform(parent: str) -> None:
+    # Each subdomain there is another seller's shop.
+    lines = _three(f"https://a.{parent}/1", f"https://{parent}/2", f"https://b.{parent}/3")
+    lines.append(EstimateLine(id="l4", description="x", sources=[_src("Shop", f"https://www.a.{parent}/4", 4.0)]))
+    assert [(r.site, sorted(r.unit_prices)) for r in vendor.build_rows(lines, [])] == [
+        (f"a.{parent}", ["l1", "l4"]), (parent, ["l2"]), (f"b.{parent}", ["l3"])]

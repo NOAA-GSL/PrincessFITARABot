@@ -38,6 +38,12 @@ def _src(name: str, url: str, price: float, kind: SourceType = SourceType.COMMER
                        reference=url, unit_price=price, as_of_date="2026-12-07")
 
 
+def _doc(name: str, reference: str, price: float) -> PriceSource:
+    """A source a person entered: a prior purchase, with no website."""
+    return PriceSource(id=name[:12], found_by="user", source_type=SourceType.PRIOR_PURCHASE, name=name,
+                       reference=reference, unit_price=price, as_of_date="2026-12-07")
+
+
 def _written(lines: list[EstimateLine], findings: list[MandatoryFinding] | None = None,
              sentences: list[str] | None = None) -> str | None:
     """The statement for an estimate, by the way the runner gets it: rows, the choice, the evidence."""
@@ -200,14 +206,13 @@ def test_one_site_found_twice_is_one_source_and_the_two_prices_are_said() -> Non
 
 def test_a_source_without_a_website_is_said_apart_and_not_compared() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
-        _src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE), _src("Shop", "https://shop.example/", 50.0)])
+        _doc("Last year", "PO 1234", 10.0), _src("Shop", "https://shop.example/", 50.0)])
     assert _written([line]) == (
         "One source priced the item: Shop (shop.example), $50.00. "
         "One price came from a source with no website and was not compared: Last year (no website), $10.00. "
         "Shop (shop.example) is suggested because it is the only source that priced the item.")
     alone = EstimateLine(id="l1", description="x", sources=[
-        _src("Last year", "PO 1234", 10.0, SourceType.PRIOR_PURCHASE),
-        _src("The year before", "PO 0987", 12.0, SourceType.PRIOR_PURCHASE)])
+        _doc("Last year", "PO 1234", 10.0), _doc("The year before", "PO 0987", 12.0)])
     assert _written([alone]) == (
         "No source with a website gave a price, so no vendor is suggested. "
         "2 prices came from sources with no website and were not compared: Last year (no website), $10.00; "
@@ -315,3 +320,13 @@ def test_the_checks_of_this_build_always_fit() -> None:
         row.conflicts.append(("l1", Decimal("5.00"), Decimal("6.00")))
     evidence = reasonable.evidence_from(rows, lines, [longest] * 4)
     assert len(reasonable.write(evidence, named=False)) <= reasonable.MAX_STATEMENT
+
+
+def test_a_web_source_whose_host_is_no_plain_name_is_not_in_the_statement() -> None:
+    line = EstimateLine(id="l1", description="x", sources=[
+        _src("GSA Advantage", "https://1.2.3.4/item", 5.0), _src("UNICOR", "https://unicor_.example/", 6.0),
+        _src("CDW-G", "https://cdwg.com/", 50.0)])
+    text = _written([line])
+    # A model's name with nothing to vouch for it is never the identification of a source.
+    assert "GSA Advantage" not in text and "UNICOR" not in text and "no website" not in text
+    assert text.startswith("One source") and "CDW-G (cdwg.com), $50.00" in text
