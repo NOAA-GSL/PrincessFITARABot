@@ -363,7 +363,19 @@ package. The service API takes the reading again, and when that still fails
 it answers **HTTP 503** with a `detail` text and no package at all, on the
 read and on the document address alike. A caller must treat a 503 as "ask
 again later" and keep what it has stored: it must not record the package as
-failed or as not ready.
+failed or as not ready. The same answer is given when the package's record,
+the note of a generation beside it, or a file that note speaks of cannot be
+read just now: that is not a package that is not there, and `package: null`
+is never said for it. Before a reading is taken again there is a pause of a
+few hundredths of a second. `POST /api/service/intakes` answers 503 as well
+when it cannot tell whether the reference is in use: nothing has been created
+or changed then, and the request can be sent again as it is.
+
+"Not there" is taken only from the filesystem saying so. Everywhere else an
+error of the disk or the share is an error, on every version of Python: the
+wizard's package, ZIP and file addresses answer HTTP 503 instead of "not
+found", start-up leaves the package's record as it is, and a generation that
+fails while the earlier record cannot be read does not write `failed` over it.
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to
