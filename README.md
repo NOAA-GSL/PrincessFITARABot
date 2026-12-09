@@ -271,6 +271,21 @@ can send the header and be anyone, an administrator included. Set
 and have the proxy strip the header from what clients send. The backend logs a
 warning at startup as a reminder.
 
+Two folders are kept beside the packages, under `packages/` in the output
+directory. Neither is a package, and only an administrator can open what is
+in them:
+
+- `.building` holds a package while it is being generated. A generation
+  removes its own folder when it ends; what a crash leaves behind is removed
+  at the next startup, once it is old enough not to belong to a generation
+  still running in another replica.
+- `.replaced` holds packages that were moved aside: when a requisition number
+  comes to belong to someone else and they generate a package, the earlier
+  owner's package is moved here (`pkg-<number>-<time>`) instead of being
+  deleted, since it may be their only copy. Nothing removes these. There is
+  no retention rule yet: an administrator reviews the folder and cleans it by
+  hand.
+
 The service API trusts its token alone. Keep it off the public internet: route
 it only between the two apps, and exclude `/api/service` from anything a
 browser can reach if your proxy allows it.

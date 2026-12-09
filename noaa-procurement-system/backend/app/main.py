@@ -53,6 +53,11 @@ async def lifespan(app: FastAPI):
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
         Path(dir_path).mkdir(parents=True, exist_ok=True)
 
+    # What a generation was building when its process died is nobody's package.
+    swept = packages.sweep_building(Path(settings.OUTPUT_DIR))
+    if swept:
+        logger.info("Removed %d unfinished generation folder(s) left under packages/.building", swept)
+
     yield
 
     # Shutdown

@@ -66,6 +66,8 @@ REPLACED = ".replaced"
 READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
 # What a record holds about how it came to be, not about the package: never carried into the next record.
 ATTEMPT_KEYS = ("generation", "earlier", "last_attempt_failed", "last_attempt_at", "last_attempt_error")
+# Nothing takes this long to build: a folder under .building this old was left by a process that died.
+STALE_BUILD_SECONDS = 60 * 60
 
 
 @contextmanager
@@ -86,6 +88,32 @@ def package_lock(base: Path, package_id: str) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def sweep_building(base: Path) -> int:
+    """Remove what generations that never finished left under packages/.building. Returns how many folders went.
+
+    Called at startup. A generation's folder is removed by the generation
+    itself, whatever its outcome; one that is still there long after was left
+    by a process that died. A recent one may belong to a generation running
+    in another replica and is left alone. Lock files stay, as in the stores.
+    """
+    building = base / "packages" / BUILDING
+    removed = 0
+    try:
+        entries = list(building.iterdir())
+    except OSError:
+        return 0
+    cutoff = datetime.now(UTC).timestamp() - STALE_BUILD_SECONDS
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir() or entry.stat().st_mtime > cutoff:
+                continue
+            shutil.rmtree(entry)
+            removed += 1
+        except OSError as e:
+            logger.warning("Could not remove a folder left under %s (%s)", BUILDING, type(e).__name__)
+    return removed
 
 
 def _is_package_dir(base: Path, package_id: str) -> bool:
