@@ -70,6 +70,8 @@ REPLACED = ".replaced"
 # is asked for until it has ended: which generation the package is waiting for
 # (a token), for whom, and since when. The record itself is not touched while
 # a package that is ready is generated again, so it stays ready until then.
+# A generation a preparation asked for ("Prepare this purchase") also says under
+# ``preparation`` which run of it that was (see _for_its_preparation).
 # Once every document has been made the note also says ``publishing``, and under
 # ``before`` what stood in the folder, just before the first move, under each
 # name about to be moved in (see _fingerprint): from then on the note itself
@@ -95,6 +97,8 @@ FOUND_AT_GENERATION = ("validation_issues", "validation_warnings")
 # is_dir(), which from Python 3.13 on answer False to every error.
 NOT_THERE = (FileNotFoundError, NotADirectoryError)
 CANNOT_READ = "The package could not be read just now. Try again shortly."
+PREPARATION_MOVED_ON = ("The preparation that asked for these documents was replaced or removed before they were "
+                        "ready, so they were not kept.")
 INTAKE_CANNOT_READ = "The intake could not be read just now. Try again shortly."
 
 
@@ -131,6 +135,31 @@ def package_lock(base: Path, package_id: str) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iterator[None]:
+    """Let a generation that a preparation asked for go on only while that run is still the preparation's own.
+
+    ``run_id`` is the run that asked (None when no preparation did: then
+    nothing is held and nothing is asked). The preparation's lock is held
+    for as long as the block runs, so a newer request for the preparation,
+    or its removal, comes wholly before the block (which then does not run:
+    ``NotCurrentError``, with nothing changed) or wholly after it. A
+    generation is so started, and published, only for the run that is
+    current at that moment: one whose preparation has moved on is overtaken
+    like one whose package was asked for again (see ``_still_latest``).
+
+    Entered with the package's lock already held, never the other way
+    round: removing a package removes its preparation under the package's lock.
+    """
+    if run_id is None:
+        yield
+        return
+    with preparation_store.held(base, intake_id) as current:
+        if current is None or current.run_id != run_id:
+            raise preparation_store.NotCurrentError(PREPARATION_MOVED_ON)
+        yield
 
 
 def _newest_change(folder: Path) -> float:
@@ -535,13 +564,19 @@ def settle_unfinished(base: Path) -> int:
 
 
 def start_package(
-    request: PackageGenerateRequest, background_tasks: BackgroundTasks, settings: Settings
+    request: PackageGenerateRequest, background_tasks: BackgroundTasks, settings: Settings,
+    *, preparation_run: str | None = None,
 ) -> PackageResponse:
     """Record a new package for the intake and queue its documents.
 
     A plain function with no ``Depends`` defaults, for callers inside the app.
     It does NOT check who is asking: the route above does that, and any other
     caller must have settled it already (the service API has its own token).
+
+    ``preparation_run`` is given by a preparation that asks for its forms:
+    the generation is started only while that run is the preparation's
+    current one (otherwise ``NotCurrentError``, and nothing is written), and
+    it publishes only while it still is (see ``generate_package_documents``).
     """
     # The id becomes a file name and a directory name: one plain name or nothing.
     if not identity.plain_name(request.intake_id):
@@ -609,8 +644,10 @@ def start_package(
     pending = {"generation": generation, "intake_id": request.intake_id, "started_at": now}
     if owner:
         pending["owner_email"] = owner
+    if preparation_run is not None:
+        pending["preparation"] = preparation_run
 
-    with package_lock(base, package_id):
+    with package_lock(base, package_id), _for_its_preparation(base, request.intake_id, preparation_run):
         # Whose number this is, is settled now, with the lock held. The intake
         # was read a while ago: it may have gone since, or be someone else's,
         # who may have a package here that must not be moved aside for this.
@@ -654,6 +691,7 @@ def start_package(
         settings,
         generation,
         package_data,
+        preparation_run,
     )
 
     return PackageResponse(**package_data)
@@ -667,6 +705,7 @@ def generate_package_documents(
     settings: Settings,
     generation: str,
     package_data: dict,
+    preparation_run: str | None = None,
 ) -> None:
     """Background task to generate all package documents.
 
@@ -686,6 +725,13 @@ def generate_package_documents(
     exist the folder may be another generation's, or another person's: this
     one then publishes nothing and records nothing (see ``_still_latest``),
     whether it worked or not.
+
+    ``preparation_run`` is the run of a preparation that asked for this
+    generation, if one did. When that run is no longer the preparation's
+    own by the time the documents exist (it was asked for again, or
+    removed), they were made for answers that no longer stand: nothing is
+    published, and the generation is recorded as a failed attempt, unless
+    the package is already waiting for another.
     """
     from app.processors.form_filler import NOAAFormFiller
 
@@ -787,7 +833,7 @@ def generate_package_documents(
         # Everything has been made: only now does the package's folder change,
         # and only if it is still waiting for this generation. Asked and done
         # under the package's lock, so nothing can start in between.
-        with package_lock(base, package_id):
+        with package_lock(base, package_id), _for_its_preparation(base, package_data["intake_id"], preparation_run):
             pending = _still_latest(output_dir, generation, owner)
             if pending is None:
                 logger.info("Package %s: a generation that was overtaken is discarded", package_id)

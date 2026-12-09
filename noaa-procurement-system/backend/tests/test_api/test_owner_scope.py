@@ -142,7 +142,9 @@ def test_the_route_checks_the_owner_and_the_plain_function_does_not(client: Test
     leaving an argument out; the owner check lives in the route around it.
     """
     for name, parameter in inspect.signature(start_package).parameters.items():
-        assert parameter.default is inspect.Parameter.empty, name
+        # The one default is a plain None, by keyword only: the run of a preparation, when one is asking.
+        assert parameter.default is inspect.Parameter.empty or (
+            (name, parameter.default, parameter.kind) == ("preparation_run", None, inspect.Parameter.KEYWORD_ONLY)), name
     request = PackageGenerateRequest(intake_id="PR-9", convert_to_pdf=False)
     # No owner check: it gets as far as generation, which stops because this
     # intake's estimate has no lines ("estimate not ready", 409).

@@ -40,11 +40,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 
 from app.api.routes import packages
 from app.config import get_settings
 from app.main import app
+from app.models.package import PackageGenerateRequest
+from app.preparation import store as preparation_store
+from app.preparation.models import Preparation
 
 ANN, BOB, ADMIN = {"X-User": "ann@noaa.gov"}, {"X-User": "bob@noaa.gov"}, {"X-User": "admin@noaa.gov"}
 SECRET = "s3cret-test-token-0123456789-abcdefgh"
@@ -1097,3 +1101,211 @@ def test_settling_a_dead_generation_at_startup_waits_for_the_packages_lock(clien
         settle = _Call(lambda c: packages.settle_unfinished(out))
         assert settle.waiting() and _names(_pkg(out)) == UNDER_WAY and _record(_pkg(out))["status"] == "generating"
     assert settle.result() == 1 and _record(_pkg(out))["status"] == "failed"
+
+
+# ── A generation that a preparation asked for ───────────────────────────────
+# "Prepare this purchase" asks for its forms under the run that is preparing.
+# The generation is started, and published, only while that run is still the
+# preparation's own: asked for again, or removed, it is overtaken like a
+# generation whose package was asked for again.
+
+def _preparation(out: Path, run_id: str, status: str = "pending", intake_id: str = "PR-9") -> None:
+    preparation_store.mutate(out, intake_id, lambda current: Preparation(
+        intake_id=intake_id, run_id=run_id, status=status, started_at=datetime.now(UTC).isoformat()))
+
+
+def _start_for(run_id: str | None, intake_id: str = "PR-9") -> None:
+    """As the preparation's run does it: start the package under its run, and make the documents at once."""
+    tasks = BackgroundTasks()
+    packages.start_package(PackageGenerateRequest(intake_id=intake_id, convert_to_pdf=False), tasks, get_settings(),
+                           preparation_run=run_id)
+    for task in tasks.tasks:
+        task.func(*task.args, **task.kwargs)
+
+
+class _HeldFor:
+    """A generation a preparation's run asked for, on a thread of its own, held at its last document."""
+
+    def __init__(self, run_id: str, *, fails: bool = False) -> None:
+        number = PLAN.started + 1
+        reached, self._let_go = PLAN.hold_generation(number)
+        if fails:
+            PLAN.fail.add(number)
+        self.error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, args=(run_id,), daemon=True)
+        self._thread.start()
+        assert reached.wait(WAIT), "the generation never reached its last document"
+
+    def _run(self, run_id: str) -> None:
+        try:
+            _start_for(run_id)
+        except BaseException as e:  # noqa: BLE001 - shown by the test
+            self.error = e
+
+    def let_go(self) -> None:
+        self._let_go.set()
+
+    def waiting(self, seconds: float = 0.1) -> bool:
+        self._thread.join(seconds)
+        return self._thread.is_alive()
+
+    def finish(self) -> None:
+        self._let_go.set()
+        self._thread.join(WAIT)
+        assert not self._thread.is_alive() and self.error is None, self.error
+
+
+@pytest.mark.parametrize("stored", [None, "another-run"])
+def test_a_generation_is_not_started_for_a_run_that_is_not_the_preparation_s(
+    client: TestClient, out: Path, stored: str | None
+) -> None:
+    _intake(client, ANN)
+    if stored:
+        _preparation(out, stored)
+    with pytest.raises(preparation_store.NotCurrentError):
+        _start_for("run-1")
+    assert not _pkg(out).exists() and PLAN.started == 0 and _nothing_half_built(out)
+
+
+def test_a_generation_not_started_for_its_run_leaves_a_ready_package_as_it_was(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    before = _snapshot(_pkg(out))
+    _preparation(out, "newer")
+    with pytest.raises(preparation_store.NotCurrentError):
+        _start_for("run-1")
+    assert _snapshot(_pkg(out)) == before and _names(_pkg(out)) == COMPLETE
+
+
+@pytest.mark.parametrize("status", ["pending", "ready", "failed"])
+def test_a_generation_for_the_run_that_is_still_the_preparation_s_is_published(
+    client: TestClient, out: Path, status: str
+) -> None:
+    """The run may have ended meanwhile (its forms were not waited for): the package is still its own."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    assert _pending(_pkg(out))["preparation"] == "run-1"
+    _preparation(out, "run-1", status)
+    held.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
+    assert _made_by(_pkg(out), 1, "ann@noaa.gov") and _nothing_half_built(out)
+
+
+def test_a_generation_nobody_s_preparation_asked_for_says_so_and_is_not_held_to_one(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _Held(ANN)
+    assert "preparation" not in _pending(_pkg(out))
+    _preparation(out, "newer")
+    held.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _made_by(_pkg(out), 1, "ann@noaa.gov")
+
+
+@pytest.mark.parametrize("change", ["asked for again", "removed"])
+@pytest.mark.parametrize("fails", [False, True], ids=["finishes late", "fails late"])
+def test_a_generation_whose_preparation_moved_on_publishes_nothing(
+    client: TestClient, out: Path, change: str, fails: bool
+) -> None:
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1", fails=fails)
+    if change == "removed":
+        preparation_store.delete(out, "PR-9")
+    else:
+        _preparation(out, "newer")
+    held.finish()
+    # Nothing was ready before: the package says that its generation failed, and holds no document.
+    record = _record(_pkg(out))
+    assert record["status"] == "failed" and record["documents"] == [] and _names(_pkg(out)) == ["package.json"]
+    assert record["error"] == ("the last document could not be made" if fails else packages.PREPARATION_MOVED_ON)
+    assert _nothing_half_built(out)
+    assert client.get("/api/packages/pkg-PR-9", headers=ANN).json()["status"] == "failed"
+
+
+def test_a_generation_whose_preparation_moved_on_leaves_the_ready_package_whole(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    before = _snapshot(_pkg(out))
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    _preparation(out, "newer")
+    held.finish()
+    after = _snapshot(_pkg(out))
+    record = json.loads(after.pop("package.json"))
+    earlier = json.loads(before.pop("package.json"))
+    # Every document is the earlier generation's, and the record is still its record.
+    assert after == before and _made_by(_pkg(out), 1, "ann@noaa.gov")
+    assert {key: record[key] for key in earlier} == earlier and record["status"] == "completed"
+    assert record["last_attempt_failed"] is True and record["last_attempt_error"] == packages.PREPARATION_MOVED_ON
+    assert _nothing_half_built(out)
+
+
+def test_a_generation_whose_preparation_moved_on_records_nothing_over_a_later_generation(
+    client: TestClient, out: Path
+) -> None:
+    """Asked for again by the newer run as well: the package waits for that generation, and is left to it."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    first = _HeldFor("run-1")
+    _preparation(out, "newer")
+    second = _HeldFor("newer")
+    before = _snapshot(_pkg(out))
+    first.finish()
+    assert _snapshot(_pkg(out)) == before and _pending(_pkg(out))["preparation"] == "newer"
+    second.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _made_by(_pkg(out), 2, "ann@noaa.gov")
+    assert _names(_pkg(out)) == COMPLETE and _nothing_half_built(out)
+
+
+@pytest.mark.parametrize("change", ["asked for again", "removed"])
+def test_a_preparation_cannot_move_on_while_its_generation_is_being_published(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The run is looked up and the files are moved in with the preparation held: no moment lies between."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    reached, let_go = _pause_after(monkeypatch, "app.api.routes.packages._still_latest")
+    held.let_go()
+    assert reached.wait(WAIT)                   # found to be its run's, and about to move its files in
+    if change == "removed":
+        moving_on = _Call(lambda c: preparation_store.delete(out, "PR-9"))
+    else:
+        moving_on = _Call(lambda c: _preparation(out, "newer"))
+    assert moving_on.waiting(0.1) and _names(_pkg(out)) == UNDER_WAY
+    let_go.set()
+    held.finish()
+    moving_on.result()
+    # The publish came first, whole; the preparation moved on after it.
+    assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
+    current = preparation_store.load(out, "PR-9")
+    assert (current.run_id if current else None) == (None if change == "removed" else "newer")
+
+
+def test_a_preparation_cannot_move_on_while_a_generation_is_being_started_for_it(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: None)
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    # Read under the locks, just before the record and the note are written.
+    reached, let_go = _pause_after(monkeypatch, "app.identity.package_record")
+    starting = _Call(lambda c: _start_for("run-1"))
+    assert reached.wait(WAIT) and not _pkg(out).exists()
+    moving_on = _Call(lambda c: _preparation(out, "newer"))
+    assert moving_on.waiting(0.1)
+    let_go.set()
+    starting.result()
+    moving_on.result()
+    assert _pending(_pkg(out))["preparation"] == "run-1" and preparation_store.load(out, "PR-9").run_id == "newer"
+
+
+def test_deleting_a_package_while_its_preparation_s_generation_runs_ends_cleanly(client: TestClient, out: Path) -> None:
+    """Deleting takes the package's lock and then the preparation's: the order a publish takes them in."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    assert client.delete("/api/packages/pkg-PR-9", headers=ANN).status_code == 200
+    held.finish()
+    assert not _pkg(out).exists() and preparation_store.load(out, "PR-9") is None and _nothing_half_built(out)
