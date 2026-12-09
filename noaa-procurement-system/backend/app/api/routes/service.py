@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -57,6 +58,8 @@ READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
 NOT_FOUND = "Not Found"
 # How often a read takes the package again when it changed under it, before it says that nothing is ready.
 READINGS = 3
+# How long a read waits before it takes again a reading that met an error of the disk or the network share.
+PAUSE_SECONDS = 0.05
 # Added to what a generation found, when a ready package is reported as failed for want of a document it lists.
 NOT_READ = "A document of this package could not be read on the server; generate the package again if this persists."
 CANNOT_READ = "A document of this package could not be read just now. Ask again shortly."
@@ -447,11 +450,15 @@ def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict
     as failed by the workflow app because of one read that went wrong.
     The same holds for the record itself, the note beside it and the files
     the note speaks of (``packages.current_record``): one that cannot be
-    read just now is not a package that is not there.
+    read just now is not a package that is not there. Before a reading is
+    taken again for such an error there is a short pause: an error of that
+    kind is rarely over within the same instant.
     """
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
     pkg, known, unread = None, False, False
     for _ in range(READINGS):
+        if unread:
+            time.sleep(PAUSE_SECONDS)
         unread = False
         if not known:
             try:

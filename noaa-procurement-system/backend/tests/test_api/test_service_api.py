@@ -1357,11 +1357,13 @@ def test_a_record_or_a_note_that_still_cannot_be_read_is_an_error_and_not_a_pack
     as_it_is = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
     assert as_it_is["ready"] is False and as_it_is["documents"] == [] and as_it_is["status"] == "generating"
     kept = {entry.name: entry.read_bytes() for entry in pkg.iterdir()}
+    slept: list[float] = []
+    monkeypatch.setattr(service.time, "sleep", slept.append)
 
     fault = faults.fail(monkeypatch, "open", lambda p: p.name == unread and p.parent == pkg)
     got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
     assert (got.status_code, got.json()) == (503, CANNOT_READ)
-    assert fault.calls == service.READINGS
+    assert fault.calls == service.READINGS and slept == [service.PAUSE_SECONDS] * (service.READINGS - 1)
     for name in ("son.pdf", "igce.pdf"):
         sent = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
         assert (sent.status_code, sent.json()) == (503, CANNOT_READ)
@@ -1408,6 +1410,31 @@ def test_a_name_the_note_speaks_of_that_is_under_a_file_is_a_name_with_nothing_u
     pkg = _two_documents(temp_output_dir)
     assert packages._fingerprint(pkg / "son.pdf" / "inside.pdf") is None
     assert packages._fingerprint(pkg / "not-there.pdf") is None
+
+
+def test_no_pause_is_made_when_nothing_went_wrong_and_one_before_each_reading_taken_again(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.routes import service
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _two_documents(temp_output_dir)
+    slept: list[float] = []
+    monkeypatch.setattr(service.time, "sleep", slept.append)
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+    assert slept == []
+    assert 0.01 <= service.PAUSE_SECONDS <= 0.1             # tens of milliseconds: three readings stay well under a second
+    for times in (1, 2):
+        del slept[:]
+        fault = _fails(monkeypatch, "stat", times, OSError(5, "Input/output error"))
+        assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
+        fault.over()
+        assert slept == [service.PAUSE_SECONDS] * times
+    del slept[:]
+    fault = _fails(monkeypatch, "open", None, OSError(5, "Input/output error"))
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 503
+    fault.over()
+    assert slept == [service.PAUSE_SECONDS] * (service.READINGS - 1)     # none after the last reading
 
 
 def test_an_intake_that_cannot_be_looked_at_is_not_made_anew(
