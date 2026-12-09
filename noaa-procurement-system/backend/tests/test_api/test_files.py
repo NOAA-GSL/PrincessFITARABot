@@ -1,5 +1,6 @@
 """Tests for the GET /api/files/{path} download route."""
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -211,3 +212,54 @@ def test_a_package_file_is_looked_up_off_the_event_loop(
     monkeypatch.setattr(files, "current_record", read)
     assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").content == b"a document"
     assert on_the_loop == [False]
+
+
+# ── what cannot be read just now is not what is not there (B-N1) ────────────
+
+CANNOT_READ = {"detail": "The file could not be read just now. Try again shortly."}
+
+
+@pytest.mark.parametrize("name", ["package.json", ".pending.json"])
+def test_a_file_is_not_served_while_its_packages_record_cannot_be_read(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Read as a folder with no record, the files of a package that is not ready were served to whoever may see it."""
+    from tests import faults
+
+    pkg = _a_package(temp_output_dir, "failed")
+    (pkg / ".pending.json").write_text(json.dumps({"generation": "one", "started_at": "2026-12-01T00:00:00+00:00"}))
+    fault = faults.fail(monkeypatch, "open", lambda p: p == pkg / name)
+    for document in IN_A_PACKAGE:
+        r = client.get(f"/api/files/packages/pkg-PR-1/{document}")
+        assert (r.status_code, r.json()) == (503, CANNOT_READ), document
+    assert fault.calls == len(IN_A_PACKAGE)
+    fault.over()
+    assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").status_code == 404
+
+
+def test_a_file_that_cannot_be_looked_at_is_an_error_not_a_file_that_is_not_there(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import faults
+
+    pkg = _a_package(temp_output_dir, "completed")
+    (temp_output_dir / "packages" / "loose.pdf").write_bytes(b"loose")
+    fault = faults.fail(monkeypatch, "stat", lambda p: p.name in ("IGCE.xlsx", "loose.pdf"), times=2)
+    for path in ("packages/pkg-PR-1/IGCE.xlsx", "packages/loose.pdf"):
+        r = client.get(f"/api/files/{path}")
+        assert (r.status_code, r.json()) == (503, CANNOT_READ), path
+    assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").content == (pkg / "IGCE.xlsx").read_bytes()
+    assert client.get("/api/files/packages/loose.pdf").content == b"loose"
+    assert fault.calls >= 2
+    # What the filesystem says is not there, and what is no file, are still "not found".
+    for path in ("packages/pkg-PR-1/nothing.pdf", "packages/pkg-PR-1/IGCE.xlsx/inside.pdf", "packages/pkg-PR-1/deeper",
+                 "packages/pkg-PR-1/" + "a" * 5000):
+        assert client.get(f"/api/files/{path}").status_code == 404, path[:40]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="before Python 3.13, Path.resolve() itself raises on such a link")
+def test_a_link_that_leads_round_in_a_circle_is_no_file(client: TestClient, temp_output_dir: Path) -> None:
+    """Nothing about it changes by asking again: "not found", as before, and not "could not be read just now"."""
+    pkg = _a_package(temp_output_dir, "completed")
+    (pkg / "round.pdf").symlink_to(pkg / "round.pdf")
+    assert client.get("/api/files/packages/pkg-PR-1/round.pdf").status_code == 404

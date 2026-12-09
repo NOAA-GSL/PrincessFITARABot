@@ -1,14 +1,20 @@
 """File download route — serves files under OUTPUT_DIR with traversal protection."""
+import errno
+import logging
+import os
+import stat
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from app import identity
-from app.api.routes.packages import READY, current_record
+from app.api.routes.packages import NOT_THERE, READY, current_record
 from app.config import Settings, get_settings
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+CANNOT_READ = "The file could not be read just now. Try again shortly."
 
 
 def _kept_for_the_app(parts: tuple[str, ...]) -> bool:
@@ -32,7 +38,9 @@ def _of_a_package_that_is_not_ready(base: Path, parts: tuple[str, ...]) -> bool:
     the record lists none of them. While a ready package is generated again
     they are still the earlier package's. A folder with no record that can
     be read is judged by who is asking alone, as before; so are the folders
-    kept beside the packages, which are nobody's package.
+    kept beside the packages, which are nobody's package. Raises the
+    ``OSError`` when the record cannot be read just now: that is not a
+    folder without a record, whose files would be served.
     """
     if len(parts) < 3 or parts[0] != "packages" or not identity.package_name(parts[1]):
         return False
@@ -78,12 +86,20 @@ def download_file(
     # The same answer for a file of a package that is not ready (the ZIP
     # included: see packages.download_package). Asked last of the refusals, and
     # only of a path that is inside a package's folder.
-    if _of_a_package_that_is_not_ready(base, relative.parts):
-        raise HTTPException(status_code=404, detail="File not found")
-
+    # A record or a file that cannot be looked at just now (the disk or the
+    # network share answered with an error) is said to be that: neither a
+    # file that is not there, nor one of a folder without a record.
     try:
-        found = candidate.is_file()
-    except OSError:                         # a name too long to be any file's
+        if _of_a_package_that_is_not_ready(base, relative.parts):
+            raise HTTPException(status_code=404, detail="File not found")
+        found = stat.S_ISREG(os.stat(candidate).st_mode)
+    except NOT_THERE:
+        found = False
+    except OSError as e:
+        # A name too long to be any file's and a link that leads round in a circle: no file, at any time.
+        if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
+            logger.warning("A file could not be looked at just now (%s)", type(e).__name__)     # type only
+            raise HTTPException(status_code=503, detail=CANNOT_READ) from None
         found = False
     if not found:
         raise HTTPException(status_code=404, detail="File not found")

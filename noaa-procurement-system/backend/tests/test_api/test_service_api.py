@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.estimates import store as estimate_store
+from tests import faults
 
 # Long enough to count: a token setting under 32 characters switches the API off.
 SECRET = "s3cret-test-token-0123456789-abcdefgh"
@@ -1131,41 +1133,49 @@ def test_what_a_generation_found_is_still_reported_when_a_listed_document_is_mis
 # ── a listed document that is there but cannot be read just now (B2) ────────
 
 CANNOT_READ = {"detail": "A document of this package could not be read just now. Ask again shortly."}
-AS_IT_IS = {"read_bytes": Path.read_bytes, "is_file": Path.is_file}
 
 
-def _fails(monkeypatch: pytest.MonkeyPatch, method: str, times: int | None, error: OSError) -> list[int]:
-    """Make reading igce.pdf (``read_bytes``) or looking at it (``is_file``) fail: that often, or always."""
-    real, calls = getattr(Path, method), []
+def _fails(monkeypatch: pytest.MonkeyPatch, call: str, times: int | None, error: OSError) -> faults.Fault:
+    """Make reading igce.pdf (``open``) or looking at it (``stat``) fail: that often, or always.
 
-    def fails(self: Path, *args: object, **kwargs: object) -> object:
-        if self.name == "igce.pdf":
-            calls.append(1)
-            if times is None or len(calls) <= times:
-                raise error
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, method, fails)
-    return calls
+    The call underneath is failed, not ``Path.is_file``: from Python 3.13 on
+    that answers False to every error, which is what B-N1 is about.
+    """
+    return faults.fail(monkeypatch, call, faults.named("igce.pdf"), times=times, error=lambda: error)
 
 
-@pytest.mark.parametrize("method", ["read_bytes", "is_file"])
+def _readings(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """How often the documents of a package are looked up: once for every reading that is taken."""
+    from app.api.routes import service
+
+    real, taken = service._final_documents, []
+
+    def counted(*args: object) -> object:
+        taken.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(service, "_final_documents", counted)
+    return taken
+
+
+@pytest.mark.parametrize("method", ["open", "stat"])
 @pytest.mark.parametrize("times", [1, 2])
 def test_a_document_that_cannot_be_read_once_is_read_again_and_the_package_is_ready(
     client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, method: str, times: int
 ) -> None:
     client.post("/api/service/intakes", json=NEW, headers=TOKEN)
     pkg = _two_documents(temp_output_dir)
-    calls = _fails(monkeypatch, method, times, OSError(5, "Input/output error"))
+    fault, readings = _fails(monkeypatch, method, times, OSError(5, "Input/output error")), _readings(monkeypatch)
     got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
-    assert got.status_code == 200 and len(calls) == times + 1
+    fault.over()
+    assert got.status_code == 200 and len(readings) == times + 1
     package = got.json()["package"]
     assert package["ready"] is True and package["status"] == "completed" and package["issues"] == []
     assert [(d["filename"], d["sha256"]) for d in package["documents"]] == [
         (name, hashlib.sha256((pkg / name).read_bytes()).hexdigest()) for name in ("son.pdf", "igce.pdf")]
 
 
-@pytest.mark.parametrize("method", ["read_bytes", "is_file"])
+@pytest.mark.parametrize("method", ["open", "stat"])
 @pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "Input/output error"),
                                    OSError(116, "Stale file handle")], ids=["EACCES", "EIO", "ESTALE"])
 def test_a_document_that_still_cannot_be_read_is_an_error_not_a_failed_package(
@@ -1176,13 +1186,13 @@ def test_a_document_that_still_cannot_be_read_is_an_error_not_a_failed_package(
     client.post("/api/service/intakes", json=NEW, headers=TOKEN)
     pkg = _two_documents(temp_output_dir)
     record = (pkg / "package.json").read_bytes()
-    calls = _fails(monkeypatch, method, None, error)
+    fault, readings = _fails(monkeypatch, method, None, error), _readings(monkeypatch)
     got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
     # No package is described at all: nothing for the caller to store as this package's state.
     assert (got.status_code, got.json()) == (503, CANNOT_READ)
-    assert len(calls) == service.READINGS                   # it gives up; it does not go on for ever
+    assert len(readings) == service.READINGS                # it gives up; it does not go on for ever
     assert (pkg / "package.json").read_bytes() == record
-    monkeypatch.setattr(Path, method, AS_IT_IS[method])
+    fault.over()
     assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]["ready"] is True
 
 
@@ -1208,11 +1218,11 @@ def test_the_document_address_says_so_when_the_folder_cannot_be_looked_at(
 ) -> None:
     client.post("/api/service/intakes", json=NEW, headers=TOKEN)
     _two_documents(temp_output_dir)
-    _fails(monkeypatch, "is_file", None, OSError(5, "Input/output error"))
+    fault = _fails(monkeypatch, "stat", None, OSError(5, "Input/output error"))
     for name in ("son.pdf", "igce.pdf"):
         got = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
         assert (got.status_code, got.json()) == (503, CANNOT_READ)
-    monkeypatch.setattr(Path, "is_file", AS_IT_IS["is_file"])
+    fault.over()
     assert client.get("/api/service/intakes/PROC-2026-0001/documents/igce.pdf", headers=TOKEN).status_code == 200
 
 
@@ -1307,3 +1317,158 @@ def test_an_entry_that_could_be_no_document_of_this_package_is_passed_over_as_be
     assert [(d["name"], d["filename"]) for d in package["documents"]] == [("Statement of Need", "son.pdf")]
     assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 200
 
+
+
+# ── what cannot be read just now is not what is not there (B-N1) ────────────
+
+def _a_note_of_a_publish_that_moved_a_file_in(pkg: Path) -> None:
+    """The note of a publish that died after its first move: the folder holds files of two generations."""
+    from datetime import UTC, datetime
+
+    (pkg / ".pending.json").write_text(json.dumps({
+        "generation": "the-one-that-died", "intake_id": "PROC-2026-0001", "owner_email": "ann@noaa.gov",
+        "started_at": datetime.now(UTC).isoformat(), "publishing": True,
+        "before": {"son.pdf": [1, 2, 3], "igce.pdf": None}}))
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_record_that_cannot_be_read_once_is_read_again_and_the_package_is_ready(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    _two_documents(temp_output_dir)
+    faults.fail(monkeypatch, "open", lambda p: p.name == "package.json" and p.parent.parent.name == "packages",
+                times=times)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert got.status_code == 200 and got.json()["package"]["ready"] is True
+    assert [d["filename"] for d in got.json()["package"]["documents"]] == ["son.pdf", "igce.pdf"]
+
+
+@pytest.mark.parametrize("unread", ["package.json", ".pending.json"])
+def test_a_record_or_a_note_that_still_cannot_be_read_is_an_error_and_not_a_package_that_is_not_there(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Told "no package", the workflow app would drop what it holds; told "no note", it would copy a mixed folder."""
+    from app.api.routes import service
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    _a_note_of_a_publish_that_moved_a_file_in(pkg)
+    as_it_is = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert as_it_is["ready"] is False and as_it_is["documents"] == [] and as_it_is["status"] == "generating"
+    kept = {entry.name: entry.read_bytes() for entry in pkg.iterdir()}
+
+    fault = faults.fail(monkeypatch, "open", lambda p: p.name == unread and p.parent == pkg)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert (got.status_code, got.json()) == (503, CANNOT_READ)
+    assert fault.calls == service.READINGS
+    for name in ("son.pdf", "igce.pdf"):
+        sent = client.get(f"/api/service/intakes/PROC-2026-0001/documents/{name}", headers=TOKEN)
+        assert (sent.status_code, sent.json()) == (503, CANNOT_READ)
+    fault.over()
+    assert {entry.name: entry.read_bytes() for entry in pkg.iterdir()} == kept
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"] == as_it_is
+
+
+@pytest.mark.parametrize("error", [OSError(5, "Input/output error"), OSError(116, "Stale file handle"),
+                                   PermissionError(13, "Permission denied")], ids=["EIO", "ESTALE", "EACCES"])
+def test_a_file_a_stale_note_speaks_of_that_cannot_be_looked_at_does_not_make_the_package_failed(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    """A publish that moved nothing left its note; one look at a file that fails must not read as "moved in"."""
+    from app.api.routes import packages
+
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    (pkg / ".pending.json").write_text(json.dumps({
+        "generation": "the-one-that-died", "intake_id": "PROC-2026-0001", "owner_email": "ann@noaa.gov",
+        "started_at": "2026-12-01T00:00:00+00:00", "publishing": True,
+        "before": {name: packages._fingerprint(pkg / name) for name in ("son.pdf", "igce.pdf", "new.pdf")}}))
+    whole = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"]
+    assert whole["ready"] is True and whole["last_attempt_failed"] is True
+    kept = {entry.name: entry.read_bytes() for entry in pkg.iterdir()}
+
+    fault = faults.fail(monkeypatch, "lstat", lambda p: p == pkg / "igce.pdf", error=lambda: error)
+    got = client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
+    assert (got.status_code, got.json()) == (503, CANNOT_READ)
+    with TestClient(client.app):                            # start-up writes nothing down that it does not know
+        pass
+    assert fault.calls > 0
+    fault.over()
+    assert {entry.name: entry.read_bytes() for entry in pkg.iterdir()} == kept
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"] == whole
+
+
+def test_a_name_the_note_speaks_of_that_is_under_a_file_is_a_name_with_nothing_under_it(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    """ENOTDIR says, as ENOENT does, that there is no such file: nothing was moved in under that name."""
+    from app.api.routes import packages
+
+    pkg = _two_documents(temp_output_dir)
+    assert packages._fingerprint(pkg / "son.pdf" / "inside.pdf") is None
+    assert packages._fingerprint(pkg / "not-there.pdf") is None
+
+
+def test_an_intake_that_cannot_be_looked_at_is_not_made_anew(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taken for a reference that is free, what the requestor entered would be written over with an empty intake."""
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
+    stored = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    entered = {**json.loads(stored.read_text()), "delivery_schedule": "what the requestor entered"}
+    stored.write_text(json.dumps(entered))
+    fault = faults.fail(monkeypatch, "lstat", lambda p: p == stored)
+    got = client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    assert got.status_code == 503 and fault.calls == 1
+    assert got.json() == {"detail": "What is stored under that reference could not be read just now. Ask again shortly."}
+    assert json.loads(stored.read_text()) == entered
+    fault.over()
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is False
+    assert json.loads(stored.read_text())["delivery_schedule"] == "what the requestor entered"
+
+
+def test_a_leftover_package_that_cannot_be_looked_at_is_not_left_beside_a_new_intake(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taken for nothing there, the earlier intake's package would stay and be reported as the new intake's."""
+    pkg = _two_documents(temp_output_dir)
+    fault = faults.fail(monkeypatch, "lstat", lambda p: p == pkg)
+    got = client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    assert got.status_code == 503 and fault.calls >= 1
+    assert not (temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").exists()
+    assert (pkg / "igce.pdf").is_file()
+    fault.over()
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).json()["created"] is True
+    assert not pkg.exists()
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).json()["package"] is None
+
+
+def test_a_leftover_that_cannot_be_looked_at_once_the_lock_is_held_is_an_error_and_stays(
+    client: TestClient, on: None, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.routes import service
+
+    pkg = _two_documents(temp_output_dir)
+
+    def cannot_look(base: Path, package_id: str) -> bool:
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(service, "_is_package_dir", cannot_look)
+    got = client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    assert got.status_code == 503
+    assert got.json() == {"detail": "What is stored under that reference could not be read just now. Ask again shortly."}
+    assert (pkg / "igce.pdf").is_file() and not (temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").exists()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="before Python 3.13, Path.resolve() itself raises on such a link")
+def test_a_listed_document_that_is_a_link_leading_round_in_a_circle_makes_the_package_not_whole(
+    client: TestClient, on: None, temp_output_dir: Path
+) -> None:
+    """Nothing about it changes by asking again: a document that is not there, not one that cannot be read just now."""
+    client.post("/api/service/intakes", json=NEW, headers=TOKEN)
+    pkg = _two_documents(temp_output_dir)
+    (pkg / "igce.pdf").unlink()
+    (pkg / "igce.pdf").symlink_to(pkg / "igce.pdf")
+    _not_whole(client)
+    assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf", headers=TOKEN).status_code == 404

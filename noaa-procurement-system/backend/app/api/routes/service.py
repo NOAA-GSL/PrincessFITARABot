@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -26,7 +27,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
-from app.api.routes.packages import _is_package_dir, current_record, documents_for_zip, package_lock
+from app.api.routes.packages import NOT_THERE, _is_package_dir, current_record, documents_for_zip, package_lock
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
@@ -59,6 +60,7 @@ READINGS = 3
 # Added to what a generation found, when a ready package is reported as failed for want of a document it lists.
 NOT_READ = "A document of this package could not be read on the server; generate the package again if this persists."
 CANNOT_READ = "A document of this package could not be read just now. Ask again shortly."
+CANNOT_LOOK = "What is stored under that reference could not be read just now. Ask again shortly."
 
 
 # A shared secret shorter than this can be guessed; it is treated as not set at all.
@@ -239,7 +241,7 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     sessions_dir = output_dir / "sessions"
     now = datetime.now(UTC).isoformat()
     intake_id = body.external_ref
-    created = not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
+    created = not _name_is_taken(sessions_dir / f"intake-{intake_id}.json")
 
     # A reference that is already an intake is brought up to date only when the
     # workflow app made it, for the same owner (see _own_intake). Anything else
@@ -329,6 +331,25 @@ def _left_behind(intake_id: str) -> HTTPException:
     )
 
 
+def _name_is_taken(path: Path) -> bool:
+    """Whether the name is taken, by a file, a folder or a link, wherever a link leads.
+
+    Only the filesystem saying that there is nothing under the name makes it
+    free. When the name cannot be looked at just now the request ends with a
+    503: taken for free, an intake that is there would be written anew, and a
+    package left under the reference would stay and be reported as the new
+    intake's.
+    """
+    try:
+        os.lstat(path)
+    except NOT_THERE:
+        return False
+    except OSError as e:
+        logger.warning("service: a stored name could not be looked at (%s)", type(e).__name__)
+        raise HTTPException(status_code=503, detail=CANNOT_LOOK) from None
+    return True
+
+
 def _clear_leftover_package(intake_id: str, owner: str, settings: Settings) -> None:
     """Remove what an earlier intake of this id left at packages/pkg-{id}, when it is this owner's.
 
@@ -340,16 +361,21 @@ def _clear_leftover_package(intake_id: str, owner: str, settings: Settings) -> N
     output_dir = Path(settings.OUTPUT_DIR)
     package_id = f"pkg-{intake_id}"
     leftover = output_dir / "packages" / package_id
-    if not os.path.lexists(leftover):
+    if not _name_is_taken(leftover):
         return
     with package_lock(output_dir, package_id):
-        if not os.path.lexists(leftover):
+        if not _name_is_taken(leftover):
             return
         if identity.owner_of(identity.package_record(package_id, settings)) != owner:
             raise _left_behind(intake_id)
-        if _is_package_dir(output_dir, package_id):
+        try:
+            is_package, is_folder = _is_package_dir(output_dir, package_id), stat.S_ISDIR(os.lstat(leftover).st_mode)
+        except OSError as e:
+            logger.warning("service: a leftover package could not be looked at (%s)", type(e).__name__)
+            raise HTTPException(status_code=503, detail=CANNOT_LOOK) from None
+        if is_package:
             shutil.rmtree(leftover)
-        elif os.path.lexists(leftover) and (leftover.is_symlink() or not leftover.is_dir()):
+        elif not is_folder:
             leftover.unlink()               # a link or a stray file: the name goes, whatever it points at stays
 
 
@@ -419,13 +445,24 @@ def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict
     caller is told so with a 503 and is told nothing about the package,
     which is as it was. Reported as failed, a good package would be stored
     as failed by the workflow app because of one read that went wrong.
+    The same holds for the record itself, the note beside it and the files
+    the note speaks of (``packages.current_record``): one that cannot be
+    read just now is not a package that is not there.
     """
-    pkg, package_dir = _package(intake_id, intake, settings)
-    unread = False
+    package_dir = Path(settings.OUTPUT_DIR) / "packages" / f"pkg-{intake_id}"
+    pkg, known, unread = None, False, False
     for _ in range(READINGS):
+        unread = False
+        if not known:
+            try:
+                pkg, package_dir = _package(intake_id, intake, settings)
+            except OSError:
+                unread = True
+                continue
+            known = True
         if pkg is None or not _to_copy(pkg):
             return pkg, package_dir, []
-        whole, documents, unread = True, [], False
+        whole, documents = True, []
         try:
             listed, whole = _final_documents(pkg, package_dir, settings)
             for doc, path in listed:
@@ -434,9 +471,16 @@ def _one_reading(intake_id: str, intake: dict, settings: Settings) -> tuple[dict
                                   "file_size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
         except OSError:                 # also one removed since it was listed: the next reading finds it missing
             unread = True
-        before, (pkg, package_dir) = pkg, _package(intake_id, intake, settings)
+        before = pkg
+        try:
+            pkg, package_dir = _package(intake_id, intake, settings)
+        except OSError:
+            unread, known = True, False
+            continue
         if pkg == before and not unread:
             return (pkg, package_dir, documents) if whole else (_not_whole(pkg), package_dir, [])
+    if not known:
+        raise _cannot_read(intake_id)
     if pkg is not None and _to_copy(pkg):
         if unread:
             raise _cannot_read(intake_id)
@@ -484,7 +528,8 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
 
     A place that cannot be looked at for any other reason than its name
     raises the ``OSError``: whether the document is there is then not known
-    (see ``_one_reading``).
+    (see ``_one_reading``). "Not there" is taken only from the filesystem
+    saying so (``_is_a_file``).
     """
     listed = pkg.get("documents")
     if not isinstance(listed, list):
@@ -504,11 +549,13 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
             continue
         try:
             path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
-            there = path.parent == folder and path.name == name and path.is_file()
+            there = path.parent == folder and path.name == name and _is_a_file(path)
         except ValueError:                  # a NUL in the record
             continue
         except OSError as e:
-            if e.errno != errno.ENAMETOOLONG:   # an over-long name in the record is no file's name
+            # An over-long name in the record is no file's name, and a link that
+            # leads round in a circle leads to no file: now or at any later time.
+            if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
                 raise
             continue
         if there:
@@ -517,6 +564,21 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
     set_aside = {d["filename"] for d in complete} - {d["filename"] for d in documents_for_zip(complete)}
     said_to_be_here = {d["filename"] for d in named if _could_be_a_document(d["filename"])} - set_aside
     return out, said_to_be_here <= seen
+
+
+def _is_a_file(path: Path) -> bool:
+    """Whether there is a file at the path, links followed. Raises the ``OSError`` when that cannot be told.
+
+    Asked of the filesystem directly. ``Path.is_file()`` answers False to
+    every error from Python 3.13 on: a document on a disk or a network share
+    that answered with an error would be one that is missing, and its
+    package a failed one.
+    """
+    try:
+        found = os.stat(path)
+    except NOT_THERE:
+        return False
+    return stat.S_ISREG(found.st_mode)
 
 
 def _could_be_a_document(name: str) -> bool:
@@ -585,10 +647,10 @@ def document(intake_id: str, filename: str, settings: Settings = Depends(get_set
     intake = _own_intake(intake_id, settings)
     if intake is None:
         raise _no_intake(intake_id)
-    pkg, package_dir = _package(intake_id, intake, settings)
-    if pkg is None or not _to_copy(pkg):
-        raise HTTPException(status_code=404, detail="No package")
     try:
+        pkg, package_dir = _package(intake_id, intake, settings)
+        if pkg is None or not _to_copy(pkg):
+            raise HTTPException(status_code=404, detail="No package")
         listed, whole = _final_documents(pkg, package_dir, settings)
     except OSError:
         raise _cannot_read(intake_id) from None

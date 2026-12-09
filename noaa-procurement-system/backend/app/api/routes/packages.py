@@ -1,10 +1,12 @@
 """Package generation API endpoints."""
+import errno
 import fcntl
 import itertools
 import json
 import logging
 import os
 import shutil
+import stat
 import uuid
 import zipfile
 from collections.abc import Iterator
@@ -85,6 +87,29 @@ KEPT_WHEN_FAILED = (
 )
 # What a generation found out about its package, reported with it until the next one has ended.
 FOUND_AT_GENERATION = ("validation_issues", "validation_warnings")
+# The two answers of the filesystem that say there is nothing under a name. Every
+# other error says only that the name could not be looked at just now (the disk
+# or the network share answered with an error): what is there is then not known.
+# Asked with os.stat / os.lstat and never with Path.exists(), is_file() or
+# is_dir(), which from Python 3.13 on answer False to every error.
+NOT_THERE = (FileNotFoundError, NotADirectoryError)
+CANNOT_READ = "The package could not be read just now. Try again shortly."
+INTAKE_CANNOT_READ = "The intake could not be read just now. Try again shortly."
+
+
+def _is_there(path: Path) -> bool:
+    """Whether there is something under the path, links followed. Raises the ``OSError`` when that cannot be told."""
+    try:
+        os.stat(path)
+    except NOT_THERE:
+        return False
+    return True
+
+
+def cannot_read(package_id: str, error: OSError) -> HTTPException:
+    """The answer when a package's folder cannot be looked at just now: an error, and no word on the package."""
+    logger.warning("Package %s could not be read just now (%s)", package_id, type(error).__name__)
+    return HTTPException(status_code=503, detail=CANNOT_READ)
 
 
 @contextmanager
@@ -114,7 +139,7 @@ def _newest_change(folder: Path) -> float:
         for name in dirs + files:
             try:
                 newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
-            except OSError:
+            except NOT_THERE:           # gone since it was listed; one that cannot be looked at may be new
                 continue
     return newest
 
@@ -152,15 +177,17 @@ def _is_package_dir(base: Path, package_id: str) -> bool:
 
     Asked before anything is removed: the id must be one plain name, and the
     directory must not be "..", one of the dot-folders kept beside the packages,
-    or a link that leads somewhere else.
+    or a link that leads somewhere else. Raises the ``OSError`` when the
+    place cannot be looked at: that does not say that nothing is there.
     """
+    if not identity.package_name(package_id):
+        return False
     package_dir = base / "packages" / package_id
-    return (
-        identity.package_name(package_id)
-        and package_dir.is_dir()
-        and not package_dir.is_symlink()
-        and package_dir.resolve().parent == (base / "packages").resolve()
-    )
+    try:
+        found = os.lstat(package_dir)       # the name itself: a link is no directory, wherever it leads
+    except NOT_THERE:
+        return False
+    return stat.S_ISDIR(found.st_mode) and package_dir.resolve().parent == (base / "packages").resolve()
 
 
 @router.post("/packages/generate", response_model=PackageResponse)
@@ -236,9 +263,17 @@ def _publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
 
 
 def _read(path: Path) -> dict | None:
+    """The record in the file, or None when there is no file or it holds no record.
+
+    A file that is there and cannot be read just now raises the ``OSError``:
+    "no record" would say that there is no package, or that no generation
+    has left a note, and neither is known then.
+    """
     try:
         data = json.loads(path.read_text())
-    except (OSError, ValueError):
+    except (*NOT_THERE, IsADirectoryError):     # a folder under the name is no file, now or later
+        return None
+    except ValueError:                          # not JSON, or not text
         return None
     return data if isinstance(data, dict) else None
 
@@ -264,11 +299,12 @@ def _fingerprint(path: Path) -> list[int] | None:
 
     A file moved in by ``os.replace`` is another file: it has another inode,
     whatever its bytes and times. Size and time of writing are kept as well,
-    for a filesystem whose inode numbers say less.
+    for a filesystem whose inode numbers say less. A name that cannot be
+    looked at raises the ``OSError``: nothing is known about it then.
     """
     try:
         found = os.lstat(path)
-    except FileNotFoundError:
+    except NOT_THERE:
         return None
     return [found.st_ino, found.st_size, found.st_mtime_ns]
 
@@ -282,8 +318,12 @@ def _moved_in(package_dir: Path, pending: dict) -> bool:
     whether or not anything was heard from it again. Neither has anything
     been moved when the folder is a copy of the one the note was written in
     (see ``_is_a_copy``). Anything else counts as moved: a name that is not
-    as it was, one that cannot be looked at, and a note that says
+    as it was, one that could be no file's, and a note that says
     ``publishing`` without saying what was there.
+
+    A name that cannot be looked at just now raises the ``OSError``: whether
+    anything was moved is then not known, and "moved" would make a package
+    that is whole a failed one, in its record too once start-up settles it.
     """
     if pending.get("publishing") is not True:
         return False
@@ -292,7 +332,11 @@ def _moved_in(package_dir: Path, pending: dict) -> bool:
         return True
     try:
         found = {name: _fingerprint(package_dir / name) for name in before}
-    except (OSError, ValueError):
+    except ValueError:                      # a NUL in the note
+        return True
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG:   # an over-long name in the note is no file's name
+            raise
         return True
     if all(found[name] == was for name, was in before.items()):
         return False
@@ -402,6 +446,10 @@ def current_record(package_dir: Path) -> dict | None:
     Reads only. The note is read before the record: a generation that ends
     in between has then either left the record this note was waiting on, or
     put its own in place, which names the note as done.
+
+    Raises the ``OSError`` when the record, the note or a file the note
+    speaks of cannot be read just now. The caller then knows nothing about
+    the package, and must not answer as if there were none, or none ready.
     """
     pending = _pending_of(package_dir)
     record = _record_of(package_dir)
@@ -416,9 +464,15 @@ def _still_latest(package_dir: Path, generation: str, owner: str | None) -> dict
     someone else's by now, with a package of their own in this very folder.
     The note then carries another generation's token, or another owner, or
     is gone, and what this generation built is nobody's: it is thrown away.
-    Called holding the package's lock.
+    So it is when the note cannot be read just now: nothing then shows that
+    the package is still waiting for this generation, which publishes
+    nothing and records nothing. Called holding the package's lock.
     """
-    pending = _pending_of(package_dir)
+    try:
+        pending = _pending_of(package_dir)
+    except OSError as e:
+        logger.warning("Package %s: the note of its generation could not be read (%s)", package_dir.name, type(e).__name__)
+        return None
     if pending is None or pending["generation"] != generation or identity.owner_of(pending) != owner:
         return None
     return pending
@@ -481,11 +535,14 @@ def start_package(
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{request.intake_id}.json"
 
-    if not intake_file.exists():
-        raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}")
-
-    with open(intake_file, "r") as f:
-        intake_data = json.load(f)
+    try:
+        with open(intake_file, "r") as f:
+            intake_data = json.load(f)
+    except NOT_THERE:
+        raise HTTPException(status_code=404, detail=f"Intake not found: {request.intake_id}") from None
+    except OSError as e:                    # there, and cannot be read just now: not an intake that is gone
+        logger.warning("Intake %s could not be read just now (%s)", request.intake_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail=INTAKE_CANNOT_READ) from None
     migrate_intake(intake_data)
 
     # Prices come from the independent estimate, some of whose lines a person
@@ -561,7 +618,13 @@ def start_package(
         # is, record and all, and is served as before until this generation
         # has put its own in place. Only when nothing here is ready does the
         # record say "generating".
-        if prior is None or not _is_ready(_as_it_stands(prior, _pending_of(output_dir), output_dir)):
+        # A note, or a file it speaks of, that cannot be read just now leaves
+        # that open: nothing is written, and nothing is started.
+        try:
+            stays = prior is not None and _is_ready(_as_it_stands(prior, _pending_of(output_dir), output_dir))
+        except OSError as e:
+            raise cannot_read(package_id, e) from None
+        if not stays:
             json_file.write_atomic(output_dir / "package.json", package_data)
         # From here the package waits for this generation and for no other.
         json_file.write_atomic(output_dir / PENDING, pending)
@@ -690,7 +753,7 @@ def generate_package_documents(
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
             for doc in documents_for_zip(documents):
                 doc_path = staging / doc["filename"]
-                if doc_path.exists():
+                if _is_there(doc_path):
                     zf.write(doc_path, doc["filename"])
 
         # The records were made where the files were built; they are served from the package's folder.
@@ -764,8 +827,16 @@ def _record_failure(
         if _still_latest(output_dir, generation, owner) is None:
             logger.info("Package %s: a generation that was overtaken failed; nothing is recorded", package_id)
             return
-        earlier = _record_of(output_dir)
-        if not moved_in and earlier is not None and _is_ready(earlier):
+        try:
+            earlier = None if moved_in else _record_of(output_dir)
+        except OSError as e:
+            # Whether a package was ready here is not known: "failed" is not
+            # written over it. The note stays, and tells the attempt as one
+            # that did not finish once it is old (see _as_it_stands).
+            logger.warning("Package %s: its record could not be read, a failed generation is not recorded (%s)",
+                           package_id, type(e).__name__)
+            return
+        if earlier is not None and _is_ready(earlier):
             record = {**earlier, "last_attempt_failed": True, "last_attempt_at": datetime.now(UTC).isoformat(),
                       "last_attempt_error": str(error)}
         else:
@@ -780,11 +851,15 @@ def _record_failure(
 
 def create_document_record(file_path: Path, name: str, settings: Settings) -> dict:
     """Create a document record for the response."""
+    try:
+        size = os.stat(file_path).st_size
+    except NOT_THERE:
+        size = 0
     return {
         "name": name,
         "filename": file_path.name,
         "file_type": file_path.suffix[1:],
-        "file_size": file_path.stat().st_size if file_path.exists() else 0,
+        "file_size": size,
         "download_url": f"/api/files/{file_path.relative_to(settings.OUTPUT_DIR)}",
         "generated_at": datetime.now(UTC).isoformat(),
     }
@@ -810,7 +885,7 @@ def add_document_with_word_source(
     documents.append(create_document_record(primary_path, name, settings))
     if primary_path.suffix.lower() == ".pdf":
         docx_path = primary_path.with_suffix(".docx")
-        if docx_path.exists():
+        if _is_there(docx_path):
             documents.append(
                 create_document_record(docx_path, f"{name} (Word)", settings)
             )
@@ -918,15 +993,25 @@ async def list_packages(
 
     packages: list[PackageResponse] = []
     for pkg_dir in packages_dir.iterdir():
-        if not pkg_dir.is_dir() or not identity.package_name(pkg_dir.name):
+        if not identity.package_name(pkg_dir.name):
             continue
-        package_file = pkg_dir / "package.json"
-        if not package_file.exists():
+        try:
+            # A folder that cannot be looked at just now is passed over, as any
+            # package that cannot be read is below: the list is of the others.
+            if not stat.S_ISDIR(os.stat(pkg_dir).st_mode) or not _is_there(pkg_dir / "package.json"):
+                continue
+        except NOT_THERE:
+            continue
+        except OSError as e:
+            logger.warning("Skipping unreadable package %s (%s)", pkg_dir.name, type(e).__name__)
             continue
         if not identity.package_allowed(pkg_dir.name, user, settings):
             continue
         try:
-            pkg_data = current_record(pkg_dir)
+            try:
+                pkg_data = current_record(pkg_dir)
+            except OSError:
+                pkg_data = None             # cannot be read just now: passed over as well
             if pkg_data is None:
                 raise KeyError("no record that can be read")  # noqa: TRY301 - skipped and logged as the others are
             intake = _read_intake(pkg_data, base)
@@ -967,10 +1052,11 @@ def get_package(
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     package_file = package_dir / "package.json"
 
-    if not package_file.exists():
-        raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
-
-    pkg_data = current_record(package_dir)
+    # A record that cannot be read just now is not a package that is not there.
+    try:
+        pkg_data = current_record(package_dir) if _is_there(package_file) else None
+    except OSError as e:
+        raise cannot_read(package_id, e) from None
     if pkg_data is None:
         raise HTTPException(status_code=404, detail=f"Package not found: {package_id}")
 
@@ -1009,7 +1095,14 @@ def delete_package(
     # Everything below removes files. An id that could be no package's is not repeated.
     if not identity.package_name(package_id):
         raise HTTPException(status_code=404, detail="Package not found")
-    if not _is_package_dir(base, package_id):
+
+    def is_there() -> bool:
+        try:
+            return _is_package_dir(base, package_id)
+        except OSError as e:                # not known just now: neither removed nor said to be gone
+            raise cannot_read(package_id, e) from None
+
+    if not is_there():
         raise HTTPException(status_code=404, detail=not_found)
     identity.guard_package(package_id, user, settings, not_found)
 
@@ -1017,7 +1110,7 @@ def delete_package(
         # Asked again now that nothing can change under it: while this request
         # waited, the package may have been removed, or moved aside for someone
         # else whose package is the one in this folder now.
-        if not _is_package_dir(base, package_id):
+        if not is_there():
             raise HTTPException(status_code=404, detail=not_found)
         identity.guard_package(package_id, user, settings, not_found)
 
@@ -1100,9 +1193,14 @@ async def download_package(
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     zip_path = package_dir / f"{package_id}.zip"
 
-    if not zip_path.exists():
-        raise HTTPException(status_code=404, detail=not_found)
-    record = current_record(package_dir)
+    # What cannot be read just now is neither a ZIP that is not there nor a
+    # package without a record, whose ZIP would be served.
+    try:
+        if not _is_there(zip_path):
+            raise HTTPException(status_code=404, detail=not_found)
+        record = current_record(package_dir)
+    except OSError as e:
+        raise cannot_read(package_id, e) from None
     if record is not None and not _is_ready(record):
         raise HTTPException(status_code=404, detail=not_found)
 
