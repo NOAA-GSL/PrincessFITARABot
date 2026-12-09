@@ -103,3 +103,84 @@ def test_an_administrator_still_reaches_a_document_of_a_package_that_was_moved_a
     admin = {"X-User": "admin@noaa.gov"}
     assert client.get(f"/api/files/packages/.replaced/{aside.name}/doc.pdf", headers=admin).content == b"theirs"
     assert client.get(f"/api/files/packages/.replaced/{aside.name}/package.json", headers=admin).status_code == 404
+
+
+# ── a package's files are served only while its record says it is ready ─────
+
+def _a_package(temp_output_dir: Path, status: object) -> Path:
+    pkg = temp_output_dir / "packages" / "pkg-PR-1"
+    (pkg / "deeper").mkdir(parents=True)
+    (pkg / "IGCE.xlsx").write_bytes(b"a document")
+    (pkg / "pkg-PR-1.zip").write_bytes(b"the documents")
+    (pkg / "deeper" / "doc.pdf").write_bytes(b"a document")
+    (pkg / "package.json").write_text(json.dumps({**RECORD, "status": status}))
+    return pkg
+
+
+IN_A_PACKAGE = ["IGCE.xlsx", "pkg-PR-1.zip", "deeper/doc.pdf"]
+
+
+@pytest.mark.parametrize("who", [None, "ann@noaa.gov", "admin@noaa.gov"], ids=["sign-in off", "its owner", "an administrator"])
+@pytest.mark.parametrize("status", ["failed", "generating", "pending", None, 7])
+def test_the_files_of_a_package_that_is_not_ready_are_not_served(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, who: str | None, status: object
+) -> None:
+    """After a publish that failed part-way the folder holds files of two generations: none of them is a document."""
+    headers = {}
+    if who is not None:
+        monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+        monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
+        headers = {"X-User": who}
+    _a_package(temp_output_dir, status)
+    missing = client.get("/api/files/packages/pkg-PR-1/not-there.pdf", headers=headers)
+    assert missing.status_code == 404
+    for name in IN_A_PACKAGE:
+        r = client.get(f"/api/files/packages/pkg-PR-1/{name}", headers=headers)
+        assert (r.status_code, r.json()) == (404, missing.json()), name
+
+
+@pytest.mark.parametrize("status", ["completed", "validated"])
+def test_the_files_of_a_ready_package_are_served_and_only_to_those_who_may_see_it(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    pkg = _a_package(temp_output_dir, status)
+    for name in IN_A_PACKAGE:
+        assert client.get(f"/api/files/packages/pkg-PR-1/{name}").content == (pkg / name).read_bytes()
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+    monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
+    for name in IN_A_PACKAGE:
+        for allowed in ("ann@noaa.gov", "admin@noaa.gov"):
+            assert client.get(f"/api/files/packages/pkg-PR-1/{name}", headers={"X-User": allowed}).status_code == 200
+        assert client.get(f"/api/files/packages/pkg-PR-1/{name}", headers={"X-User": "bob@noaa.gov"}).status_code == 404
+
+
+def test_what_is_not_in_a_package_is_served_whatever_a_record_nearby_says(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a package's own folder is judged by its record: other files, and a folder with no record, as before."""
+    _a_package(temp_output_dir, "failed")
+    (temp_output_dir / "packages" / "loose.pdf").write_bytes(b"loose")
+    (temp_output_dir / "quotes").mkdir()
+    (temp_output_dir / "quotes" / "quote.pdf").write_bytes(b"a quote")
+    (temp_output_dir / "quotes" / "package.json").write_text(json.dumps({**RECORD, "status": "failed"}))
+    bare = temp_output_dir / "packages" / "pkg-PR-2"
+    bare.mkdir()
+    (bare / "IGCE.xlsx").write_bytes(b"no record beside it")
+    broken = temp_output_dir / "packages" / "pkg-PR-3"
+    broken.mkdir()
+    (broken / "IGCE.xlsx").write_bytes(b"a record that cannot be read")
+    (broken / "package.json").write_text("{not json")
+    aside = temp_output_dir / "packages" / ".replaced" / "pkg-PR-1-20261208T000000000000Z"
+    aside.mkdir(parents=True)
+    (aside / "doc.pdf").write_bytes(b"theirs")
+    (aside / "package.json").write_text(json.dumps({**RECORD, "status": "failed"}))
+    served = {"packages/loose.pdf": b"loose", "quotes/quote.pdf": b"a quote",
+              "packages/pkg-PR-2/IGCE.xlsx": b"no record beside it",
+              "packages/pkg-PR-3/IGCE.xlsx": b"a record that cannot be read",
+              f"packages/.replaced/{aside.name}/doc.pdf": b"theirs"}
+    for path, content in served.items():
+        assert client.get(f"/api/files/{path}").content == content, path
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", "X-User")
+    monkeypatch.setattr(get_settings(), "ADMIN_EMAILS", ["admin@noaa.gov"])
+    for path, content in served.items():
+        assert client.get(f"/api/files/{path}", headers={"X-User": "admin@noaa.gov"}).content == content, path

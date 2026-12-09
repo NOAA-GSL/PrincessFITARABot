@@ -12,6 +12,10 @@ F8: the ZIP is served only for a package that is ready as it stands.
 G1: a publish that has moved nothing leaves the earlier package the package,
 also when its note outlives it: the note says what stood in the folder before
 the first move, so "nothing moved yet" is told from "moved part-way".
+G4: a publish under way over a ready package reads as that package being
+generated again, before and after its first move.
+G2: a file in a package's folder is served at its own address only while the
+package is ready as it stands, like the ZIP.
 
 The interleavings are real ones, made as in
 ``test_generation_belongs_to_its_request`` and with its stand-in form filler.
@@ -541,3 +545,74 @@ def test_a_publish_of_a_first_generation_is_not_a_package_being_generated_again(
     monkeypatch.setattr(os, "replace", real)
     assert during["status"] == "generating" and during["ready"] is False and during["regenerating"] is False
     assert shown["status"] == "generating" and shown["regenerating"] is False
+
+
+# ── G2: the files route serves a package's files only while it is ready ─────
+
+def _no_file(client: TestClient, pkg: Path) -> bool:
+    """Whether every file in the folder is refused at its own address, exactly as one that is not there."""
+    missing = client.get(f"/api/files/packages/{pkg.name}/not-there.pdf", headers=ANN)
+    answers = [client.get(f"/api/files/packages/{pkg.name}/{name}", headers=ANN) for name in _names(pkg)]
+    return missing.status_code == 404 and len(answers) > 2 and all(
+        (got.status_code, got.json()) == (404, missing.json()) for got in answers)
+
+
+def _files_served(client: TestClient, pkg: Path) -> dict[str, bytes]:
+    return {name: client.get(f"/api/files/packages/{pkg.name}/{name}", headers=ANN).content
+            for name in _names(pkg) if name not in ("package.json", ".pending.json")}
+
+
+def test_no_file_is_served_at_its_address_after_a_publish_that_failed_part_way(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    pkg = _pkg(out)
+    first = {name: content for name, content in _snapshot(pkg).items() if name != "package.json"}
+    assert _files_served(client, pkg) == first
+    real, moved = os.replace, []
+
+    def fails_at_the_second_file(src: object, dst: object, **kwargs: object) -> None:
+        if Path(str(dst)).parent == pkg and ".building" in Path(str(src)).parts:
+            moved.append(Path(str(dst)).name)
+            if len(moved) == 2:
+                raise OSError(5, "Input/output error")
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fails_at_the_second_file)
+    assert _generate(client, ANN).status_code == 200
+    monkeypatch.setattr(os, "replace", real)
+    assert _record(pkg)["status"] == "failed" and (pkg / "pkg-PR-9.zip").is_file() and (pkg / "IGCE-PR-9.xlsx").is_file()
+    assert _no_file(client, pkg)
+
+    assert _generate(client, ANN).status_code == 200
+    served = _files_served(client, pkg)
+    assert served == {name: content for name, content in _snapshot(pkg).items() if name != "package.json"}
+    assert served != first
+
+
+def test_no_file_is_served_at_its_address_while_a_publish_that_died_part_way_is_all_there_is(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    pkg = _pkg(out)
+    _killed_during(out, ANN, monkeypatch=monkeypatch)
+    assert _record(pkg)["status"] == "completed" and (pkg / "pkg-PR-9.zip").is_file()
+    assert _no_file(client, pkg)
+    _age(pkg, LONG_AGO)
+    assert _no_file(client, pkg)
+
+
+def test_the_files_of_the_earlier_package_are_served_while_it_is_generated_again_and_after_that_fails(
+    client: TestClient, out: Path  # noqa: F811
+) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    pkg = _pkg(out)
+    earlier = {name: content for name, content in _snapshot(pkg).items() if name != "package.json"}
+    running = _Held(ANN, fails=True)
+    assert _files_served(client, pkg) == earlier
+    running.finish()
+    assert _record(pkg)["last_attempt_failed"] is True and _files_served(client, pkg) == earlier
+    assert client.get("/api/files/packages/pkg-PR-9/IGCE-PR-9.xlsx", headers=BOB).status_code == 404
