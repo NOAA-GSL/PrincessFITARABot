@@ -10,7 +10,8 @@ the whole run reported as failed.
 The time limit is shared out (see READ_BY, SEARCH_BY, FORMS_BY), so that
 the run ends inside it with whatever it has. It is counted from the moment
 the preparation was asked for: past it, a reader is told the run is lost
-(app.preparation.models.Preparation.is_stale).
+(app.preparation.models.Preparation.is_stale). A run that starts too late
+to read the purchase in its share of the time begins nothing.
 
 The run writes its result once, at the end, and only while it is still the
 preparation's current run: a newer request replaces it, as research runs are
@@ -19,15 +20,24 @@ only while it holds the preparation's lock and has found itself still the
 current run (app.preparation.store.if_current): a newer request, or the
 removal of the intake, comes wholly before such a change or wholly after,
 so an intake removed meanwhile, or its number given to someone else, is
-left alone.
+left alone. The forms are asked for under the run's id, and the package code
+starts and publishes them only while the run is still the current one, with
+the same lock held (app.api.routes.packages.start_package): forms that are
+ready after a newer request are not published.
+
+What the run does with files, and the forms, runs on worker threads of the
+run's own (see THREAD_NAME), not on those the model and search calls use.
 
 Nothing a model wrote is logged here: errors by their type, the rest by
 counts.
 """
 import asyncio
+import inspect
 import logging
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -49,6 +59,7 @@ from app.preparation import itemise, mandatory, reading, reasonable, store, vend
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome, is_error
 from app.preparation.models import (
     NO_SEARCH,
+    PARTLY_TIMED_OUT,
     STOPPED,
     TIMED_OUT,
     UNREACHABLE,
@@ -71,6 +82,7 @@ SCHEMA = 1
 # whatever the first two left. Step 7 cannot be interrupted once it has
 # begun (it runs in a worker thread), so it gets its own share and the run
 # does not wait for it beyond that. The rest is for storing the result.
+# A run that starts after READ_BY has passed begins nothing (see run).
 READ_BY = 0.35
 SEARCH_BY = 0.80
 FORMS_BY = 0.95
@@ -90,6 +102,22 @@ MAX_FLAG_TEXT = 500
 MAX_ITEM_IN_NOTE = 80
 MAX_LABEL_IN_FLAG = 300
 MAX_MODEL_NAME = 100
+# More items than this without a price (or with one from a source that is no
+# row) are said in one note, by their place in the item list: the workflow
+# app shows a limited number of flags, and cuts the last ones.
+MAX_ITEM_NOTES = 3
+
+# Worker threads of the run's own. Model and search calls run on asyncio's
+# default executor (app.llm.gemini), which has few threads on a small
+# container: a handful of hung calls fill it. What the run does with files,
+# and the forms, must not wait behind them, or a run that has its answers
+# would be stored late or not at all. So both have threads of their own: a
+# few for the short work on the stores, fewer for the forms, which take
+# long. Forms asked for while every forms thread is busy wait their turn,
+# and are given up, as having had no time, when it does not come (see _forms).
+THREAD_NAME = "preparation"
+STORE_THREADS = 4
+FORMS_THREADS = 2
 
 # Note flags: sentences a requestor reads in the workflow app.
 ITEMS_GUESSED = ("The items could not be read from the request; the whole request is listed as one "
@@ -118,6 +146,14 @@ NOT_PRICED = ('The price research for "{item}" failed or did not finish, so it h
               "Add one in the workflow app.")
 UNLISTED = ('A price for "{item}" came from a source whose web address could not be used. That source is '
             "not among the price sources, but the item's unit price counts its price: check the unit price.")
+# The same three for many items at once; {numbers} counts from the top of the item list.
+MANY_NO_PRICE = ("No price was found for {count} of the {total} items: items {numbers}, counted from the top of "
+                 "the item list. Add prices in the workflow app.")
+MANY_NOT_PRICED = ("The price research failed or did not finish for {count} of the {total} items, so they have no "
+                   "price: items {numbers}, counted from the top of the item list. Add prices in the workflow app.")
+MANY_UNLISTED = ("For {count} of the {total} items a price came from a source whose web address could not be "
+                 "used: items {numbers}, counted from the top of the item list. Those sources are not among the "
+                 "price sources, but the unit prices count their prices: check the unit prices.")
 MANY_PARTIAL = ("{count} sources priced only some of the items; each says so in the price sources, and "
                 "none was compared with the others.")
 TOO_MANY_ROWS = "{found} price sources were found; only {kept} are listed."
@@ -134,6 +170,8 @@ STATEMENT_TOO_LONG = ("Prices were found, but the statement of why the price is 
 NO_PACKAGE = ("No forms were generated because an item has no price. Add a price in the workflow app, "
               "or finish the package in PrincessFITARABot's wizard.")
 OLD_PACKAGE = "Forms generated earlier are still stored; they may not match these answers."
+OTHER_FORMS = ("Forms that this preparation did not ask for were being generated when it ended. If a package "
+               "appears from them, it may not match these answers.")
 FORMS_FAILED = "The forms could not be generated. Generate them in PrincessFITARABot's wizard."
 FORMS_NO_TIME = ("There was no time left to generate the forms. Generate them in PrincessFITARABot's "
                  "wizard, or ask the agent to prepare the request again.")
@@ -179,8 +217,8 @@ class _Run:
     reasons: dict[str, str] = field(default_factory=dict)
     sources: list[dict[str, str]] = field(default_factory=list)
     flags: list[dict[str, str]] = field(default_factory=list)
-    # Whether the run stopped a step itself, for want of time.
-    cut: bool = False
+    # The steps the run stopped itself, for want of time.
+    cut: set[StepName] = field(default_factory=set)
 
     def time_left(self, by: float = 1.0) -> float:
         """Seconds until the share ``by`` of the time limit has passed; never less than nothing."""
@@ -213,20 +251,39 @@ def _item(line: EstimateLine) -> str:
     return clean(line.description, MAX_ITEM_IN_NOTE, normalise=False)
 
 
-def _mine(run: _Run) -> bool:
-    current = store.load(run.output_dir, run.intake_id)
-    return current is not None and current.run_id == run.run_id
+# ── Worker threads ───────────────────────────────────────────────────────────
+_STORE, _FORMS = "store", "forms"
+_pools: dict[str, ThreadPoolExecutor] = {}
+_pools_lock = threading.Lock()
 
 
-async def _still_mine(run: _Run) -> None:
-    """Raise unless this run is still the preparation's own.
+def _pool(kind: str) -> ThreadPoolExecutor:
+    """The run's threads for work on the stores, or for the forms. Started when first needed."""
+    with _pools_lock:
+        pool = _pools.get(kind)
+        if pool is None:
+            pool = _pools[kind] = ThreadPoolExecutor(
+                max_workers=STORE_THREADS if kind == _STORE else FORMS_THREADS,
+                thread_name_prefix=f"{THREAD_NAME}-{kind}")
+        return pool
 
-    Asked before the run changes anything that is not its own record: the
-    intake, the estimate, the package. Removing an intake removes its
-    preparation, and a new request gives it another run.
+
+def shut_down() -> None:
+    """End the run's worker threads. Blocks until work under way has ended; work still waiting is dropped.
+
+    Called when the application stops, so that forms being made are
+    finished and published whole. A run that comes later starts new threads.
     """
-    if not await asyncio.to_thread(_mine, run):
-        raise _Superseded
+    with _pools_lock:
+        pools = list(_pools.values())
+        _pools.clear()
+    for pool in pools:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+async def _in_thread(fn: Callable[..., T], *args: object) -> T:
+    """Call ``fn`` on one of the run's own threads for work on the stores."""
+    return await asyncio.get_running_loop().run_in_executor(_pool(_STORE), partial(fn, *args))
 
 
 async def _if_mine(run: _Run, fn: Callable[..., T], *args: object) -> T:
@@ -240,7 +297,7 @@ async def _if_mine(run: _Run, fn: Callable[..., T], *args: object) -> T:
     Raises ``_Superseded`` without calling ``fn`` when the run is not current.
     """
     try:
-        return await asyncio.to_thread(store.if_current, run.output_dir, run.intake_id, run.run_id, partial(fn, *args))
+        return await _in_thread(store.if_current, run.output_dir, run.intake_id, run.run_id, partial(fn, *args))
     except store.NotCurrentError:
         raise _Superseded from None
 
@@ -254,7 +311,7 @@ async def _itemise(run: _Run) -> itemise.ItemiseResult:
     try:
         found = await asyncio.wait_for(itemise.itemise(run.provider, run.brief.what, most), run.time_left(READ_BY))
     except TimeoutError as e:
-        run.cut = True
+        run.cut.add("itemise")
         found = itemise.ItemiseResult(itemise.fallback(run.brief.what), error_outcome(e), 1)
     run.end(record, found.outcome)
     return found
@@ -266,7 +323,7 @@ async def _read(run: _Run) -> reading.ReadResult:
     try:
         read = await asyncio.wait_for(reading.read_purchase(run.provider, run.brief), run.time_left(READ_BY))
     except TimeoutError as e:
-        run.cut = True
+        run.cut.add("read")
         read = reading.ReadResult(None, error_outcome(e), *reading.classifier_kind(run.brief.what))
     run.end(record, read.outcome)
     return read
@@ -459,14 +516,14 @@ async def _research(run: _Run, record: StepRecord, lines: list[EstimateLine], st
             run.time_left(SEARCH_BY),
         )
     except TimeoutError as e:
-        run.cut = True
+        run.cut.add("research")
         stopped = error_outcome(e)
     except Exception as e:
         # Type only: the text of an error can echo a prompt.
         logger.warning("Price research for a preparation failed: %s", type(e).__name__)
         stopped = error_outcome(e)
     try:
-        stored = await asyncio.to_thread(_settle_research, run.output_dir, run.intake_id, research_run_id)
+        stored = await _in_thread(_settle_research, run.output_dir, run.intake_id, research_run_id)
     except Exception as e:
         logger.warning("The estimate of a preparation could not be read: %s", type(e).__name__)
         stored, stopped = [], stopped or error_outcome(e)
@@ -520,7 +577,7 @@ async def _mandatory(run: _Run, record: StepRecord, found: reading.Reading | Non
     except TimeoutError as e:
         checked = _not_checked(found, error_outcome(e))
     if checked.cut:
-        run.cut = True
+        run.cut.add("mandatory")
     run.end(record, checked.outcome)
     return checked
 
@@ -576,54 +633,123 @@ def _apply_prices(run: _Run, lines: list[EstimateLine], rows: list[vendor.PriceR
     run.sources = vendor.cited_sources(lines, checked.findings)[:MAX_SOURCES]
 
 
+def _numbers(numbers: list[int]) -> str:
+    """ "2", "2 and 5", "2, 5 and 7". """
+    said = [str(number) for number in numbers]
+    return said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
+
+
+def _note_items(run: _Run, lines: list[EstimateLine]) -> None:
+    """A note for each item left without a price, and for each whose price counts a source that is no row.
+
+    In the order of the items. When more than MAX_ITEM_NOTES items would
+    get the same note, one note says it for all of them, by their place in
+    the item list, where the first of them would have stood.
+    """
+    kinds = {NO_PRICE: MANY_NO_PRICE, NOT_PRICED: MANY_NOT_PRICED, UNLISTED: MANY_UNLISTED}
+    found: dict[str, list[int]] = {kind: [] for kind in kinds}
+    for number, line in enumerate(lines, start=1):
+        if not vendor.item_answer(line)["unit_price"]:
+            found[NO_PRICE if line.research_status == "done" else NOT_PRICED].append(number)
+        if any(_is_unlisted(source) for source in line.sources):
+            found[UNLISTED].append(number)
+    for number, line in enumerate(lines, start=1):
+        for kind, many in kinds.items():
+            if number not in found[kind]:
+                continue
+            if len(found[kind]) <= MAX_ITEM_NOTES:
+                run.note(kind.format(item=_item(line)))
+            elif number == found[kind][0]:
+                run.note(many.format(count=len(found[kind]), total=len(lines), numbers=_numbers(found[kind])))
+
+
+def _why_failed(run: _Run) -> str:
+    """The message when every step that needs the model ended in an error: by how each of them ended.
+
+    A step the run stopped itself ran out of time; any other could not
+    reach the agent. Some of each is said as that, not as either alone.
+    """
+    late = [step in run.cut for step in _MODEL_STEPS]
+    if all(late):
+        return TIMED_OUT
+    return PARTLY_TIMED_OUT if any(late) else UNREACHABLE
+
+
 # ── Step 7 ───────────────────────────────────────────────────────────────────
 def _package_dir(output_dir: Path, intake_id: str) -> Path:
     return Path(output_dir) / "packages" / f"pkg-{intake_id}"
 
 
-def _earlier_forms(output_dir: Path, intake_id: str) -> bool:
-    """Whether a package that can be used is stored for the intake."""
+def _other_forms(run: _Run) -> tuple[bool, bool]:
+    """Whether a package that can be used is stored, and whether forms this run did not ask for are being generated.
+
+    The second is said of a generation under way whose note names another
+    preparation's run, or none (a person asked for it): not of this run's
+    own, which it says itself was not waited for. The package code does not
+    publish an earlier run's forms once this run is the current one, so
+    nothing is said about whether such forms will appear.
+    """
+    package_dir = _package_dir(run.output_dir, run.intake_id)
     try:
-        record = packages_route.current_record(_package_dir(output_dir, intake_id))
+        # The note first, as the package code reads the two (see its current_record).
+        waiting_for = packages_route._pending_of(package_dir)
+        record = packages_route.current_record(package_dir)
     except Exception:
-        return False
-    return record is not None and record.get("status") in packages_route.READY
+        return False, False
+    if record is None:
+        return False, False
+    stored = record.get("status") in packages_route.READY
+    under_way = record.get("regenerating") is True or record.get("status") == PackageStatus.GENERATING.value
+    mine = waiting_for is not None and waiting_for.get("preparation") == run.run_id
+    return stored, under_way and not mine
 
 
-def _generate(intake_id: str) -> None:
+def _generate(intake_id: str, run_id: str) -> str:
     """Start a package for the intake and make its documents, here and now. Blocks; raises what they raise.
 
     As the service API does it: nobody is signed in, and the package is the
     intake's owner's. ``start_package`` queues the documents as a background
     task of a request; there is no request here, so it is run at once.
+
+    The package is asked for under this run's id: it is started only while
+    the run is the preparation's current one (else NotCurrentError, and
+    nothing was started), and published only while it still is. Returns the
+    token of the generation it started, which a package it completed carries.
     """
     tasks = BackgroundTasks()
-    packages_route.start_package(PackageGenerateRequest(intake_id=intake_id), tasks, get_settings())
-    for task in tasks.tasks:
-        task.func(*task.args, **task.kwargs)
+    packages_route.start_package(PackageGenerateRequest(intake_id=intake_id), tasks, get_settings(),
+                                 preparation_run=run_id)
+    [task] = tasks.tasks
+    token = inspect.signature(task.func).bind(*task.args, **task.kwargs).arguments["generation"]
+    task.func(*task.args, **task.kwargs)
+    return token
 
 
-def _generated_since(output_dir: Path, intake_id: str, began: datetime) -> dict | None:
-    """The package's record when it was completed after ``began``, else None.
+def _made_by(output_dir: Path, intake_id: str, token: str) -> dict | None:
+    """The package's record when it is the one this generation completed, else None.
 
     A generation that failed, or was overtaken, leaves an earlier package
-    in place, still marked completed: only one completed since this step
-    began holds this run's forms.
+    in place, still marked completed, and another generation may complete
+    one meanwhile: only the record that carries this generation's token
+    holds this run's forms.
     """
     record = packages_route.current_record(_package_dir(output_dir, intake_id))
-    if record is None or record.get("status") != PackageStatus.COMPLETED.value:
+    if record is None or record.get("status") != PackageStatus.COMPLETED.value or record.get("generation") != token:
         return None
+    return record
+
+
+def _ended_late(left: threading.Event, build: "Future[str]") -> None:
+    """Log how a build ended that the run had stopped waiting for. By type: an error's text is not logged."""
+    if left.is_set() and not build.cancelled() and build.exception() is not None:
+        logger.warning("Forms for a preparation failed after it ended: %s", type(build.exception()).__name__)
+
+
+def _tell(loop: asyncio.AbstractEventLoop, ended: asyncio.Event, build: "Future[str]") -> None:
     try:
-        completed = datetime.fromisoformat(record.get("completed_at"))
-    except (TypeError, ValueError):
-        return None
-    return record if completed >= began else None
-
-
-def _ended_late(generation: "asyncio.Future[None]") -> None:
-    """Log how a generation ended that the run had stopped waiting for. By type: an error's text is not logged."""
-    if not generation.cancelled() and generation.exception() is not None:
-        logger.warning("Forms for a preparation failed after it ended: %s", type(generation.exception()).__name__)
+        loop.call_soon_threadsafe(ended.set)
+    except RuntimeError:
+        pass            # the loop is gone, and nobody is waiting
 
 
 async def _forms(run: _Run) -> str:
@@ -631,7 +757,7 @@ async def _forms(run: _Run) -> str:
 
     ``output_dir`` must be the configured one: the generator reads the setting.
     """
-    estimate = await asyncio.to_thread(estimate_store.load, run.output_dir, run.intake_id)
+    estimate = await _in_thread(estimate_store.load, run.output_dir, run.intake_id)
     if estimate is None or not EstimateResponse.from_estimate(estimate).ready:
         run.note(NO_PACKAGE)
         return SKIPPED
@@ -639,24 +765,37 @@ async def _forms(run: _Run) -> str:
     if wait <= 0:
         run.note(FORMS_NO_TIME)
         return SKIPPED
-    await _still_mine(run)
-    began = datetime.now(UTC)
-    # Generation blocks and cannot be interrupted, so it runs in a worker
-    # thread and is waited for only as long as the time limit allows:
-    # shielded, it then carries on by itself and the package appears later.
-    generation = asyncio.get_running_loop().run_in_executor(None, _generate, run.intake_id)
+    # Generation blocks and cannot be interrupted, so it runs on a thread of
+    # its own kind and is waited for only as long as the time limit allows.
+    # It is not tied to this task: once begun it carries on by itself, the
+    # package appears later, and how it ended is logged whoever is still
+    # waiting (the callback is there from the start).
+    ended, left = asyncio.Event(), threading.Event()
+    build = _pool(_FORMS).submit(_generate, run.intake_id, run.run_id)
+    build.add_done_callback(partial(_ended_late, left))
+    build.add_done_callback(partial(_tell, asyncio.get_running_loop(), ended))
     try:
-        await asyncio.wait_for(asyncio.shield(generation), wait)
+        await asyncio.wait_for(ended.wait(), wait)
     except TimeoutError as e:
-        run.cut = True
-        generation.add_done_callback(_ended_late)
-        run.note(FORMS_UNFINISHED)
-        return error_outcome(e)
+        if not build.done():
+            left.set()
+            # A build no thread had taken up yet is withdrawn: nothing was generated, and nothing will be.
+            run.note(FORMS_NO_TIME if build.cancel() else FORMS_UNFINISHED)
+            return error_outcome(e)
+    except BaseException:
+        # The run itself is being stopped: a build not begun is withdrawn, one under way is left to end.
+        left.set()
+        build.cancel()
+        raise
+    try:
+        token = build.result()
+    except store.NotCurrentError:
+        raise _Superseded from None
     except Exception as e:
         logger.warning("Forms for a preparation failed: %s", type(e).__name__)
         run.note(FORMS_FAILED)
         return error_outcome(e)
-    record = await asyncio.to_thread(_generated_since, run.output_dir, run.intake_id, began)
+    record = await _in_thread(_made_by, run.output_dir, run.intake_id, token)
     if record is None:
         run.note(FORMS_FAILED)
         return "error:PackageFailed"
@@ -669,9 +808,14 @@ async def _forms_step(run: _Run) -> None:
     record = run.begin("forms")
     outcome = await _forms(run)
     run.end(record, outcome)
-    # Whatever stopped this run's forms, an earlier package may still be there.
-    if outcome != OK and await asyncio.to_thread(_earlier_forms, run.output_dir, run.intake_id):
-        run.note(OLD_PACKAGE)
+    if outcome != OK:
+        # Whatever stopped this run's forms, an earlier package may still be
+        # there, and forms asked for elsewhere may be on their way.
+        stored, others = await _in_thread(_other_forms, run)
+        if stored:
+            run.note(OLD_PACKAGE)
+        if others:
+            run.note(OTHER_FORMS)
 
 
 def _result(run: _Run) -> dict[str, Any]:
@@ -711,17 +855,12 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     finally:
         for search in searches:
             search.cancel()
-    for line in lines:
-        if not vendor.item_answer(line)["unit_price"]:
-            searched = line.research_status == "done"
-            run.note((NO_PRICE if searched else NOT_PRICED).format(item=_item(line)))
-        if any(_is_unlisted(source) for source in line.sources):
-            run.note(UNLISTED.format(item=_item(line)))
+    _note_items(run, lines)
     for text in checked.notes:
         run.note(text)
 
     if all(is_error(run.outcome(step)) for step in _MODEL_STEPS):
-        raise _Failed(TIMED_OUT if run.cut else UNREACHABLE)
+        raise _Failed(_why_failed(run))
 
     # 5. Suggest a vendor (no model). The rows are built from the findings of
     # the same check whose sentences step 6 is given.
@@ -776,11 +915,15 @@ def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecor
 
 
 def _age(preparation: Preparation, limit: float) -> float:
-    """How long ago the preparation was asked for, in seconds: from nothing to the whole time limit."""
+    """How long ago the preparation was asked for, in seconds: from nothing to the whole time limit.
+
+    A time that cannot be read is the whole limit ago: nothing says the run
+    has any time left, and a reader is told the same (Preparation.is_stale).
+    """
     try:
         asked = datetime.fromisoformat(preparation.started_at)
     except ValueError:
-        return 0.0
+        return max(limit, 0.0)
     if asked.tzinfo is None:
         asked = asked.replace(tzinfo=UTC)
     return min(max((datetime.now(UTC) - asked).total_seconds(), 0.0), max(limit, 0.0))
@@ -790,25 +933,41 @@ async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> No
     """Prepare the purchase and store the outcome. Never raises: it runs as a background task.
 
     The preparation must be stored already, pending, under ``run_id``: a
-    run that does not find it so does nothing.
+    run that does not find it so does nothing. One that starts when its
+    share of the time for reading the purchase has already passed begins
+    nothing, and says that it ran out of time.
     """
     output_dir = Path(output_dir)
     try:
         limit = float(get_settings().PREPARATION_TIMEOUT_SECONDS)
-        current = await asyncio.to_thread(store.load, output_dir, intake_id)
-        if current is None or current.run_id != run_id:
+        current = await _in_thread(store.load, output_dir, intake_id)
+        if current is None or current.run_id != run_id or current.status != "pending":
             return
         began = time.monotonic() - _age(current, limit)
-        provider = get_provider()
-        if provider is None or not provider.supports_search:
-            await asyncio.to_thread(_finish, output_dir, intake_id, run_id, [], None, NO_SEARCH)
+        message: str | None = None
+        provider: LLMProvider | None = None
+        left = began + limit * READ_BY - time.monotonic()
+        if left <= 0:
+            message = TIMED_OUT
+        else:
+            try:
+                # Starting the provider's client reads files and may call out: off the event
+                # loop, on the threads the model calls use, and not waited for beyond the time
+                # for reading.
+                provider = await asyncio.wait_for(asyncio.to_thread(get_provider), left)
+            except TimeoutError:
+                message = TIMED_OUT
+            else:
+                if provider is None or not provider.supports_search:
+                    message = NO_SEARCH
+        if message is not None or provider is None:
+            await _in_thread(_finish, output_dir, intake_id, run_id, [], None, message)
             return
     except Exception as e:
         logger.error("Preparation for %s could not start: %s", intake_id, type(e).__name__)
         return
     state = _Run(output_dir, intake_id, run_id, brief, provider, limit, began)
     result: dict[str, Any] | None = None
-    message: str | None = None
     try:
         result = await asyncio.wait_for(_prepare(state), state.time_left())
     except TimeoutError:
@@ -826,6 +985,6 @@ async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> No
             record.finished_at = now_iso()
             record.outcome = "error:TimeoutError" if message == TIMED_OUT else "error:Stopped"
     try:
-        await asyncio.to_thread(_finish, output_dir, intake_id, run_id, state.steps, result, message)
+        await _in_thread(_finish, output_dir, intake_id, run_id, state.steps, result, message)
     except Exception as e:
         logger.error("Could not store the preparation for %s: %s", intake_id, type(e).__name__)

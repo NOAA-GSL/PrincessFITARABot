@@ -7,14 +7,31 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
+from collections.abc import Callable
+from types import SimpleNamespace
 
+import pytest
+from fastapi import BackgroundTasks
+from fastapi.testclient import TestClient
+
+from app.api.routes import packages as packages_route
 from app.config import get_settings
 from app.estimates import store as estimate_store
 from app.llm.base import SearchResult
+from app.main import app
 from app.models.estimate import Estimate, EstimateLine, PriceSource
+from app.models.package import PackageGenerateRequest
 from app.preparation import itemise, mandatory, reading, reasonable, runner, store, vendor
-from app.preparation.models import NO_SEARCH, STOPPED, TIMED_OUT, UNREACHABLE, Brief, Preparation, now_iso
+from app.preparation.models import (
+    NO_SEARCH,
+    PARTLY_TIMED_OUT,
+    STOPPED,
+    TIMED_OUT,
+    UNREACHABLE,
+    Brief,
+    Preparation,
+    now_iso,
+)
 from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
 
 REF = "PROC-2026-0007"
@@ -111,6 +128,75 @@ def package(output_dir: Path) -> dict:
 
 def limit(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
     monkeypatch.setattr(get_settings(), "PREPARATION_TIMEOUT_SECONDS", seconds)
+
+
+class LoopClock:
+    """Makes the event loop's time pass at once: a wait runs out without anything having waited.
+
+    The run's own shares of the time limit are counted on another clock
+    (time.monotonic), so they are as long as the limit says; ``jump`` then
+    ends whichever of its waits are shorter than the jump.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._ahead = 0.0
+        real = self._loop.time
+        monkeypatch.setattr(self._loop, "time", lambda: real() + self._ahead)
+
+    def jump(self, seconds: float) -> None:
+        """From any thread. The time passes once the loop has gone round: what is running now is waiting by then."""
+        self._loop.call_soon_threadsafe(self._pass, seconds)
+
+    def _pass(self, seconds: float) -> None:
+        self._ahead += seconds
+
+
+# With a limit of LIMIT seconds: past the wait for the forms and short of the end of the run; past both.
+LIMIT = 1000
+PAST_THE_FORMS, PAST_THE_RUN = 975, 5000
+
+
+class HeldForms:
+    """The forms of a run, held up on their thread until the test lets them go.
+
+    With ``at_last_document`` (the fake filler) they are held when the
+    package has been started and all but its last document made; without,
+    before anything of the package has been started. ``on_start`` is called
+    on that thread once it is held; ``fails`` is raised when it is let go.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, on_start: Callable[[], None] | None = None, *,
+                 at_last_document: FillerSpy | None = None, fails: Exception | None = None) -> None:
+        self.started, self._release = threading.Event(), threading.Event()
+        self._on_start, self._fails = on_start, fails
+        if at_last_document is not None:
+            at_last_document.before["create_package_summary"] = self._hold
+            return
+        generate = runner._generate
+
+        def held_up(intake_id: str, run_id: str) -> str:
+            self._hold()
+            return generate(intake_id, run_id)
+
+        monkeypatch.setattr(runner, "_generate", held_up)
+
+    def _hold(self) -> None:
+        self.started.set()
+        if self._on_start:
+            self._on_start()
+        assert self._release.wait(20), "the test never let the forms go"
+        if self._fails:
+            raise self._fails
+
+    def finish(self) -> None:
+        """Let them go, and come back when their thread has ended."""
+        self._release.set()
+        runner.shut_down()
+
+
+def folder(output_dir: Path) -> list[str]:
+    return sorted(path.name for path in (output_dir / "packages" / f"pkg-{REF}").iterdir())
 
 
 class SlowSearches(FakeAgentProvider):
@@ -598,9 +684,10 @@ def test_every_sentence_of_the_runner_is_shown_whole_by_the_workflow_app() -> No
     assert len(sentences) > 20
     item = "x" * runner.MAX_ITEM_IN_NOTE
     for sentence in sentences:
-        filled = sentence.format(item=item, named=99, kept=50, found=99, count=99, every="every item",
+        filled = sentence.format(item=item, named=99, kept=50, found=99, count=50, total=50, every="every item",
                                  settled="not an IT", read="not an IT", label="x" * runner.MAX_LABEL_IN_FLAG,
-                                 name="Amazon Marketplace", names="GSA OS4, AbilityOne and UNICOR", were="were")
+                                 name="Amazon Marketplace", names="GSA OS4, AbilityOne and UNICOR", were="were",
+                                 numbers=runner._numbers(list(range(1, runner.MAX_ROWS + 1))))
         assert len(filled) <= runner.MAX_FLAG_TEXT, sentence
 
 
@@ -757,29 +844,20 @@ async def test_the_limit_runs_from_when_the_preparation_was_asked_for(
 async def test_forms_still_being_made_at_the_limit_are_not_waited_for(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
-    limit(monkeypatch, 10)
-    monkeypatch.setattr(runner, "FORMS_BY", 0.1)
-    generate, release = runner._generate, threading.Event()
-
-    def held_up(intake_id: str) -> None:
-        release.wait(20)
-        generate(intake_id)
-
-    monkeypatch.setattr(runner, "_generate", held_up)
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    forms = HeldForms(monkeypatch, lambda: clock.jump(PAST_THE_FORMS), at_last_document=fake_filler)
     answer_everything(preparing)
     try:
         prep = await run(ready_to_run)
         assert prep.status == "ready" and outcomes(prep)["forms"] == "error:TimeoutError"
-        assert notes(prep)[-1] == runner.FORMS_UNFINISHED
-        assert fake_filler.calls == []
+        # They had been taken up: "still being generated", and nothing about forms of anyone else's.
+        assert notes(prep)[-1] == runner.FORMS_UNFINISHED and runner.FORMS_NO_TIME not in notes(prep)
+        assert runner.OTHER_FORMS not in notes(prep) and runner.OLD_PACKAGE not in notes(prep)
+        assert "create_package_summary" in fake_filler.calls and package(ready_to_run)["status"] == "generating"
     finally:
-        release.set()
-    # The generation was not stopped: it carries on by itself.
-    for _ in range(200):
-        if (ready_to_run / "packages" / f"pkg-{REF}" / "package.json").exists() \
-                and package(ready_to_run)["status"] == "completed":
-            break
-        await asyncio.sleep(0.02)
+        forms.finish()
+    # The generation was not stopped: it carried on by itself, and the run is still the preparation's own.
     assert package(ready_to_run)["status"] == "completed" and sorted(fake_filler.calls) == CARD_FORMS_IT
 
 
@@ -1190,3 +1268,502 @@ async def test_a_stored_estimate_that_cannot_be_read_is_replaced_like_any_other(
     prep = await run(ready_to_run)
     assert prep.status == "ready" and outcomes(prep)["forms"] == "ok"
     assert [line.description for line in estimate_store.load(ready_to_run, REF).lines] == ["Thermal label printer"]
+
+
+# ── forms that are ready after the run is no longer the preparation's ────────
+
+def _move_on(output_dir: Path, change: str) -> None:
+    if change == "removed":
+        store.delete(output_dir, REF)
+    else:
+        write_pending(output_dir, "run-2")
+
+
+@pytest.mark.parametrize("change", ["asked for again", "removed"])
+async def test_forms_ready_after_the_preparation_moved_on_are_not_published(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        change: str) -> None:
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    forms = HeldForms(monkeypatch, lambda: clock.jump(PAST_THE_FORMS), at_last_document=fake_filler)
+    answer_everything(preparing)
+    try:
+        prep = await run(ready_to_run)
+        # The run ended, ready, with its forms still being made...
+        assert prep.status == "ready" and notes(prep)[-1] == runner.FORMS_UNFINISHED
+        # ...and before they are ready the preparation is asked for again, or its intake is removed.
+        _move_on(ready_to_run, change)
+    finally:
+        forms.finish()
+    # The documents were made, beside the packages, and none was moved in: they were for answers that no
+    # longer stand. The package says that its generation failed, and why.
+    assert sorted(fake_filler.calls) == CARD_FORMS_IT
+    record = package(ready_to_run)
+    assert (record["status"], record["documents"]) == ("failed", [])
+    assert record["error"] == packages_route.PREPARATION_MOVED_ON and folder(ready_to_run) == ["package.json"]
+    building = ready_to_run / "packages" / ".building"
+    assert not [path for path in building.iterdir() if path.is_dir()]
+
+
+@pytest.mark.parametrize("change", ["asked for again", "removed"])
+async def test_forms_not_yet_started_when_the_preparation_moved_on_are_never_started(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        change: str) -> None:
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    forms = HeldForms(monkeypatch, lambda: clock.jump(PAST_THE_FORMS))       # held before the package is started
+    answer_everything(preparing)
+    try:
+        prep = await run(ready_to_run)
+        assert prep.status == "ready" and notes(prep)[-1] == runner.FORMS_UNFINISHED
+        _move_on(ready_to_run, change)
+    finally:
+        forms.finish()
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+
+
+def _the_preparation_is_asked_for_again(output_dir: Path) -> Callable[[], None]:
+    def ask() -> None:
+        if store.load(output_dir, REF).run_id == "run-1":
+            write_pending(output_dir, "newer")
+    return ask
+
+
+async def test_a_run_overtaken_while_its_forms_are_made_publishes_and_stores_nothing(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    fake_filler.before["create_package_summary"] = _the_preparation_is_asked_for_again(ready_to_run)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert (prep.run_id, prep.status, prep.result, prep.steps) == ("newer", "pending", None, [])
+    record = package(ready_to_run)
+    assert (record["status"], record["error"]) == ("failed", packages_route.PREPARATION_MOVED_ON)
+    assert folder(ready_to_run) == ["package.json"]
+
+
+async def test_forms_are_not_started_for_a_run_that_is_no_longer_the_preparation_s(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    # Asked for again after the last look the run takes before its forms: only the start itself can refuse.
+    load = estimate_store.load
+
+    def loaded(*args: object) -> Estimate | None:
+        if threading.current_thread().name.startswith(runner.THREAD_NAME) and "vendor" in seen_steps():
+            _the_preparation_is_asked_for_again(ready_to_run)()
+        return load(*args)
+
+    def seen_steps() -> list[str]:
+        return [record.step for record in states[0].steps] if states else []
+
+    states: list[runner._Run] = []
+    forms_step = runner._forms_step
+
+    async def watched(state: runner._Run) -> None:
+        states.append(state)
+        await forms_step(state)
+
+    monkeypatch.setattr(runner, "_forms_step", watched)
+    monkeypatch.setattr(estimate_store, "load", loaded)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert states and (prep.run_id, prep.status, prep.steps) == ("newer", "pending", [])
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+    # The run ends there, as overtaken: that is not forms that failed.
+    assert "Forms for a preparation failed" not in caplog.text
+
+
+# ── whose forms a completed package holds ────────────────────────────────────
+
+async def test_a_package_another_generation_completed_meanwhile_is_not_taken_for_this_run_s_forms(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    asked: list[str] = []
+
+    def a_person_asks_for_the_package_and_gets_it() -> None:
+        if asked:
+            return
+        asked.append("asked")
+        tasks = BackgroundTasks()
+        packages_route.start_package(PackageGenerateRequest(intake_id=REF), tasks, get_settings())
+        for task in tasks.tasks:
+            task.func(*task.args, **task.kwargs)
+
+    # While this run's last document is being made, the package is asked for in the wizard, and is ready first.
+    fake_filler.before["create_package_summary"] = a_person_asks_for_the_package_and_gets_it
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    # A completed package is there, completed after this run's forms began: it is not this run's.
+    assert asked and package(ready_to_run)["status"] == "completed"
+    assert not package(ready_to_run).get("last_attempt_failed")
+    assert prep.status == "ready" and outcomes(prep)["forms"] == "error:PackageFailed"
+    assert notes(prep)[-2:] == [runner.FORMS_FAILED, runner.OLD_PACKAGE]
+
+
+async def test_the_package_this_run_s_generation_completed_is_its_forms_whatever_came_before(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    await run(ready_to_run)
+    first = package(ready_to_run)["generation"]
+    write_pending(ready_to_run, "run-2")
+    prep = await run(ready_to_run, "run-2")
+    assert outcomes(prep)["forms"] == "ok" and package(ready_to_run)["generation"] != first
+    assert runner.OLD_PACKAGE not in notes(prep) and runner.FORMS_FAILED not in notes(prep)
+
+
+# ── forms this run did not ask for ───────────────────────────────────────────
+
+def _write_package(output_dir: Path, status: str, *, waiting_for: dict | None = None) -> None:
+    pkg = output_dir / "packages" / f"pkg-{REF}"
+    pkg.mkdir(parents=True)
+    now = now_iso()
+    (pkg / "package.json").write_text(json.dumps(
+        {"id": f"pkg-{REF}", "intake_id": REF, "status": status, "created_at": now, "documents": []}))
+    if waiting_for is not None:
+        (pkg / ".pending.json").write_text(json.dumps(
+            {"generation": "0" * 32, "intake_id": REF, "started_at": now, **waiting_for}))
+
+
+@pytest.mark.parametrize("waiting_for", [{}, {"preparation": "an-earlier-run"}],
+                         ids=["asked for by a person", "asked for by an earlier preparation"])
+async def test_forms_being_generated_that_this_run_did_not_ask_for_are_pointed_out(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, waiting_for: dict) -> None:
+    _write_package(ready_to_run, "generating", waiting_for=waiting_for)
+    prep = await run(ready_to_run)                      # nothing answered: no price, so no forms of its own
+    assert notes(prep)[-2:] == [runner.NO_PACKAGE, runner.OTHER_FORMS]
+    assert runner.OLD_PACKAGE not in notes(prep)
+
+
+async def test_a_stored_package_being_generated_again_by_someone_else_is_both(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _write_package(ready_to_run, "completed", waiting_for={})
+    prep = await run(ready_to_run)
+    assert notes(prep)[-3:] == [runner.NO_PACKAGE, runner.OLD_PACKAGE, runner.OTHER_FORMS]
+
+
+async def test_forms_this_run_asked_for_itself_are_not_someone_else_s(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _write_package(ready_to_run, "generating", waiting_for={"preparation": "run-1"})
+    prep = await run(ready_to_run)
+    assert notes(prep)[-1] == runner.NO_PACKAGE
+
+
+async def test_a_generation_that_died_long_ago_is_not_forms_being_generated(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    long_ago = (datetime.now(UTC) - timedelta(seconds=packages_route.STALE_BUILD_SECONDS + 60)).isoformat()
+    _write_package(ready_to_run, "generating", waiting_for={"started_at": long_ago})
+    prep = await run(ready_to_run)
+    assert notes(prep)[-1] == runner.NO_PACKAGE
+
+
+# ── the run's own worker threads ─────────────────────────────────────────────
+
+async def test_the_run_s_work_on_files_and_its_forms_are_on_threads_of_its_own(
+        ready_to_run: Path, agent_provider: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    on: dict[str, str] = {}
+
+    def watch(holder: object, name: str) -> None:
+        real = getattr(holder, name)
+
+        def watched(*args: object, **kwargs: object) -> object:
+            on.setdefault(name, threading.current_thread().name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(holder, name, watched)
+
+    def provider() -> FakeAgentProvider:
+        on["get_provider"] = "main" if threading.current_thread() is threading.main_thread() else "a worker"
+        return agent_provider
+
+    watch(store, "load")
+    for name in ("_update_intake", "_new_estimate", "_settle_research", "_made_by", "_finish", "_generate"):
+        watch(runner, name)
+    monkeypatch.setattr("app.preparation.runner.get_provider", provider)
+    answer_everything(agent_provider)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    assert store.load(ready_to_run, REF).status == "ready"
+    forms = on.pop("_generate")
+    assert forms.startswith("preparation-forms") and runner.THREAD_NAME == "preparation"
+    # The provider's client is started off the event loop; everything on the stores, on the run's own threads:
+    # not on those of asyncio's default executor, which model and search calls can fill.
+    assert on.pop("get_provider") == "a worker"
+    assert set(on) == {"load", "_update_intake", "_new_estimate", "_settle_research", "_made_by", "_finish"}
+    assert all(name.startswith("preparation-store") for name in on.values()), on
+
+
+def _run_threads() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name.startswith(runner.THREAD_NAME)]
+
+
+async def test_the_run_s_threads_are_few_and_end_when_they_are_shut_down(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    for run_id in ("run-1", "run-2", "run-3"):
+        write_pending(ready_to_run, run_id)
+        assert (await run(ready_to_run, run_id)).status == "ready"
+    threads = _run_threads()
+    assert 0 < len([t for t in threads if "-store" in t.name]) <= runner.STORE_THREADS
+    assert 0 < len([t for t in threads if "-forms" in t.name]) <= runner.FORMS_THREADS
+    runner.shut_down()
+    assert _run_threads() == []
+    runner.shut_down()                                  # twice is once
+    # A run that comes later has threads again.
+    write_pending(ready_to_run, "run-4")
+    assert (await run(ready_to_run, "run-4")).status == "ready" and _run_threads()
+
+
+def test_the_application_ends_the_run_s_threads_when_it_stops(temp_output_dir: Path,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    ended: list[str] = []
+    monkeypatch.setattr(runner, "shut_down", lambda: ended.append(
+        "on the event loop" if threading.current_thread() is threading.main_thread() else "in a thread"))
+    with TestClient(app):
+        assert ended == []
+    assert ended == ["in a thread"]
+
+
+async def test_forms_no_thread_had_taken_up_when_their_time_ran_out_are_withdrawn(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    monkeypatch.setattr(runner, "FORMS_THREADS", 1)
+    let_go = threading.Event()
+    runner._pool("forms").submit(let_go.wait, 20)       # the one forms thread is busy with other forms
+    pool = runner._pool
+
+    def asked_for(kind: str) -> object:
+        if kind == "forms":
+            # Once the run is waiting for its forms, their time runs out.
+            asyncio.get_running_loop().call_soon(clock.jump, PAST_THE_FORMS)
+        return pool(kind)
+
+    monkeypatch.setattr(runner, "_pool", asked_for)
+    answer_everything(preparing)
+    try:
+        prep = await run(ready_to_run)
+    finally:
+        let_go.set()
+        runner.shut_down()
+    assert prep.status == "ready" and outcomes(prep)["forms"] == "error:TimeoutError"
+    # Nothing was generated and nothing will be: not "still being generated".
+    assert notes(prep)[-1] == runner.FORMS_NO_TIME and runner.FORMS_UNFINISHED not in notes(prep)
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+
+
+@pytest.mark.parametrize(("jump", "ends"), [(PAST_THE_FORMS, "ready"), (PAST_THE_RUN, "failed")],
+                         ids=["the forms were not waited for", "the whole run ran out of time"])
+async def test_forms_that_fail_after_the_run_stopped_waiting_are_logged_by_the_type_of_the_error(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, jump: float, ends: str) -> None:
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    forms = HeldForms(monkeypatch, on_start=lambda: clock.jump(jump),
+                      fails=RuntimeError("the template said: a secret"))
+    answer_everything(preparing)
+    with caplog.at_level("DEBUG"):
+        try:
+            prep = await run(ready_to_run)
+            assert prep.status == ends
+            assert "after it ended" not in caplog.text
+        finally:
+            forms.finish()
+    assert "Forms for a preparation failed after it ended: RuntimeError" in caplog.text
+    assert "a secret" not in caplog.text and "never retrieved" not in caplog.text
+
+
+async def test_forms_that_fail_while_the_run_waits_are_logged_once_and_not_as_late(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    def fails(intake_id: str, run_id: str) -> str:
+        raise RuntimeError("the template said: a secret")
+
+    monkeypatch.setattr(runner, "_generate", fails)
+    answer_everything(preparing)
+    with caplog.at_level("DEBUG"):
+        prep = await run(ready_to_run)
+        runner.shut_down()
+    assert outcomes(prep)["forms"] == "error:RuntimeError" and notes(prep)[-1] == runner.FORMS_FAILED
+    assert caplog.text.count("Forms for a preparation failed") == 1 and "after it ended" not in caplog.text
+    assert "a secret" not in caplog.text
+
+
+# ── a run that should not begin ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("status", ["ready", "failed"])
+async def test_a_run_whose_preparation_is_not_pending_does_nothing(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, status: str) -> None:
+    def ended(current: Preparation | None) -> Preparation:
+        current.status, current.message = status, "As it was left."
+        return current
+
+    before = store.mutate(ready_to_run, REF, ended)
+    answer_everything(preparing)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    assert store.load(ready_to_run, REF) == before and preparing.all_prompts() == []
+    assert not estimate_store.exists(ready_to_run, REF) and read_intake(ready_to_run)["is_it_purchase"] is None
+
+
+def _asked(seconds_ago: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+
+
+@pytest.mark.parametrize("started_at", [_asked(LIMIT * 0.40), _asked(LIMIT * 0.99), "not a time", "2026-13-45"],
+                         ids=["past the time for reading", "almost out of time", "unreadable", "no such day"])
+async def test_a_run_that_starts_too_late_to_read_the_purchase_begins_nothing(
+        temp_output_dir: Path, example_defaults: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, started_at: str) -> None:
+    limit(monkeypatch, LIMIT)
+    write_intake(temp_output_dir)
+    write_pending(temp_output_dir, started_at=started_at)
+    answer_everything(preparing)
+    started: list[str] = []
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: started.append("provider") or preparing)
+    prep = await run(temp_output_dir)
+    assert (prep.status, prep.message, prep.steps, prep.result) == ("failed", TIMED_OUT, [], None)
+    # Not even the provider's client is started.
+    assert started == [] and preparing.all_prompts() == [] and not estimate_store.exists(temp_output_dir, REF)
+    assert read_intake(temp_output_dir)["is_it_purchase"] is None
+
+
+async def test_a_run_that_starts_inside_the_time_for_reading_goes_on(
+        temp_output_dir: Path, example_defaults: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, LIMIT)
+    write_intake(temp_output_dir)
+    write_pending(temp_output_dir, started_at=_asked(LIMIT * 0.30))
+    answer_everything(preparing)
+    prep = await run(temp_output_dir)
+    assert prep.status == "ready" and set(outcomes(prep).values()) == {"ok"}
+
+
+async def test_a_provider_that_does_not_start_in_the_time_for_reading_is_out_of_time(
+        ready_to_run: Path, agent_provider: FakeAgentProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, LIMIT)
+    clock = LoopClock(monkeypatch)
+    let_go = threading.Event()
+
+    def hangs() -> FakeAgentProvider:
+        clock.jump(LIMIT * 0.5)
+        let_go.wait(20)
+        return agent_provider
+
+    monkeypatch.setattr("app.preparation.runner.get_provider", hangs)
+    try:
+        prep = await run(ready_to_run)
+    finally:
+        let_go.set()
+    assert (prep.status, prep.message, prep.steps) == ("failed", TIMED_OUT, [])
+    assert agent_provider.all_prompts() == []
+
+
+# ── the shares of the time limit ─────────────────────────────────────────────
+
+async def test_the_mandatory_check_is_given_what_is_left_of_the_time_for_searching(
+        temp_output_dir: Path, example_defaults: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, LIMIT)
+    write_intake(temp_output_dir)
+    write_pending(temp_output_dir, started_at=_asked(LIMIT * 0.10))
+    given: list[float | None] = []
+    check = mandatory.check
+
+    async def checked(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+        given.append(time_limit)
+        return await check(*args, time_limit=time_limit)
+
+    monkeypatch.setattr(mandatory, "check", checked)
+    answer_everything(preparing)
+    assert (await run(temp_output_dir)).status == "ready"
+    # A tenth of the limit had gone when the run began, and the searches end at eight tenths of it.
+    assert len(given) == 1 and LIMIT * 0.69 < given[0] <= LIMIT * 0.70 and runner.SEARCH_BY == 0.80
+
+
+@pytest.mark.parametrize(("gone", "forms"), [(0.90, "ok"), (0.96, "skipped")])
+async def test_the_forms_are_begun_only_inside_their_share_of_the_time(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        gone: float, forms: str) -> None:
+    limit(monkeypatch, LIMIT)
+    ahead = [0.0]
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
+    choose = vendor.choose
+
+    def chosen(*args: object) -> vendor.PriceRow | None:
+        ahead[0] = LIMIT * gone                 # by the time a vendor is suggested, this much of the limit has gone
+        return choose(*args)
+
+    monkeypatch.setattr(vendor, "choose", chosen)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and outcomes(prep)["forms"] == forms
+    assert (runner.FORMS_NO_TIME in notes(prep)) == (forms == "skipped")
+    assert bool(fake_filler.calls) == (forms == "ok")
+
+
+# ── why a run failed ─────────────────────────────────────────────────────────
+
+async def test_steps_that_could_not_reach_the_agent_beside_one_out_of_time_are_said_as_both(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    async def out_of_time(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+        sentence = "AbilityOne and UNICOR were not checked: the check ran out of time."
+        return mandatory.MandatoryResult([], [sentence], [sentence], "error:TimeoutError", {}, True)
+
+    monkeypatch.setattr(mandatory, "check", out_of_time)
+    preparing.json_replies[""] = RuntimeError("down")
+    preparing.replies[""] = RuntimeError("down")
+    prep = await run(ready_to_run)
+    assert (prep.status, prep.message, prep.result) == ("failed", PARTLY_TIMED_OUT, None)
+    assert PARTLY_TIMED_OUT not in (TIMED_OUT, UNREACHABLE) and len(PARTLY_TIMED_OUT) <= 500
+    assert outcomes(prep) == {"itemise": "error:RuntimeError", "read": "error:RuntimeError",
+                              "research": "error:ResearchFailed", "mandatory": "error:TimeoutError"}
+
+
+# ── many items without a price ───────────────────────────────────────────────
+
+def _unpriced(count: int, status: str = "done") -> list[EstimateLine]:
+    return [EstimateLine(id=f"l{n}", description=f"Item {n}", research_status=status) for n in range(1, count + 1)]
+
+
+def test_a_few_items_without_a_price_are_each_a_note(tmp_path: Path) -> None:
+    state = _hand_run(tmp_path)
+    runner._note_items(state, [*_unpriced(runner.MAX_ITEM_NOTES), _line("p", ("cdwg.com", 5.0))])
+    assert [flag["text"] for flag in state.flags] == [
+        runner.NO_PRICE.format(item=f"Item {n}") for n in range(1, runner.MAX_ITEM_NOTES + 1)]
+
+
+def test_many_items_without_a_price_are_one_note_that_says_which(tmp_path: Path) -> None:
+    lines = [_line("p", ("cdwg.com", 5.0)), *_unpriced(4), _line("q", ("cdwg.com", 5.0)), *_unpriced(1)]
+    lines[-1].id = "last"
+    state = _hand_run(tmp_path)
+    runner._note_items(state, lines)
+    assert [flag["text"] for flag in state.flags] == [
+        "No price was found for 5 of the 7 items: items 2, 3, 4, 5 and 7, counted from the top of the item list. "
+        "Add prices in the workflow app."]
+
+
+def test_each_kind_of_note_on_the_items_is_counted_by_itself_and_stands_where_its_first_would(tmp_path: Path) -> None:
+    def unlisted(line_id: str) -> EstimateLine:
+        return _line(line_id, ("192.0.2.7", 9.0))
+
+    lines = [*_unpriced(2), *_unpriced(4, "failed"), unlisted("u1")]
+    for number, line in enumerate(lines):
+        line.id = f"line-{number}"
+    state = _hand_run(tmp_path)
+    runner._note_items(state, lines)
+    assert [flag["text"] for flag in state.flags] == [
+        runner.NO_PRICE.format(item="Item 1"), runner.NO_PRICE.format(item="Item 2"),
+        runner.MANY_NOT_PRICED.format(count=4, total=7, numbers="3, 4, 5 and 6"),
+        runner.UNLISTED.format(item="Item u1"),
+    ]
+    many = [unlisted(f"u{n}") for n in range(5)]
+    state = _hand_run(tmp_path)
+    runner._note_items(state, many)
+    assert [flag["text"] for flag in state.flags] == [
+        runner.MANY_UNLISTED.format(count=5, total=5, numbers="1, 2, 3, 4 and 5")]
+
+
+def test_fifty_items_without_a_price_are_still_one_note_shown_whole(tmp_path: Path) -> None:
+    state = _hand_run(tmp_path)
+    runner._note_items(state, _unpriced(runner.MAX_ROWS, "failed"))
+    [flag] = state.flags
+    assert "items 1, 2, 3," in flag["text"] and "49 and 50," in flag["text"]
+    assert len(flag["text"]) <= runner.MAX_FLAG_TEXT

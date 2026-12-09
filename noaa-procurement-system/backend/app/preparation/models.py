@@ -21,6 +21,7 @@ MAX_TEXT_LENGTH = 2000
 NO_SEARCH = "No web search is configured for the agent."
 UNREACHABLE = "The agent could not be reached. Try again."
 TIMED_OUT = "The agent ran out of time. Try again."
+PARTLY_TIMED_OUT = "The agent could not be reached for some steps and ran out of time on the others. Try again."
 STOPPED = "The agent stopped unexpectedly. Try again."
 
 _CENT = Decimal("0.01")

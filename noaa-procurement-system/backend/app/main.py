@@ -1,4 +1,5 @@
 """FastAPI application entry point."""
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import errors
 from app.api.routes import defaults, estimates, files, health, intake, packages, quotes, service, sourcing
 from app.config import get_settings
+from app.preparation import runner as preparation_runner
 from app.research import mode
 
 # Configure logging
@@ -66,6 +68,8 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("Shutting down application")
+    # Forms a preparation is still making are finished, and its worker threads ended.
+    await asyncio.to_thread(preparation_runner.shut_down)
 
 
 def create_app() -> FastAPI:

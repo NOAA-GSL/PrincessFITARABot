@@ -33,6 +33,20 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def preparation_threads(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Whatever a preparation left on its own worker threads has ended before the next test begins.
+
+    Asks for ``monkeypatch`` so that it ends before the settings a test
+    changed are put back: forms still being made end in the test's own
+    temporary directory. A test that leaves forms held up lets them go itself.
+    """
+    yield
+    from app.preparation import runner
+
+    runner.shut_down()
+
+
+@pytest.fixture(autouse=True)
 def single_user_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests start with the shared-deployment settings unset, whatever the environment says.
 
