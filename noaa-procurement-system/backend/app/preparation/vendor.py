@@ -166,6 +166,12 @@ def shown_as(name: str, site: str | None) -> str:
     return both if _bears(site, name) and len(both) <= MAX_NAME else _cut(site)
 
 
+def _rule_shown(said: str, site: str) -> str:
+    """How a mandatory source is shown: by what its sentences call it, and the site of its own it was read on."""
+    both = f"{said} ({site})"
+    return both if len(both) <= MAX_NAME else _cut(site)
+
+
 def _same_site(a: str, b: str) -> bool:
     """One site, or one a subdomain of the other, as the research counts sites (app.research.findings).
 
@@ -310,7 +316,7 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
     for row in rows:
         if row.site is not None:
             row.key = "site:" + row.site
-        row.source = f"{row.name} ({_cut(row.site)})" if row.rule_key else shown_as(row.name, row.site)
+        row.source = _rule_shown(row.name, row.site) if row.rule_key else shown_as(row.name, row.site)
     return rows
 
 
@@ -435,5 +441,5 @@ def cited_sources(lines: list[EstimateLine], findings: list[MandatoryFinding]) -
         site = _site(url)
         if site is not None and url not in seen:
             seen.add(url)
-            out.append({"title": f"{name} ({_cut(site)})" if rule else shown_as(name, site), "url": url})
+            out.append({"title": _rule_shown(name, site) if rule else shown_as(name, site), "url": url})
     return out

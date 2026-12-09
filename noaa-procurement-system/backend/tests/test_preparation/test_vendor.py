@@ -436,3 +436,14 @@ def test_a_long_list_of_partial_sources_is_counted_past_the_tenth() -> None:
     note = vendor.partial_note(vendor.build_rows(lines, []), lines)
     assert note.startswith("12 sources priced only some of the items")
     assert note.endswith("s9.example.com, 1 of the 2 items; and 2 more.") and "s10.example.com" not in note
+
+
+def test_no_source_is_shown_in_more_than_the_most_a_name_takes() -> None:
+    line = EstimateLine(id="l1", description="x", sources=[
+        _src("N" * 200, "PO 1", 5.0, SourceType.PRIOR_PURCHASE),
+        _src("s" * 50, f"https://{'s' * 50}.{'t' * 60}.example.com/", 5.0)])
+    finding = MandatoryFinding("unicor", "UNICOR", "l1", 5.0, f"https://{'u' * 60}.{'v' * 60}.unicor.gov/")
+    rows = vendor.build_rows([line], [finding])
+    assert [len(r.source) for r in rows] == [vendor.MAX_NAME] * 3
+    assert rows[0].source.endswith(" (no website)") and rows[2].source.endswith("…")
+    assert all(len(s["title"]) <= vendor.MAX_NAME for s in vendor.cited_sources([line], [finding]))
