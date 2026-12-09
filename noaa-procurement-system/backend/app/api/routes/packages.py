@@ -189,7 +189,7 @@ def _move_aside(base: Path, package_id: str) -> None:
     logger.info("Package %s was made for another owner; moved aside before generating", package_id)
 
 
-def _publish(staging: Path, package_dir: Path) -> None:
+def _publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
     """Make the package's folder hold what was built, and nothing else.
 
     Called once every document has been made and the completed record has
@@ -200,14 +200,19 @@ def _publish(staging: Path, package_dir: Path) -> None:
     earlier generation left that this one did not make (a form the package no
     longer has, the note of this generation) is then removed; a file that
     cannot be removed is in no record, and is only logged.
+
+    Each name is added to ``moved`` once it is in the folder, so that a
+    caller whose publish failed knows whether the folder was changed at all.
     """
     made = {"package.json"}
     for entry in staging.iterdir():
         if entry.name == "package.json":
             continue
         os.replace(entry, package_dir / entry.name)
+        moved.append(entry.name)
         made.add(entry.name)
     os.replace(staging / "package.json", package_dir / "package.json")
+    moved.append("package.json")
     try:
         leftovers = [entry for entry in package_dir.iterdir() if entry.name not in made]
     except OSError as e:
@@ -529,7 +534,8 @@ def generate_package_documents(
     base = output_dir.parent.parent
     owner = identity.owner_of(intake_data)
     staging = output_dir.parent / BUILDING / f"{package_id}-{uuid.uuid4().hex}"
-    publishing = False
+    # What this generation has put into the package's folder so far.
+    moved: list[str] = []
     try:
         staging.mkdir(parents=True)
         # Initialize form filler
@@ -644,11 +650,12 @@ def generate_package_documents(
             # Said before the first file moves: should this process die half-way,
             # the earlier record is known to be sitting over files that are not its own.
             json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True})
-            publishing = True
-            _publish(staging, output_dir)
+            _publish(staging, output_dir, moved)
 
     except Exception as e:
-        _record_failure(base, package_id, output_dir, generation, owner, e, package_data, publishing)
+        # Only a publish that had moved something in has changed the package:
+        # one that failed at its first move leaves the earlier package whole.
+        _record_failure(base, package_id, output_dir, generation, owner, e, package_data, bool(moved))
     finally:
         # Whatever was built and not moved in. The folder it was built under stays:
         # another generation may be about to make its own there.
@@ -657,23 +664,24 @@ def generate_package_documents(
 
 def _record_failure(
     base: Path, package_id: str, output_dir: Path, generation: str, owner: str | None, error: Exception,
-    package_data: dict, publishing: bool,
+    package_data: dict, moved_in: bool,
 ) -> None:
     """Record that a generation failed, for the package that is still waiting for it and for no other.
 
     A package that was ready before stays the package: its record, which was
     never touched, gains a note that the last attempt failed. When there was
     nothing ready the record says ``failed``. So it does when the failure came
-    after this generation had begun to move its files in (``publishing``):
-    the earlier record no longer describes what is in the folder, and is
-    never put back over it.
+    after this generation had moved a file of its own in (``moved_in``): the
+    earlier record no longer describes what is in the folder, and is never
+    put back over it. A publish that failed before its first file had moved
+    has changed nothing, and is a failed attempt like any other.
     """
     with package_lock(base, package_id):
         if _still_latest(output_dir, generation, owner) is None:
             logger.info("Package %s: a generation that was overtaken failed; nothing is recorded", package_id)
             return
         earlier = _record_of(output_dir)
-        if not publishing and earlier is not None and _is_ready(earlier):
+        if not moved_in and earlier is not None and _is_ready(earlier):
             record = {**earlier, "last_attempt_failed": True, "last_attempt_at": datetime.now(UTC).isoformat(),
                       "last_attempt_error": str(error)}
         else:
@@ -954,24 +962,35 @@ def delete_package(
         # Remove package directory. A generation still running for it finds its note gone and publishes nothing.
         shutil.rmtree(package_dir)
 
-    # Remove intake JSON and its estimate.
-    if intake_id:
-        intake_file = base / "sessions" / f"intake-{intake_id}.json"
-        intake_file.unlink(missing_ok=True)
-        estimate_store.delete(base, intake_id)
-        sourcing_store.delete(base, intake_id)
-        preparation_store.delete(base, intake_id)
+        # What follows is done with the lock still held: a generation asked
+        # for now waits, and then finds that its intake has gone.
+        if intake_id:
+            # The intake has no lock of its own, and was read a moment ago: it
+            # is read again just before it goes. One that has since come to be
+            # someone else's, or that was not there and now is, stays, with
+            # everything that hangs on it.
+            latest = identity.intake_record(intake_id, settings)
+            if (latest is None) != (intake_data is None) or identity.owner_of(latest) != identity.owner_of(intake_data):
+                intake_id = None
 
-    # Remove linked quote metadata + the uploaded PDF. The intake's quote_id is
-    # text a client can set, so the quote goes only when it is a real quote id
-    # and the quote itself says it was uploaded for this intake.
-    if intake_id and identity.quote_id_ok(quote_id):
-        quote_data = identity.quote_record(quote_id, settings)
-        if quote_data is not None and quote_data.get("intake_id") == intake_id:
-            upload_path = quote_data.get("upload_path")
-            if upload_path and isinstance(upload_path, str):
-                Path(upload_path).unlink(missing_ok=True)
-            (base / "quote-analysis" / f"{quote_id}.json").unlink(missing_ok=True)
+        # Remove intake JSON and its estimate.
+        if intake_id:
+            intake_file = base / "sessions" / f"intake-{intake_id}.json"
+            intake_file.unlink(missing_ok=True)
+            estimate_store.delete(base, intake_id)
+            sourcing_store.delete(base, intake_id)
+            preparation_store.delete(base, intake_id)
+
+        # Remove linked quote metadata + the uploaded PDF. The intake's quote_id is
+        # text a client can set, so the quote goes only when it is a real quote id
+        # and the quote itself says it was uploaded for this intake.
+        if intake_id and identity.quote_id_ok(quote_id):
+            quote_data = identity.quote_record(quote_id, settings)
+            if quote_data is not None and quote_data.get("intake_id") == intake_id:
+                upload_path = quote_data.get("upload_path")
+                if upload_path and isinstance(upload_path, str):
+                    Path(upload_path).unlink(missing_ok=True)
+                (base / "quote-analysis" / f"{quote_id}.json").unlink(missing_ok=True)
 
     return SuccessResponse(message=f"Package {package_id} and its source intake/quote deleted")
 
@@ -982,13 +1001,26 @@ async def download_package(
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> FileResponse:
-    """Download package as ZIP file."""
-    identity.guard_package(package_id, user, settings, f"Package ZIP not found: {package_id}")
+    """Download package as ZIP file: that of a package that is ready as it stands.
+
+    A ZIP is in the folder from the first generation that worked, but it is
+    the package's only while the record says the package is ready: after a
+    publish that failed or died part-way the files in the folder, the ZIP
+    among them, are of two generations. Refused then, as a ZIP that is not
+    there. While a ready package is generated again the ZIP is still the
+    earlier one's, and is served. A folder with no record that can be read is
+    an administrator's to look into (``identity.guard_package``), as before.
+    """
+    not_found = f"Package ZIP not found: {package_id}"
+    identity.guard_package(package_id, user, settings, not_found)
     package_dir = Path(settings.OUTPUT_DIR) / "packages" / package_id
     zip_path = package_dir / f"{package_id}.zip"
 
     if not zip_path.exists():
-        raise HTTPException(status_code=404, detail=f"Package ZIP not found: {package_id}")
+        raise HTTPException(status_code=404, detail=not_found)
+    record = current_record(package_dir)
+    if record is not None and not _is_ready(record):
+        raise HTTPException(status_code=404, detail=not_found)
 
     return FileResponse(
         path=zip_path,
