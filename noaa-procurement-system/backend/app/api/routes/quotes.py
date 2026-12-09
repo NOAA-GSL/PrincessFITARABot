@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
 
+from app import identity
 from app.config import Settings, get_settings
 from app.llm import get_llm_provider
 from app.models import (
@@ -28,9 +29,12 @@ router = APIRouter()
 async def upload_quote(
     file: UploadFile = File(...),
     intake_id: str | None = Form(None),
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> QuoteUploadResponse:
     """Upload a vendor quote PDF and persist metadata."""
+    if intake_id:
+        identity.guard_intake(intake_id, user, settings)
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
@@ -49,6 +53,7 @@ async def upload_quote(
         "quote_id": quote_id,
         "status": "uploaded",
         "intake_id": intake_id,
+        "owner_email": user,
         "filename": file.filename,
         "file_size": len(content),
         "uploaded_at": now,
@@ -72,7 +77,10 @@ async def upload_quote(
     )
 
 
-@router.post("/quotes/{quote_id}/analyze", response_model=QuoteAnalysisResponse)
+@router.post(
+    "/quotes/{quote_id}/analyze", response_model=QuoteAnalysisResponse,
+    dependencies=[Depends(identity.guard_quote)],
+)
 async def analyze_quote(
     quote_id: str,
     request: QuoteAnalysisRequest | None = None,
@@ -134,7 +142,7 @@ async def analyze_quote(
         return QuoteAnalysisResponse(**metadata)
 
 
-@router.get("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
+@router.get("/quotes/{quote_id}", response_model=QuoteAnalysisResponse, dependencies=[Depends(identity.guard_quote)])
 async def get_quote(
     quote_id: str,
     settings: Settings = Depends(get_settings),
@@ -147,7 +155,7 @@ async def get_quote(
     return QuoteAnalysisResponse(**metadata)
 
 
-@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse)
+@router.put("/quotes/{quote_id}", response_model=QuoteAnalysisResponse, dependencies=[Depends(identity.guard_quote)])
 async def update_quote(
     quote_id: str,
     extracted_data: ExtractedQuoteData,
@@ -165,7 +173,7 @@ async def update_quote(
     return QuoteAnalysisResponse(**metadata)
 
 
-@router.get("/quotes", response_model=QuoteListResponse)
+@router.get("/quotes", response_model=QuoteListResponse, dependencies=[Depends(identity.guard_intake)])
 async def list_quotes(
     intake_id: str,
     settings: Settings = Depends(get_settings),

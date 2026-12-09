@@ -10,7 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
-from app import package_rules
+from app import identity, package_rules
 from app.config import Settings, get_settings
 from app.estimates import basis
 from app.estimates import store as estimate_store
@@ -54,9 +54,15 @@ router = APIRouter()
 def generate_package(
     request: PackageGenerateRequest,
     background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> PackageResponse:
-    """Generate a procurement package from intake data."""
+    """Generate a procurement package from intake data.
+
+    A direct call (not through FastAPI) must pass ``user=None`` explicitly:
+    left out, ``user`` is the ``Depends`` marker and the owner check answers 404.
+    """
+    identity.guard_intake(request.intake_id, user, settings)
     # Load intake data
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{request.intake_id}.json"
@@ -365,6 +371,7 @@ def _merge_checklist(pkg_data: dict, intake: dict | None) -> None:
 async def list_packages(
     page: int = 1,
     per_page: int = 20,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> PackageListResponse:
     """List all generated packages with vendor and estimated-total summary fields."""
@@ -378,6 +385,8 @@ async def list_packages(
             continue
         package_file = pkg_dir / "package.json"
         if not package_file.exists():
+            continue
+        if not identity.package_allowed(pkg_dir.name, user, settings):
             continue
         try:
             pkg_data = json.loads(package_file.read_text())
@@ -402,7 +411,7 @@ async def list_packages(
     )
 
 
-@router.get("/packages/{package_id}", response_model=PackageResponse)
+@router.get("/packages/{package_id}", response_model=PackageResponse, dependencies=[Depends(identity.guard_package)])
 def get_package(
     package_id: str,
     settings: Settings = Depends(get_settings)
@@ -426,7 +435,7 @@ def get_package(
     return PackageResponse(**pkg_data)
 
 
-@router.delete("/packages/{package_id}", response_model=SuccessResponse)
+@router.delete("/packages/{package_id}", response_model=SuccessResponse, dependencies=[Depends(identity.guard_package)])
 async def delete_package(
     package_id: str,
     settings: Settings = Depends(get_settings)
@@ -489,7 +498,7 @@ async def delete_package(
     return SuccessResponse(message=f"Package {package_id} and its source intake/quote deleted")
 
 
-@router.get("/packages/{package_id}/download")
+@router.get("/packages/{package_id}/download", dependencies=[Depends(identity.guard_package)])
 async def download_package(
     package_id: str,
     settings: Settings = Depends(get_settings)

@@ -1,0 +1,129 @@
+"""Estimates, sourcing, packages, quotes, files and settings follow the intake's owner."""
+import io
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi import BackgroundTasks, HTTPException
+from fastapi.testclient import TestClient
+
+from app import defaults as defaults_module
+from app.api.routes.packages import generate_package
+from app.config import get_settings
+from app.models import PackageGenerateRequest
+
+ANN, BOB, ADMIN = {"X-User": "ann@noaa.gov"}, {"X-User": "bob@noaa.gov"}, {"X-User": "admin@noaa.gov"}
+
+
+@pytest.fixture(autouse=True)
+def identity_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "IDENTITY_HEADER", "X-User")
+    monkeypatch.setattr(s, "ADMIN_EMAILS", ["admin@noaa.gov"])
+
+
+@pytest.fixture
+def anns(client: TestClient, temp_output_dir: Path) -> Path:
+    """Ann's intake PR-9 with an (empty) estimate and a package directory holding one document."""
+    client.post("/api/intake", json={"requisition_number": "PR-9", "procurement_name": "Laptops"}, headers=ANN)
+    assert client.post("/api/estimates/PR-9/seed", json={}, headers=ANN).status_code == 200
+    pkg = temp_output_dir / "packages" / "pkg-PR-9"
+    pkg.mkdir(parents=True)
+    (pkg / "doc.pdf").write_bytes(b"%PDF-1.4 x")
+    (pkg / "pkg-PR-9.zip").write_bytes(b"PK")
+    (pkg / "package.json").write_text(json.dumps({
+        "id": "pkg-PR-9", "intake_id": "PR-9", "requisition_number": "PR-9", "procurement_name": "Laptops",
+        "status": "completed", "documents": [], "created_at": "2026-12-01T00:00:00"}))
+    return temp_output_dir
+
+
+def test_estimates_and_sourcing(client: TestClient, anns: Path) -> None:
+    assert client.get("/api/estimates/PR-9", headers=BOB).status_code == 404
+    assert client.post("/api/estimates/PR-9/seed", json={}, headers=BOB).status_code == 404
+    assert client.get("/api/intake/PR-9/sourcing", headers=BOB).status_code == 404
+    assert client.get("/api/estimates/PR-9", headers=ANN).status_code == 200
+
+
+def test_packages(client: TestClient, anns: Path) -> None:
+    assert client.get("/api/packages/pkg-PR-9", headers=BOB).status_code == 404
+    assert client.get("/api/packages/pkg-PR-9/download", headers=BOB).status_code == 404
+    assert client.delete("/api/packages/pkg-PR-9", headers=BOB).status_code == 404
+    assert client.post("/api/packages/generate", json={"intake_id": "PR-9"}, headers=BOB).status_code == 404
+    assert client.get("/api/packages", headers=BOB).json()["total"] == 0
+    assert client.get("/api/packages", headers=ANN).json()["total"] == 1
+    assert client.get("/api/packages/pkg-PR-9", headers=ADMIN).status_code == 200
+
+
+def test_files(client: TestClient, anns: Path) -> None:
+    assert client.get("/api/files/packages/pkg-PR-9/doc.pdf", headers=ANN).status_code == 200
+    assert client.get("/api/files/packages/pkg-PR-9/doc.pdf", headers=BOB).status_code == 404
+    # Bob owns a package of his own; a path that climbs out of it must not reach Ann's files.
+    client.post("/api/intake", json={"requisition_number": "PR-10", "procurement_name": "Mice"}, headers=BOB)
+    mine = anns / "packages" / "pkg-PR-10"
+    mine.mkdir()
+    (mine / "package.json").write_text(json.dumps({"id": "pkg-PR-10", "intake_id": "PR-10"}))
+    sneaky = "/api/files/packages/pkg-PR-10/%2e%2e/pkg-PR-9/doc.pdf"
+    assert client.get(sneaky, headers=BOB).status_code == 404
+    # Anything that is not inside a package directory is for administrators.
+    assert client.get("/api/files/sessions/intake-PR-9.json", headers=ANN).status_code == 404
+    assert client.get("/api/files/sessions/intake-PR-9.json", headers=ADMIN).status_code == 200
+
+
+def test_quotes(client: TestClient, anns: Path) -> None:
+    up = client.post("/api/quotes/upload", files={"file": ("q.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")},
+                     data={"intake_id": "PR-9"}, headers=ANN)
+    qid = up.json()["id"]
+    assert client.get(f"/api/quotes/{qid}", headers=ANN).status_code == 200
+    assert client.get(f"/api/quotes/{qid}", headers=BOB).status_code == 404
+    assert client.post(f"/api/quotes/{qid}/analyze", json={}, headers=BOB).status_code == 404
+    assert client.get("/api/quotes", params={"intake_id": "PR-9"}, headers=BOB).status_code == 404
+    bad = client.post("/api/quotes/upload", files={"file": ("q.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")},
+                      data={"intake_id": "PR-9"}, headers=BOB)
+    assert bad.status_code == 404
+
+
+@pytest.fixture
+def temp_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Settings are read from and written to a copy, never the developer's own defaults.json."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    example = Path(__file__).resolve().parents[4] / "defaults.example.json"
+    shutil.copy(example, repo / "defaults.example.json")
+    shutil.copy(example, repo / "defaults.json")
+    monkeypatch.setattr(defaults_module, "_repo_root", lambda: repo)
+    defaults_module.invalidate_cache()
+    yield repo / "defaults.json"
+    defaults_module.invalidate_cache()
+
+
+def test_settings_are_for_administrators(client: TestClient, temp_defaults: Path) -> None:
+    before = temp_defaults.read_bytes()
+    current = client.get("/api/defaults", headers=ANN)
+    assert current.status_code == 200
+    assert client.put("/api/defaults", json=current.json(), headers=ANN).status_code == 403
+    assert temp_defaults.read_bytes() == before
+    # The same body from an administrator is not refused for who they are.
+    assert client.put("/api/defaults", json=current.json(), headers=ADMIN).status_code != 403
+
+
+def test_generate_called_directly_needs_user_none(client: TestClient, anns: Path) -> None:
+    """A direct call skips FastAPI, so ``user`` must be passed; None means no owner check."""
+    request = PackageGenerateRequest(intake_id="PR-9", convert_to_pdf=False)
+    settings = get_settings()
+    # Left out, ``user`` is the Depends marker, which is not None: the owner check answers 404.
+    with pytest.raises(HTTPException) as e:
+        generate_package(request, BackgroundTasks(), settings=settings)
+    assert e.value.status_code == 404
+    # With user=None the call gets past the owner check. This intake's estimate
+    # has no lines, so generation itself stops at "estimate not ready" (409).
+    with pytest.raises(HTTPException) as e:
+        generate_package(request, BackgroundTasks(), user=None, settings=settings)
+    assert e.value.status_code == 409
+
+
+def test_identity_off_changes_nothing(client: TestClient, monkeypatch: pytest.MonkeyPatch, anns: Path) -> None:
+    monkeypatch.setattr(get_settings(), "IDENTITY_HEADER", None)
+    assert client.get("/api/packages/pkg-PR-9").status_code == 200
+    assert client.get("/api/files/sessions/intake-PR-9.json").status_code == 200
+    assert client.get("/api/estimates/PR-9").status_code == 200

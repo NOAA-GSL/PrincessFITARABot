@@ -11,9 +11,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app import defaults as defaults_module
+from app import identity
 from app.models.defaults import Defaults
 
 router = APIRouter()
@@ -49,7 +50,7 @@ async def get_defaults() -> dict[str, Any]:
     return out
 
 
-@router.put("/defaults", response_model=Defaults)
+@router.put("/defaults", response_model=Defaults, dependencies=[Depends(identity.require_admin)])
 async def update_defaults(payload: Defaults) -> Defaults:
     target = defaults_module.defaults_path()
 
