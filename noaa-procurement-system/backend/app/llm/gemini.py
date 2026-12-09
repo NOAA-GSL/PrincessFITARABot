@@ -116,6 +116,31 @@ class GeminiProvider(LLMProvider):
             supports=supports,
         )
 
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        """Answer with JSON only (Vertex JSON mode), no search tool.
+
+        Documentation source: google-genai 2.23.0 installed types,
+        GenerateContentConfig.response_mime_type ("application/json") and
+        GenerateContentResponse.text (None when there is no text part). JSON
+        mode cannot be combined with the search tool (see _search), so this
+        call has none.
+        Last verified: 2026-12-09
+        """
+        # The SDK call blocks; keep it off the event loop so a time limit can cancel the wait.
+        return await asyncio.to_thread(self._call_json, prompt, max_tokens)
+
+    def _call_json(self, prompt: str, max_output_tokens: int) -> str:
+        response = self.client.models.generate_content(
+            model=self._model_name,
+            contents=prompt,
+            config=self.genai_types.GenerateContentConfig(
+                max_output_tokens=max_output_tokens,
+                temperature=0,
+                response_mime_type="application/json",
+            ),
+        )
+        return response.text or ""
+
     def _call(self, prompt: str, max_output_tokens: int = 1000) -> str:
         """Call Vertex AI via the google-genai SDK."""
         response = self.client.models.generate_content(

@@ -64,6 +64,16 @@ class LLMProvider(ABC):
         """Answer ``prompt`` using live web search and report the pages used."""
         raise NotImplementedError(f"{self.provider_name} does not support search")
 
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        """Answer ``prompt`` with a JSON document only, without search.
+
+        ``prompt`` is used exactly as given, never formatted. The default goes
+        through :meth:`generate_content` with a template that is only the
+        placeholder, so braces in the prompt survive; providers with a JSON
+        mode override this.
+        """
+        return await self.generate_content("{prompt}", {"prompt": prompt}, max_tokens=max_tokens)
+
     @abstractmethod
     async def extract_quote_data(self, pdf_text: str) -> ExtractedQuoteData:
         """Extract structured data from quote PDF text.

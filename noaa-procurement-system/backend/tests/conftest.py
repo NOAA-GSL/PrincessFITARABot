@@ -1,4 +1,5 @@
 """Shared pytest fixtures."""
+import asyncio
 import shutil
 from collections.abc import Generator
 from pathlib import Path
@@ -113,6 +114,44 @@ class FakeSearchProvider:
 @pytest.fixture
 def fake_provider() -> FakeSearchProvider:
     return FakeSearchProvider()
+
+
+class FakeAgentProvider(FakeSearchProvider):
+    """A provider that searches and answers JSON-only calls, for "Prepare this purchase".
+
+    ``json_replies`` maps a piece of the prompt (a step's task line is enough)
+    to the reply; a reply that is an exception is raised. A prompt nothing
+    matches gets an empty reply, which every step treats as no answer.
+    ``delay`` makes every JSON call wait that many seconds first.
+    """
+    provider_name = "fake"
+    model_name = "fake-model"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.json_replies: dict[str, str | Exception] = {}
+        self.json_prompts: list[str] = []
+        self.delay: float = 0
+
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        self.json_prompts.append(prompt)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        for needle, reply in self.json_replies.items():
+            if needle in prompt:
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+        return ""
+
+    def all_prompts(self) -> list[str]:
+        """Every prompt this provider was given, JSON calls first, then searches."""
+        return self.json_prompts + self.prompts
+
+
+@pytest.fixture
+def agent_provider() -> FakeAgentProvider:
+    return FakeAgentProvider()
 
 
 @pytest.fixture
