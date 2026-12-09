@@ -1,4 +1,4 @@
-"""Private API for the workflow app. Exists only when SERVICE_API_TOKEN is set.
+"""Private API for the workflow app. Exists only when SERVICE_API_TOKEN is set (to 32 characters or more).
 
 The workflow app owns the purchase request; this app owns the package. The
 workflow app creates one intake per request, sends the requestor to the wizard,
@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
@@ -46,15 +47,75 @@ READY = (PackageStatus.COMPLETED.value, PackageStatus.VALIDATED.value)
 NOT_FOUND = "Not Found"
 
 
+# A shared secret shorter than this can be guessed; it is treated as not set at all.
+MIN_TOKEN_LENGTH = 32
+
+
+def _setting(settings: Settings) -> str:
+    """The token setting without the space around it (a secret read from a file ends with a line break)."""
+    return (settings.SERVICE_API_TOKEN or "").strip()
+
+
+def configured_token(settings: Settings) -> str | None:
+    """The token this API answers to, or None when it is switched off: unset, blank or too short."""
+    token = _setting(settings)
+    return token if len(token) >= MIN_TOKEN_LENGTH else None
+
+
+def token_is_too_short(settings: Settings) -> bool:
+    """Whether a token is set but is too short to be used. For the warning at startup."""
+    return 0 < len(_setting(settings)) < MIN_TOKEN_LENGTH
+
+
+def refusal(settings: Settings, sent: bytes | None) -> tuple[int, str] | None:
+    """Why a request to this API is turned away, or None when it carries the right token.
+
+    The one decision, used by the gate in front of the whole prefix and by the
+    routes' own dependency: 404 when the API is switched off, 401 without the token.
+    """
+    expected = configured_token(settings)
+    if expected is None:
+        return 404, NOT_FOUND
+    # Bytes, so any header text can be compared; compare_digest takes the same time wherever they differ.
+    if not sent or not hmac.compare_digest(sent, expected.encode()):
+        return 401, "Bad service token"
+    return None
+
+
 def require_service(x_service_token: str | None = Header(default=None),
                     settings: Settings = Depends(get_settings)) -> None:
     """404 when the service API is switched off; 401 without the right token."""
-    expected = settings.SERVICE_API_TOKEN
-    if not expected or not expected.strip():
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
-    # Bytes, so any header text can be compared; compare_digest takes the same time wherever they differ.
-    if not x_service_token or not hmac.compare_digest(x_service_token.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="Bad service token")
+    refused = refusal(settings, x_service_token.encode() if x_service_token is not None else None)
+    if refused:
+        raise HTTPException(status_code=refused[0], detail=refused[1])
+
+
+class ServiceGate:
+    """Stands in front of everything under the service prefix, before the router is asked anything.
+
+    The routes' own dependency runs only when a route matches, so a wrong
+    method (405), a trailing slash (307), an address with nothing at it and a
+    CORS preflight would otherwise answer without the switch or the token
+    having been looked at. Here every request under the prefix is refused the
+    same way first: 404 while the API is switched off, 401 without the token.
+    """
+
+    def __init__(self, app: ASGIApp, prefix: str) -> None:
+        self.app = app
+        self.prefix = prefix.rstrip("/")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and self._covers(scope["path"]):
+            sent = [value for name, value in scope["headers"] if name == b"x-service-token"]
+            # A token sent twice is not a token: which of the two would count is not for the sender to choose.
+            refused = refusal(get_settings(), sent[0] if len(sent) == 1 else None)
+            if refused:
+                await JSONResponse({"detail": refused[1]}, status_code=refused[0])(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+    def _covers(self, path: str) -> bool:
+        return path == self.prefix or path.startswith(self.prefix + "/")
 
 
 # Not in the published schema: the API is private, and is absent altogether when switched off.

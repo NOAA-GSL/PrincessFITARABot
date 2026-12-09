@@ -1,4 +1,5 @@
-"""Starting with IDENTITY_HEADER set says, once, that the header is trusted as given."""
+"""What startup warns about: a trusted identity header, and a service token too short to be used."""
+import re
 import logging
 from pathlib import Path
 
@@ -29,3 +30,35 @@ def test_no_warning_without_it(temp_output_dir: Path, caplog: pytest.LogCaptureF
     with caplog.at_level(logging.INFO), TestClient(app):
         pass
     assert _proxy_warnings(caplog) == []
+
+
+def _token_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if "SERVICE_API_TOKEN" in r.getMessage()]
+
+
+@pytest.mark.parametrize("setting", ["hunter2-is-too-short", "  hunter2-is-too-short\n", "x", "z" * 31])
+def test_a_warning_when_the_service_token_is_too_short_to_use(
+    temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, setting: str
+) -> None:
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", setting)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    found = _token_warnings(caplog)
+    assert len(found) == 1 and found[0].levelno == logging.WARNING and found[0].name == "app.main"
+    message = found[0].getMessage()
+    assert "32 characters" in message and "off" in message
+    # Neither the token nor how long it is: the only number is the length that is needed.
+    assert setting.strip() not in caplog.text
+    assert re.findall(r"\d+", message) == ["32"]
+    assert setting.strip() not in " ".join(str(a) for r in caplog.records for a in (r.args or ()))
+
+
+@pytest.mark.parametrize("setting", [None, "", "   ", "\n", "k" * 32, "a-long-enough-token-0123456789-abcdefgh\n"])
+def test_no_token_warning_when_it_is_unset_blank_or_long_enough(
+    temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, setting: str | None
+) -> None:
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", setting)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert _token_warnings(caplog) == []
+    assert not setting or not setting.strip() or setting.strip() not in caplog.text

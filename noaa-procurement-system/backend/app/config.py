@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # People who see every intake and may change Settings. JSON list in the environment.
     ADMIN_EMAILS: list[str] = []
     # Shared secret for /api/service (the workflow app). Unset = the service API does not exist.
+    # At least 32 characters (space around it is ignored); a shorter one counts as unset, with a
+    # warning at startup.
     SERVICE_API_TOKEN: str | None = None
     # A return link is accepted only when it starts with this, e.g. https://workflow.example.gov/
     RETURN_URL_PREFIX: str | None = None

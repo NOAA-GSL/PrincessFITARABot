@@ -40,6 +40,14 @@ async def lifespan(app: FastAPI):
             settings.IDENTITY_HEADER,
         )
 
+    if service.token_is_too_short(settings):
+        # Says only that it is too short: never the token, nor how long it is.
+        logger.warning(
+            "SERVICE_API_TOKEN is set but is too short to be used: it needs at least %d characters. "
+            "The service API (/api/service) is switched off until it has a longer one.",
+            service.MIN_TOKEN_LENGTH,
+        )
+
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
         Path(dir_path).mkdir(parents=True, exist_ok=True)
@@ -71,6 +79,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Added last, so outermost: everything under /api/service is refused here (404
+    # when SERVICE_API_TOKEN is not set, 401 without the token) before CORS or the
+    # router can answer for it.
+    app.add_middleware(service.ServiceGate, prefix=f"{settings.API_V1_PREFIX}/service")
+
     # Include routers
     app.include_router(health.router, prefix=settings.API_V1_PREFIX, tags=["Health"])
     app.include_router(intake.router, prefix=settings.API_V1_PREFIX, tags=["Intake"])
@@ -83,7 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(packages.router, prefix=settings.API_V1_PREFIX, tags=["Packages"])
     app.include_router(files.router, prefix=settings.API_V1_PREFIX, tags=["Files"])
     app.include_router(defaults.router, prefix=settings.API_V1_PREFIX, tags=["Defaults"])
-    # The workflow app's private API: every route answers 404 unless SERVICE_API_TOKEN is set.
+    # The workflow app's private API: 404 unless SERVICE_API_TOKEN is set (see ServiceGate above).
     app.include_router(service.router, prefix=settings.API_V1_PREFIX, tags=["Service"])
 
     return app

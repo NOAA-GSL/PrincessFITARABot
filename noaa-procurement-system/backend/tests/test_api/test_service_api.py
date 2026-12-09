@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.estimates import store as estimate_store
 
-TOKEN = {"X-Service-Token": "s3cret"}
+# Long enough to count: a token setting under 32 characters switches the API off.
+SECRET = "s3cret-test-token-0123456789-abcdefgh"
+TOKEN = {"X-Service-Token": SECRET}
 NEW = {"external_ref": "PROC-2026-0001", "owner_email": "Ann@noaa.gov", "procurement_name": "Laptops",
        "is_it_purchase": True, "purchase_path": "micropurchase", "estimated_value": "4200.00",
        "return_url": "https://workflow.example.gov/procurement/1"}
@@ -21,7 +23,7 @@ SECRET_FILE = b"not for the workflow app"
 def on(monkeypatch: pytest.MonkeyPatch, example_defaults: Path) -> None:
     """The service API switched on. Creating an intake reads the defaults, so the example file stands in."""
     s = get_settings()
-    monkeypatch.setattr(s, "SERVICE_API_TOKEN", "s3cret")
+    monkeypatch.setattr(s, "SERVICE_API_TOKEN", SECRET)
     monkeypatch.setattr(s, "RETURN_URL_PREFIX", "https://workflow.example.gov/")
 
 
@@ -71,9 +73,9 @@ def test_an_empty_token_setting_is_off_and_an_empty_token_does_not_match_it(
 def test_wrong_or_missing_token_is_401(client: TestClient, on: None, temp_output_dir: Path) -> None:
     assert client.post("/api/service/intakes", json=NEW).status_code == 401
     assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "nope"}).status_code == 401
-    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "s3cret "}).status_code == 401
-    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "S3CRET"}).status_code == 401
-    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": "s3cré".encode()}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": SECRET + " x"}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": SECRET.upper()}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": SECRET.replace("e", "é").encode()}).status_code == 401
     assert client.get("/api/service/intakes/PROC-2026-0001", headers={"X-Service-Token": ""}).status_code == 401
     assert client.get("/api/service/intakes/PROC-2026-0001/documents/son.pdf").status_code == 401
     assert not list((temp_output_dir / "sessions").iterdir())
@@ -82,12 +84,12 @@ def test_wrong_or_missing_token_is_401(client: TestClient, on: None, temp_output
 def test_the_token_is_checked_before_the_body_is_read(client: TestClient, on: None) -> None:
     assert client.post("/api/service/intakes", content=b"{not json").status_code == 401
     assert client.post("/api/service/intakes", json={"external_ref": "../x"}).status_code == 401
-    assert client.get("/api/service/intakes/..%2Fx", headers={"X-Service-Token": "nope"}).status_code in (401, 404)
+    assert client.get("/api/service/intakes/..%2Fx", headers={"X-Service-Token": "nope"}).status_code == 401
 
 
 def test_the_token_in_another_place_does_not_count(client: TestClient, on: None) -> None:
-    assert client.post("/api/service/intakes?x_service_token=s3cret", json=NEW).status_code == 401
-    assert client.post("/api/service/intakes", json=NEW, headers={"Authorization": "Bearer s3cret"}).status_code == 401
+    assert client.post(f"/api/service/intakes?x_service_token={SECRET}", json=NEW).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"Authorization": f"Bearer {SECRET}"}).status_code == 401
 
 
 def test_the_api_is_not_listed_in_the_published_schema(client: TestClient, on: None) -> None:
@@ -101,7 +103,7 @@ def test_nothing_about_a_call_is_logged(client: TestClient, on: None, caplog: py
         client.post("/api/service/intakes", json={**NEW, "owner_email": "nobody"}, headers=TOKEN)
         client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN)
     logged = caplog.text.lower()
-    for private in ("s3cret", "wrong-token-value", "ann@noaa.gov", "laptops", "workflow.example.gov"):
+    for private in (SECRET, "s3cret", "wrong-token-value", "ann@noaa.gov", "laptops", "workflow.example.gov"):
         assert private not in logged
 
 
@@ -811,3 +813,113 @@ def test_a_corrupt_intake_file_is_refused_not_a_500(
     _package(temp_output_dir)
     _not_the_services(client, temp_output_dir)
     assert path.read_bytes() == content
+
+
+# ── the whole of /api/service is behind the switch and the token ────────────
+
+# Requests no route answers with its handler: a wrong method (405 from the router),
+# a trailing slash (307), nothing at that address at all, and a CORS preflight.
+OFF_ROUTE = [
+    ("GET", "/api/service"), ("GET", "/api/service/"), ("POST", "/api/service"),
+    ("GET", "/api/service/intakes"), ("PUT", "/api/service/intakes"), ("DELETE", "/api/service/intakes"),
+    ("POST", "/api/service/intakes/"), ("GET", "/api/service/intakes/PROC-2026-0001/"),
+    ("POST", "/api/service/intakes/PROC-2026-0001"), ("DELETE", "/api/service/intakes/PROC-2026-0001"),
+    ("PATCH", "/api/service/intakes/PROC-2026-0001"), ("HEAD", "/api/service/intakes/PROC-2026-0001"),
+    ("OPTIONS", "/api/service/intakes"),
+    ("POST", "/api/service/intakes/PROC-2026-0001/documents/son.pdf"),
+    ("GET", "/api/service/intakes/PROC-2026-0001/documents/son.pdf/"),
+    ("GET", "/api/service/intakes/PROC-2026-0001/documents"),
+    ("GET", "/api/service/nothing"), ("GET", "/api/service/nothing/here/at/all"), ("GET", "/api/service/openapi.json"),
+]
+PREFLIGHT = {"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST",
+             "Access-Control-Request-Headers": "x-service-token"}
+
+
+def _ask(client: TestClient, method: str, path: str, headers: dict) -> tuple[int, bytes]:
+    extra = PREFLIGHT if method == "OPTIONS" else {}
+    r = client.request(method, path, headers={**extra, **headers}, follow_redirects=False)
+    return r.status_code, r.content
+
+
+@pytest.mark.parametrize(("method", "path"), OFF_ROUTE)
+@pytest.mark.parametrize("setting", [None, "", "  \n", "too-short-to-count"])
+def test_switched_off_everything_under_the_prefix_is_404(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str, setting: str | None
+) -> None:
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", setting)
+    for headers in ({}, TOKEN, {"X-Service-Token": setting or ""}):
+        status, content = _ask(client, method, path, headers)
+        assert status == 404, (method, path, headers)
+        assert content == (b"" if method == "HEAD" else b'{"detail":"Not Found"}')
+
+
+@pytest.mark.parametrize(("method", "path"), OFF_ROUTE)
+def test_switched_on_the_token_is_asked_for_before_anything_else(
+    client: TestClient, on: None, method: str, path: str
+) -> None:
+    for headers in ({}, {"X-Service-Token": "nope"}, {"X-Service-Token": ""}):
+        assert _ask(client, method, path, headers)[0] == 401, (method, path, headers)
+
+
+def test_with_the_token_the_router_answers_as_usual(client: TestClient, on: None) -> None:
+    assert _ask(client, "GET", "/api/service/intakes", TOKEN)[0] == 405
+    assert _ask(client, "POST", "/api/service/intakes/", TOKEN)[0] == 307
+    assert _ask(client, "GET", "/api/service/nothing", TOKEN)[0] == 404
+
+
+def test_the_gate_covers_only_the_service_prefix(client: TestClient, on: None) -> None:
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/intake").status_code == 200
+    assert client.get("/api/services").status_code == 404           # not 401: not under /api/service/
+    assert client.get("/api/service-desk").status_code == 404
+
+
+def test_a_token_sent_twice_is_refused(client: TestClient, on: None) -> None:
+    for pair in ([("X-Service-Token", "nope"), ("X-Service-Token", SECRET)],
+                 [("X-Service-Token", SECRET), ("X-Service-Token", "nope")]):
+        assert client.get("/api/service/intakes/PROC-2026-0001", headers=pair).status_code == 401
+
+
+# ── the token setting ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("setting", [SECRET + "\n", SECRET + "\r\n", "  " + SECRET + " ", "\t" + SECRET])
+def test_space_around_the_token_setting_is_not_part_of_the_token(
+    client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """A secret read from a file or pasted into an env file often ends with a line break."""
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", setting)
+    assert client.post("/api/service/intakes", json=NEW, headers=TOKEN).status_code == 200
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers=TOKEN).status_code == 200
+    assert client.get("/api/service/intakes/PROC-2026-0001", headers={"X-Service-Token": "nope"}).status_code == 401
+
+
+def test_a_token_under_32_characters_is_off_and_one_of_32_is_on(
+    client: TestClient, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short, enough = "a" * 31, "a" * 32
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", short)
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": short}).status_code == 404
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", " " * 8 + short + "\n")      # padding does not count
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": short}).status_code == 404
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", enough)
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": short}).status_code == 401
+    assert client.post("/api/service/intakes", json=NEW, headers={"X-Service-Token": enough}).status_code == 200
+
+
+def test_the_route_guard_itself_applies_the_same_rule(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Called directly: the routes stay closed even if the gate in front of them were taken away."""
+    from fastapi import HTTPException
+
+    from app.api.routes import service
+
+    settings = get_settings()
+    assert service.require_service(SECRET, settings) is None
+    for setting, sent, status in ((SECRET, "nope", 401), (SECRET, None, 401), (SECRET + "\n", SECRET, None),
+                                  ("a" * 31, "a" * 31, 404), (None, SECRET, 404), ("  ", "  ", 404)):
+        monkeypatch.setattr(settings, "SERVICE_API_TOKEN", setting)
+        if status is None:
+            assert service.require_service(sent, settings) is None
+            continue
+        with pytest.raises(HTTPException) as refused:
+            service.require_service(sent, settings)
+        assert refused.value.status_code == status
