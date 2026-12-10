@@ -31,6 +31,7 @@ from app.preparation.models import (
     UNREACHABLE,
     Brief,
     Preparation,
+    StepRecord,
     now_iso,
 )
 from tests import faults
@@ -1416,6 +1417,23 @@ def test_a_result_is_not_stored_under_another_run_or_without_a_preparation(ready
     write_pending(ready_to_run, "run-1")
     runner._finish(ready_to_run, REF, "run-1", [], {"schema": 1}, None)
     assert (store.load(ready_to_run, REF).status, store.load(ready_to_run, REF).result) == ("ready", {"schema": 1})
+
+
+def test_a_result_that_comes_once_the_time_limit_has_passed_is_not_stored_as_ready(ready_to_run: Path) -> None:
+    """A reader has been told since the limit passed that the run failed: it never reads failed and then ready."""
+    limit = get_settings().PREPARATION_TIMEOUT_SECONDS
+    write_pending(ready_to_run, started_at=(datetime.now(UTC) - timedelta(seconds=limit + 1)).isoformat())
+    told = store.load(ready_to_run, REF).public_view(limit)
+    assert told == {"status": "failed", "message": TIMED_OUT}
+    steps = [StepRecord(step="itemise", started_at=now_iso(), finished_at=now_iso(), outcome="ok")]
+    runner._finish(ready_to_run, REF, "run-1", steps, {"schema": 1}, None)
+    kept = store.load(ready_to_run, REF)
+    assert (kept.status, kept.message, kept.result) == ("failed", TIMED_OUT, None) and kept.finished_at
+    assert kept.public_view(limit) == told and kept.steps == steps
+    # Why a run failed is stored as the run gave it, late or not.
+    write_pending(ready_to_run, started_at=(datetime.now(UTC) - timedelta(seconds=limit + 1)).isoformat())
+    runner._finish(ready_to_run, REF, "run-1", [], None, STOPPED)
+    assert (store.load(ready_to_run, REF).status, store.load(ready_to_run, REF).message) == ("failed", STOPPED)
 
 
 # ── a check of the mandatory sources the run had to stop ─────────────────────

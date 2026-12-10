@@ -1105,7 +1105,16 @@ async def _prepare(run: _Run) -> dict[str, Any]:
 
 def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecord],
             result: dict[str, Any] | None, message: str | None) -> None:
-    """Store the outcome, unless the preparation is gone, belongs to a newer run or is no longer pending."""
+    """Store the outcome, unless the preparation is gone, belongs to a newer run or is no longer pending.
+
+    A result is stored as ready only while the preparation is inside its
+    time limit as a reader counts it (``Preparation.is_stale``, by the
+    clock; the run counts its own time otherwise, and writing takes a
+    moment). Past it a reader has been told that the run ran out of time,
+    and may have stopped asking: that is what is stored, so that nobody
+    reads failed and then ready. The forms of such a run are not
+    published either (app.api.routes.packages).
+    """
     if store.load(output_dir, intake_id) is None:
         return
 
@@ -1115,7 +1124,9 @@ def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecor
             raise _Superseded
         current.steps = steps
         current.finished_at = now_iso()
-        if result is not None:
+        if result is not None and current.is_stale(get_settings().PREPARATION_TIMEOUT_SECONDS):
+            current.status, current.result, current.message = "failed", None, TIMED_OUT
+        elif result is not None:
             current.status, current.result, current.message = "ready", result, None
         else:
             current.status, current.result, current.message = "failed", None, message
