@@ -275,11 +275,31 @@ def _item(line: EstimateLine) -> str:
 _STORE, _FORMS = "store", "forms"
 _pools: dict[str, ThreadPoolExecutor] = {}
 _pools_lock = threading.Lock()
+# Set once the application has begun to end the run's threads (see shut_down).
+_stopping = False
+
+
+class ApplicationStopping(Exception):
+    """The application is stopping: no forms are begun."""
+
+
+def start() -> None:
+    """Forms may be begun: called when the application starts."""
+    global _stopping
+    with _pools_lock:
+        _stopping = False
 
 
 def _pool(kind: str) -> ThreadPoolExecutor:
-    """The run's threads for work on the stores, or for the forms. Started when first needed."""
+    """The run's threads for work on the stores, or for the forms. Started when first needed.
+
+    Raises ``ApplicationStopping`` for the forms once the application has
+    begun to stop: nothing would end threads started after it ended them,
+    and nothing would wait for forms being made on them.
+    """
     with _pools_lock:
+        if _stopping and kind == _FORMS:
+            raise ApplicationStopping
         pool = _pools.get(kind)
         if pool is None:
             pool = _pools[kind] = ThreadPoolExecutor(
@@ -296,10 +316,14 @@ def shut_down() -> None:
     waiting is done first: it is short, and a run waiting for it would
     otherwise be stopped where it stands, its result never stored. Forms
     still waiting for a thread are dropped: they take long, and their run
-    says that they could not be generated. A run that comes later starts
-    new threads.
+    says that they could not be generated. A run that is still going
+    afterwards starts new threads for its work on the stores, so that what
+    it found is stored, but begins no forms (see ``_pool``) until the
+    application has started again (``start``).
     """
+    global _stopping
     with _pools_lock:
+        _stopping = True
         pools = dict(_pools)
         _pools.clear()
     # Every pool is told before any is waited for: forms still waiting are
@@ -926,7 +950,13 @@ async def _forms(run: _Run) -> str:
     # package appears later, and how it ended is logged whoever is still
     # waiting (the callback is there from the start).
     ended, left = asyncio.Event(), threading.Event()
-    build = _pool(_FORMS).submit(_generate, run.intake_id, run.run_id)
+    try:
+        build = _pool(_FORMS).submit(_generate, run.intake_id, run.run_id)
+    except (ApplicationStopping, RuntimeError) as e:
+        # The application is stopping (RuntimeError: its threads were ended just as the forms were
+        # handed to them). Nothing was generated, and nothing will be.
+        run.note(FORMS_FAILED)
+        return error_outcome(ApplicationStopping() if isinstance(e, RuntimeError) else e)
     build.add_done_callback(partial(_ended_late, left))
     build.add_done_callback(partial(_tell, asyncio.get_running_loop(), ended))
     try:

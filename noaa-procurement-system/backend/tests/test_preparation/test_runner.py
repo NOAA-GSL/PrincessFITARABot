@@ -196,6 +196,7 @@ class HeldForms:
         """Let them go, and come back when their thread has ended."""
         self._release.set()
         runner.shut_down()
+        runner.start()
 
 
 def folder(output_dir: Path) -> list[str]:
@@ -1840,9 +1841,33 @@ async def test_the_run_s_threads_are_few_and_end_when_they_are_shut_down(
     runner.shut_down()
     assert _run_threads() == []
     runner.shut_down()                                  # twice is once
-    # A run that comes later has threads again.
+    # Once the application has started again, a run has threads again, for its forms too.
+    runner.start()
     write_pending(ready_to_run, "run-4")
-    assert (await run(ready_to_run, "run-4")).status == "ready" and _run_threads()
+    prep = await run(ready_to_run, "run-4")
+    assert outcomes(prep)["forms"] == "ok" and [t for t in _run_threads() if "-forms" in t.name]
+
+
+async def test_a_run_still_going_when_the_application_stops_begins_no_forms_and_stores_what_it_found(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    """Nothing would end threads begun after the application had ended them, nor wait for forms made on them."""
+    answer_everything(preparing)
+    runner.shut_down()
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and prep.result["answers"]["price_reasonable"]
+    assert outcomes(prep)["forms"] == "error:ApplicationStopping" and runner.FORMS_FAILED in notes(prep)
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+    assert [t for t in _run_threads() if "-forms" in t.name] == []
+
+
+def test_the_application_lets_forms_be_begun_when_it_starts(temp_output_dir: Path) -> None:
+    runner.shut_down()
+    with pytest.raises(runner.ApplicationStopping):
+        runner._pool("forms")
+    with TestClient(app):
+        assert runner._pool("forms").submit(lambda: "made").result(5) == "made"
+    with pytest.raises(runner.ApplicationStopping):
+        runner._pool("forms")
 
 
 def _on_the_event_loop() -> bool:
@@ -1910,6 +1935,9 @@ def test_shutting_down_finishes_the_work_on_the_stores_that_was_waiting_and_drop
     stopping.start()
     stopping.join(0.2)
     assert stopping.is_alive()                          # it waits for the work under way
+    # Every kind of thread was told before any was waited for: the forms that were
+    # waiting are dropped already, while the work on the stores is still under way.
+    assert built.cancelled() and not stored.done()
     let_go.set()
     stopping.join(10)
     assert not stopping.is_alive() and all(job.result(0) for job in under_way)
@@ -2325,3 +2353,27 @@ async def test_a_look_that_shows_no_preparation_still_ends_the_run(
     store.delete(ready_to_run, REF)
     with pytest.raises(runner._Superseded):
         await runner._still_mine(ready_to_run, REF, "run-1")
+
+
+async def test_a_call_that_is_not_made_is_closed_not_left_never_awaited(
+        ready_to_run: Path, agent_provider: FakeAgentProvider) -> None:
+    """A coroutine nobody awaits is complained of when it is thrown away."""
+    import inspect
+
+    made: list[object] = []
+
+    class Keeps(FakeAgentProvider):
+        def generate_json(self, prompt: str, max_tokens: int = 8000) -> object:
+            made.append(super().generate_json(prompt, max_tokens))
+            return made[-1]
+
+        def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> object:
+            made.append(super().search(prompt, http_timeout_seconds=http_timeout_seconds))
+            return made[-1]
+
+    theirs = runner._WhileCurrent(Keeps(), ready_to_run, REF, "an-earlier-run")
+    with pytest.raises(runner._Superseded):
+        await theirs.generate_json("anything")
+    with pytest.raises(runner._Superseded):
+        await theirs.search("anything")
+    assert [inspect.getcoroutinestate(call) for call in made] == [inspect.CORO_CLOSED] * 2

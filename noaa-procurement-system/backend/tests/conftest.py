@@ -39,11 +39,15 @@ def preparation_threads(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None
     Asks for ``monkeypatch`` so that it ends before the settings a test
     changed are put back: forms still being made end in the test's own
     temporary directory. A test that leaves forms held up lets them go itself.
+    Ending them is how the application stops, after which no forms are
+    begun: each test begins as the application does when it has started.
     """
-    yield
     from app.preparation import runner
 
+    runner.start()
+    yield
     runner.shut_down()
+    runner.start()
 
 
 @pytest.fixture(autouse=True)

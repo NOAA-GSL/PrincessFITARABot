@@ -68,6 +68,9 @@ async def lifespan(app: FastAPI):
         logger.info("Removed %d earlier cop%s of packages kept under packages/.replaced", pruned,
                     "y" if pruned == 1 else "ies")
 
+    # A preparation may begin forms from here on, until the application stops.
+    preparation_runner.start()
+
     yield
 
     # Shutdown
