@@ -19,11 +19,11 @@ import stat
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
@@ -46,6 +46,7 @@ from app.preparation import store as preparation_store
 from app.sourcing import store as sourcing_store
 
 logger = logging.getLogger(__name__)
+Body = TypeVar("Body", bound=BaseModel)
 
 # The reference becomes a file name (intake-{ref}.json, pkg-{ref}/), so it is held
 # to one plain path segment. Matched whole: "$" alone would let a trailing newline by.
@@ -148,6 +149,29 @@ class ServiceGate:
 router = APIRouter(prefix="/service", dependencies=[Depends(require_service)], include_in_schema=False)
 
 
+def a_reference(value: str) -> str:
+    """The reference as it is, when it can be one. Raises ValueError otherwise, as the two below do."""
+    if not REF.fullmatch(value):
+        raise ValueError("Letters, digits, dot, dash and underscore only, at most 64, starting with a letter or digit.")
+    return value
+
+
+def an_owner(value: str) -> str:
+    """The owner's address, lower-cased and without the space around it."""
+    value = value.strip().lower()
+    if (len(value) > 254 or not EMAIL_TEXT.fullmatch(value) or not EMAIL.fullmatch(value)
+            or ".." in value or value.endswith(".")):
+        raise ValueError("Not an email address.")
+    return value
+
+
+def a_return_link(value: str | None) -> str | None:
+    """The return link, when it is written as one. Whether it is under RETURN_URL_PREFIX is asked by the route."""
+    if value is not None and not URL_TEXT.fullmatch(value):
+        raise ValueError("Not a usable link.")
+    return value
+
+
 class ServiceIntake(TextBody):
     external_ref: str = Field(..., description="The workflow request's reference; becomes the intake id")
     owner_email: str
@@ -160,18 +184,12 @@ class ServiceIntake(TextBody):
     @field_validator("external_ref")
     @classmethod
     def _ref(cls, value: str) -> str:
-        if not REF.fullmatch(value):
-            raise ValueError("Letters, digits, dot, dash and underscore only, at most 64, starting with a letter or digit.")
-        return value
+        return a_reference(value)
 
     @field_validator("owner_email")
     @classmethod
     def _owner(cls, value: str) -> str:
-        value = value.strip().lower()
-        if (len(value) > 254 or not EMAIL_TEXT.fullmatch(value) or not EMAIL.fullmatch(value)
-                or ".." in value or value.endswith(".")):
-            raise ValueError("Not an email address.")
-        return value
+        return an_owner(value)
 
     @field_validator("procurement_name")
     @classmethod
@@ -200,13 +218,15 @@ class ServiceIntake(TextBody):
     @field_validator("return_url")
     @classmethod
     def _url(cls, value: str | None) -> str | None:
-        if value is not None and not URL_TEXT.fullmatch(value):
-            raise ValueError("Not a usable link.")
-        return value
+        return a_return_link(value)
 
 
 async def _body(request: Request) -> ServiceIntake:
-    """The request body, read here so that it is read only after the token has been accepted.
+    return await read_body(request, ServiceIntake)
+
+
+async def read_body(request: Request, model: type[Body]) -> Body:
+    """The request body as ``model``, read here so that it is read only after the token has been accepted.
 
     No more than MAX_BODY bytes are taken in: a larger length is refused as
     declared, and the read stops at the limit whatever was declared. A refusal
@@ -226,13 +246,13 @@ async def _body(request: Request) -> ServiceIntake:
     except (ValueError, RecursionError):
         raise HTTPException(status_code=422, detail="The body is not JSON.") from None
     try:
-        return ServiceIntake.model_validate(payload)
+        return model.model_validate(payload)
     except ValidationError as exc:
         detail = exc.errors(include_url=False, include_context=False, include_input=False)
         raise HTTPException(status_code=422, detail=detail) from None
 
 
-def _check_return_url(url: str | None, settings: Settings) -> None:
+def check_return_url(url: str | None, settings: Settings) -> None:
     if url is None:
         return
     prefix = settings.RETURN_URL_PREFIX
@@ -246,20 +266,24 @@ def _check_return_url(url: str | None, settings: Settings) -> None:
 @router.post("/intakes")
 def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = Depends(get_settings)) -> dict:
     """Create the intake for a request, or bring an existing one's path and return link up to date."""
-    _check_return_url(body.return_url, settings)
-    output_dir = Path(settings.OUTPUT_DIR)
-    sessions_dir = output_dir / "sessions"
-    now = datetime.now(UTC).isoformat()
-    intake_id = body.external_ref
-    created = not _name_is_taken(sessions_dir / f"intake-{intake_id}.json")
+    return put_intake(body, settings)
 
+
+def reference_is_an_intake(intake_id: str, owner: str, settings: Settings) -> bool:
+    """Whether the reference is an intake already, one this API may bring up to date for ``owner``.
+
+    False when the reference is free for ``owner`` to have an intake made
+    under. Refused with a 409, and nothing changed, when it is neither. May
+    end with a 503 when what is stored cannot be looked at just now.
+    """
+    taken = _name_is_taken(Path(settings.OUTPUT_DIR) / "sessions" / f"intake-{intake_id}.json")
     # A reference that is already an intake is brought up to date only when the
     # workflow app made it, for the same owner (see _own_intake). Anything else
     # - made in the wizard, someone else's, a record that cannot be read - is
     # left exactly as it is: the workflow app's request must not take over, or
     # write into, another person's work. Read without migrating, so that a
     # refusal changes nothing at all.
-    if not created and _own_intake(intake_id, settings, owner=body.owner_email) is None:
+    if taken and _own_intake(intake_id, settings, owner=owner) is None:
         logger.info("service: intake %s refused, it belongs to someone else", intake_id)
         raise HTTPException(
             status_code=409,
@@ -269,8 +293,23 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
     # left by an earlier intake of the same id. The same rule as in the wizard
     # (identity.left_behind_by_another): unless every one of them is stamped for
     # this owner, the reference is not handed over and nothing on disk changes.
-    if created and identity.left_behind_by_another(intake_id, body.owner_email, settings):
+    if not taken and identity.left_behind_by_another(intake_id, owner, settings):
         raise _left_behind(intake_id)
+    return taken
+
+
+def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None = None) -> dict:
+    """What ``create_or_update`` does, for it and for a preparation (app.api.routes.preparations).
+
+    ``purpose`` is what the purchase is for, as the requestor gave it for a
+    preparation: it becomes the intake's when the intake has none.
+    """
+    check_return_url(body.return_url, settings)
+    output_dir = Path(settings.OUTPUT_DIR)
+    sessions_dir = output_dir / "sessions"
+    now = datetime.now(UTC).isoformat()
+    intake_id = body.external_ref
+    created = not reference_is_an_intake(intake_id, body.owner_email, settings)
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
     if created:
@@ -282,7 +321,7 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
             contact_name=tm["name"], contact_phone=tm["phone"], contact_email=tm["email"],
             office=off["name"], fisma_id=off["fisma_id"],
             is_it_purchase=body.is_it_purchase, estimated_value=body.estimated_value,
-            owner_email=body.owner_email, source=identity.SERVICE_MADE,
+            owner_email=body.owner_email, source=identity.SERVICE_MADE, purpose=purpose,
         )
         data = {"id": intake_id, "status": "draft", "created_at": now, "updated_at": now, **intake.model_dump()}
     else:
@@ -291,6 +330,9 @@ def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = 
         # intake. Its no, or no answer, never undoes what the intake holds.
         if body.is_it_purchase is True:
             data["is_it_purchase"] = True
+        held = data.get("purpose")
+        if purpose and not (isinstance(held, str) and held.strip()):
+            data["purpose"] = purpose
 
     data["purchase_path"] = body.purchase_path
     data["return_url"] = body.return_url
