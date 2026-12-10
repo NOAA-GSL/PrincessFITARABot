@@ -48,7 +48,7 @@ flatbuffers==25.12.19
     # via onnxruntime
 google-auth==2.63.3
     # via google-genai
-google-genai==2.31.0
+google-genai==3.7.0
     # via noaa-procurement-backend (pyproject.toml)
 h11==0.16.0
     # via
