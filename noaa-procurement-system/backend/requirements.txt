@@ -30,7 +30,7 @@ charset-normalizer==3.5.3
     #   requests
 click==8.5.1
     # via uvicorn
-cryptography==50.0.2
+cryptography==51.0.1
     # via google-auth
 distro==1.9.0
     # via google-genai
