@@ -39,8 +39,17 @@ def _new_id() -> str:
 
 
 def _require_intake(intake_id: str, output_dir: Path) -> None:
-    if not (output_dir / "sessions" / f"intake-{intake_id}.json").exists():
+    """Stop with "not found" when the filesystem says there is no such intake; 503 when it cannot be looked at."""
+    if not identity.is_there(output_dir / "sessions" / f"intake-{intake_id}.json"):
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+
+
+def _has_estimate(output_dir: Path, intake_id: str) -> bool:
+    """Whether the intake has a stored estimate. 503 when that cannot be told just now: it is not "none"."""
+    try:
+        return store.exists(output_dir, intake_id)
+    except OSError as e:
+        raise identity.cannot_read(e) from None
 
 
 def _require_estimate(estimate: Estimate | None, intake_id: str) -> Estimate:
@@ -69,7 +78,7 @@ def _mutate_existing(
     """
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    if not store.exists(output_dir, intake_id):
+    if not _has_estimate(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
     return _respond(store.mutate(output_dir, intake_id, apply), output_dir)
 
@@ -266,7 +275,7 @@ def start_research(
     # After the mode check, where an intake with no estimate is turned away too.
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    if not store.exists(output_dir, intake_id):
+    if not _has_estimate(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
     run_id = _new_id()
     started: list[str] = []

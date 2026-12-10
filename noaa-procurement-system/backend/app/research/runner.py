@@ -170,7 +170,9 @@ def _write(
     output_dir: Path, intake_id: str, apply: Callable[[Estimate | None], Estimate]
 ) -> None:
     """Apply a change to the estimate unless it is gone or ``apply`` skips."""
-    if not store.exists(output_dir, intake_id):
+    # Only an estimate the filesystem says is gone is passed over. One that cannot
+    # be looked at just now is read under its lock, and ``apply`` skips if it is gone.
+    if not store.may_exist(output_dir, intake_id):
         return
     try:
         store.mutate(output_dir, intake_id, apply)

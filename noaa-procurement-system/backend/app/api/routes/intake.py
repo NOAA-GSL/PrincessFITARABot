@@ -1,7 +1,6 @@
 """Intake wizard API endpoints."""
 import json
 import logging
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -46,12 +45,24 @@ def get_sessions_dir(settings: Settings = Depends(get_settings)) -> Path:
 
 
 def load_intake(intake_id: str, sessions_dir: Path) -> dict:
-    """Load intake data from file, migrating legacy records in place."""
+    """Load intake data from file, migrating legacy records in place.
+
+    "Not found" (404) only when the filesystem says that there is no such
+    file. One that cannot be looked at or read just now raises
+    ``identity.CannotReadError`` (503): the intake is not said to be
+    missing, on any version of Python, and nothing has been written.
+    """
     intake_file = sessions_dir / f"intake-{intake_id}.json"
-    if not intake_file.exists():
-        raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
-    with open(intake_file, "r") as f:
-        data = json.load(f)
+    not_found = HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+    if not identity.is_there(intake_file):
+        raise not_found
+    try:
+        with open(intake_file, "r") as f:
+            data = json.load(f)
+    except (*identity.NOT_THERE, IsADirectoryError):    # gone since it was looked at; a folder is no intake
+        raise not_found from None
+    except OSError as e:
+        raise identity.cannot_read(e) from None
     if migrate_intake(data):
         try:
             save_intake(intake_id, data, sessions_dir)
@@ -174,7 +185,9 @@ async def create_intake(
     # would also make its owner the owner of every package that names no intake.
     # An intake that is already stored under the id may be started over whatever
     # its number holds; a new one is held to more (identity.new_intake_id_ok).
-    is_new = identity.plain_name(intake_id) and not os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
+    # Whether the name is taken is asked of the filesystem (identity.is_taken):
+    # one that cannot be looked at just now ends the request, with nothing written.
+    is_new = identity.plain_name(intake_id) and not identity.is_taken(sessions_dir / f"intake-{intake_id}.json")
     if not identity.plain_name(intake_id) or (is_new and not identity.new_intake_id_ok(intake_id)):
         raise HTTPException(status_code=422, detail="That requisition number cannot be used.")
     existing = identity.intake_record(intake_id, settings)
@@ -198,7 +211,7 @@ async def create_intake(
     # is not free for the taking. An administrator may start it over.
     if (
         existing is None and user is not None and not identity.is_admin(user, settings)
-        and os.path.lexists(sessions_dir / f"intake-{intake_id}.json")
+        and identity.is_taken(sessions_dir / f"intake-{intake_id}.json")
     ):
         raise HTTPException(status_code=409, detail=NUMBER_IN_USE)
     # A number whose intake was deleted may still have a package and quotes
@@ -405,17 +418,23 @@ async def set_checklist_provided(
 
 
 @router.delete("/intake/{intake_id}", response_model=SuccessResponse)
-async def delete_intake(
+def delete_intake(
     intake_id: str,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> SuccessResponse:
-    """Delete an intake session."""
+    """Delete an intake session.
+
+    A plain function: it waits for the preparation's lock, which must not be
+    done on the event loop.
+    """
     _guard(intake_id, user, settings)
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     intake_file = sessions_dir / f"intake-{intake_id}.json"
 
-    if not intake_file.exists():
+    # Asked before anything is removed. A file that cannot be looked at just
+    # now is not one that is gone: the request ends (503) with everything in place.
+    if not identity.is_there(intake_file):
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
 
     # The preparation goes first: a run of it that is still current writes the

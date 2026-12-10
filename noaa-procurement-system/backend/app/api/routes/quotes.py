@@ -1,7 +1,6 @@
 """Quote upload and analysis API endpoints."""
 import json
 import logging
-import os
 import re
 import time
 import unicodedata
@@ -64,7 +63,8 @@ def _store_new_quote(content: bytes, filename: str, settings: Settings) -> tuple
     while True:
         quote_id = uuid.uuid4().hex
         file_path, metadata_file = upload_dir / f"{quote_id}-{filename}", metadata_dir / f"{quote_id}.json"
-        if os.path.lexists(file_path) or os.path.lexists(metadata_file):
+        # A name that cannot be looked at just now is not free: the request ends, with nothing written.
+        if identity.is_taken(file_path) or identity.is_taken(metadata_file):
             continue
         try:
             with open(metadata_file, "x"):
@@ -82,6 +82,27 @@ def _store_new_quote(content: bytes, filename: str, settings: Settings) -> tuple
             file_path.unlink(missing_ok=True)
             raise
         return quote_id, file_path, metadata_file
+
+
+def _stored_quote(quote_id: str, settings: Settings) -> tuple[Path, dict]:
+    """The file of the quote's record, and the record in it.
+
+    "Not found" (404) only when the filesystem says that there is no such
+    file. One that cannot be looked at or read just now raises
+    ``identity.CannotReadError`` (503): the quote is not said to be
+    missing, on any version of Python, and nothing has been written.
+    """
+    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
+    not_found = HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
+    if not identity.is_there(metadata_file):
+        raise not_found
+    try:
+        text = metadata_file.read_text()
+    except (*identity.NOT_THERE, IsADirectoryError):    # gone since it was looked at; a folder is no quote
+        raise not_found from None
+    except OSError as e:
+        raise identity.cannot_read(e) from None
+    return metadata_file, json.loads(text)
 
 
 def _guard(quote_id: str, user: str | None, settings: Settings) -> None:
@@ -104,7 +125,7 @@ async def upload_quote(
         # workflow app from starting it. After the guard: with sign-in on only
         # an administrator gets this far for a number that has no intake.
         sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
-        if identity.reserved_for_service(intake_id, settings) and not os.path.lexists(
+        if identity.reserved_for_service(intake_id, settings) and not identity.is_taken(
             sessions_dir / f"intake-{intake_id}.json"
         ):
             raise HTTPException(status_code=422, detail=identity.RESERVED)
@@ -161,11 +182,7 @@ async def analyze_quote(
     _guard(quote_id, user, settings)
     start_time = time.time()
 
-    metadata_dir = Path(settings.OUTPUT_DIR) / "quote-analysis"
-    metadata_file = metadata_dir / f"{quote_id}.json"
-    if not metadata_file.exists():
-        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
-    metadata = json.loads(metadata_file.read_text())
+    metadata_file, metadata = _stored_quote(quote_id, settings)
 
     upload_dir = Path(settings.UPLOAD_DIR) / "quotes"
     quote_files = list(upload_dir.glob(f"{quote_id}-*.pdf"))
@@ -222,10 +239,7 @@ async def get_quote(
 ) -> QuoteAnalysisResponse:
     """Get quote metadata and analysis results (if any)."""
     _guard(quote_id, user, settings)
-    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
-    if not metadata_file.exists():
-        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
-    metadata = json.loads(metadata_file.read_text())
+    _, metadata = _stored_quote(quote_id, settings)
     return QuoteAnalysisResponse(**metadata)
 
 
@@ -238,10 +252,7 @@ async def update_quote(
 ) -> QuoteAnalysisResponse:
     """Overwrite the extracted_data for a quote (manual edit after LLM extraction)."""
     _guard(quote_id, user, settings)
-    metadata_file = Path(settings.OUTPUT_DIR) / "quote-analysis" / f"{quote_id}.json"
-    if not metadata_file.exists():
-        raise HTTPException(status_code=404, detail=f"Quote not found: {quote_id}")
-    metadata = json.loads(metadata_file.read_text())
+    metadata_file, metadata = _stored_quote(quote_id, settings)
     metadata["extracted_data"] = extracted_data.model_dump()
     metadata["status"] = "completed"
     metadata["error_message"] = None

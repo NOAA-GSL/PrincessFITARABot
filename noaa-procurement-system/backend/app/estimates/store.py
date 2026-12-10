@@ -16,6 +16,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.identity import NOT_THERE
 from app.models.estimate import Estimate, EstimateResponse
 
 logger = logging.getLogger(__name__)
@@ -45,9 +46,46 @@ def _locked(output_dir: Path, intake_id: str) -> Iterator[None]:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+def _is_there(path: Path) -> bool:
+    """Whether something is under the path. Raises the ``OSError`` when that cannot be told.
+
+    Asked with ``os.stat``: ``Path.exists()`` answers False to every error
+    from Python 3.13 on, and raises some of them before.
+    """
+    try:
+        os.stat(path)
+    except NOT_THERE:
+        return False
+    return True
+
+
+def _may_be_there(path: Path) -> bool:
+    """False only when the filesystem says that nothing is under the path; True when it cannot be told."""
+    try:
+        return _is_there(path)
+    except OSError:
+        return True
+
+
 def exists(output_dir: Path, intake_id: str) -> bool:
-    """True when the intake has a stored estimate."""
-    return estimate_path(output_dir, intake_id).exists()
+    """True when the intake has a stored estimate.
+
+    False only when the filesystem says that there is none. Raises the
+    ``OSError`` when the file cannot be looked at just now: whether there
+    is an estimate is then not known.
+    """
+    return _is_there(estimate_path(output_dir, intake_id))
+
+
+def may_exist(output_dir: Path, intake_id: str) -> bool:
+    """False only when the filesystem says that the intake has no stored estimate.
+
+    For a caller that goes on to :func:`mutate` and only wants to leave no
+    lock file behind for an estimate that is not there: when the file
+    cannot be looked at just now the answer is True, and the estimate is
+    then read under its lock, which says what is there or raises.
+    """
+    return _may_be_there(estimate_path(output_dir, intake_id))
 
 
 def load(output_dir: Path, intake_id: str) -> Estimate | None:
@@ -92,8 +130,10 @@ def delete(output_dir: Path, intake_id: str) -> None:
     process lock a fresh inode and write concurrently.
     """
     # Nothing stored and no lock file means no write has ever started, so
-    # there is nothing to wait for and no reason to create a lock file.
-    if not exists(output_dir, intake_id) and not _lock_path(output_dir, intake_id).exists():
+    # there is nothing to wait for and no reason to create a lock file. A
+    # name that cannot be looked at just now is not "nothing stored": the
+    # lock is taken, and the file removed if it is there.
+    if not may_exist(output_dir, intake_id) and not _may_be_there(_lock_path(output_dir, intake_id)):
         return
     with _locked(output_dir, intake_id):
         estimate_path(output_dir, intake_id).unlink(missing_ok=True)

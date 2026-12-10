@@ -7,6 +7,7 @@ replica, so an in-process lock would not be enough.
 """
 import fcntl
 import logging
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import TypeVar
 from pydantic import ValidationError
 
 from app import json_file
+from app.identity import NOT_THERE
 from app.preparation.models import Preparation
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,21 @@ def _locked(output_dir: Path, intake_id: str) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def _may_be_there(path: Path) -> bool:
+    """False only when the filesystem says that nothing is under the path; True when it cannot be told.
+
+    Asked with ``os.stat``: ``Path.exists()`` answers False to every error
+    from Python 3.13 on, and raises some of them before.
+    """
+    try:
+        os.stat(path)
+    except NOT_THERE:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def load(output_dir: Path, intake_id: str) -> Preparation | None:
@@ -106,7 +123,9 @@ def held(output_dir: Path, intake_id: str) -> Iterator[Preparation | None]:
     """
     base = Path(output_dir) / "preparations"
     # Nothing stored and no lock file: no write has ever started, and none is made to wait.
-    if not (base / f"prep-{intake_id}.json").exists() and not (base / f"prep-{intake_id}.lock").exists():
+    # A name that cannot be looked at just now is not "nothing stored": the lock is
+    # taken and the preparation read, which says what is there or raises.
+    if not _may_be_there(base / f"prep-{intake_id}.json") and not _may_be_there(base / f"prep-{intake_id}.lock"):
         yield None
         return
     with _locked(output_dir, intake_id):
@@ -135,7 +154,8 @@ def delete(output_dir: Path, intake_id: str) -> None:
     estimate store.
     """
     base = Path(output_dir) / "preparations"
-    if not (base / f"prep-{intake_id}.json").exists() and not (base / f"prep-{intake_id}.lock").exists():
+    # As in ``held``: only the filesystem saying that neither is there leaves the lock untaken.
+    if not _may_be_there(base / f"prep-{intake_id}.json") and not _may_be_there(base / f"prep-{intake_id}.lock"):
         return
     with _locked(output_dir, intake_id):
         _path(output_dir, intake_id).unlink(missing_ok=True)

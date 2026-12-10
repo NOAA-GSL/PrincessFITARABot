@@ -17,6 +17,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.identity import NOT_THERE
 from app.models.sourcing import STALE_SECONDS, Sourcing
 
 __all__ = ["STALE_SECONDS", "delete", "load", "mutate"]
@@ -46,6 +47,21 @@ def _locked(output_dir: Path, intake_id: str) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def _may_be_there(path: Path) -> bool:
+    """False only when the filesystem says that nothing is under the path; True when it cannot be told.
+
+    Asked with ``os.stat``: ``Path.exists()`` answers False to every error
+    from Python 3.13 on, and raises some of them before.
+    """
+    try:
+        os.stat(path)
+    except NOT_THERE:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def load(output_dir: Path, intake_id: str) -> Sourcing | None:
@@ -102,11 +118,13 @@ def delete(output_dir: Path, intake_id: str) -> None:
     process lock a fresh inode and write concurrently.
     """
     # Nothing stored and no lock file means no write has ever started, so
-    # there is nothing to wait for and no reason to create a lock file.
+    # there is nothing to wait for and no reason to create a lock file. A
+    # name that cannot be looked at just now is not "nothing stored": the
+    # lock is taken, and the file removed if it is there.
     base = Path(output_dir) / "sourcing"
-    if not (base / f"sourcing-{intake_id}.json").exists() and not (
+    if not _may_be_there(base / f"sourcing-{intake_id}.json") and not _may_be_there(
         base / f"sourcing-{intake_id}.lock"
-    ).exists():
+    ):
         return
     with _locked(output_dir, intake_id):
         _path(output_dir, intake_id).unlink(missing_ok=True)

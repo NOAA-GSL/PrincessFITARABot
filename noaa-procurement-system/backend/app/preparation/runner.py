@@ -595,7 +595,9 @@ def _settle_research(output_dir: Path, intake_id: str, research_run_id: str) -> 
                 line.research_note = research_runner.TIMED_OUT
         return current
 
-    if not estimate_store.exists(output_dir, intake_id):
+    # No lines only when the filesystem says there is no estimate. One that cannot be
+    # looked at just now is read under its lock: that says what is there, or raises.
+    if not estimate_store.may_exist(output_dir, intake_id):
         return []
     try:
         return list(estimate_store.mutate(output_dir, intake_id, apply).lines)

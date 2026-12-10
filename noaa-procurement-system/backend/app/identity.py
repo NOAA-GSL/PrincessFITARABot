@@ -34,9 +34,33 @@ class CannotReadError(HTTPException):
         super().__init__(status_code=503, detail=CANNOT_READ)
 
 
-def _cannot_read(error: OSError) -> CannotReadError:
+def cannot_read(error: OSError) -> CannotReadError:
+    """The answer to an error of the disk or the share, for a route to raise. The error's type is logged, only that."""
     logger.warning("A stored record could not be read just now (%s)", type(error).__name__)     # type only
     return CannotReadError()
+
+
+_cannot_read = cannot_read
+
+
+def is_there(path: Path) -> bool:
+    """Whether there is something under the path, links followed.
+
+    Only the filesystem saying that nothing is there makes it False (a
+    link that leads nowhere, or round in a circle, leads to nothing):
+    ``Path.exists()`` answers False to every error from Python 3.13 on,
+    and raises some of them before. A path that cannot be looked at just
+    now raises ``CannotReadError``.
+    """
+    try:
+        os.stat(path)
+    except NOT_THERE:
+        return False
+    except OSError as e:
+        if e.errno in NO_FILE_EVER:
+            return False
+        raise cannot_read(e) from None
+    return True
 
 
 def is_taken(path: Path) -> bool:
