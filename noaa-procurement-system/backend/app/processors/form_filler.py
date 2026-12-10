@@ -13,6 +13,8 @@ from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quo
 from app.identity import NOT_THERE
 
 logger = logging.getLogger(__name__)
+# The wait for one narrative of the IAA Attachment B from the model; past it the templated one is used.
+NARRATIVE_WAIT_SECONDS: float = 75
 # How every PDF file begins.
 PDF_START = b"%PDF-"
 
@@ -996,7 +998,7 @@ class NOAAFormFiller:
         for section, prompt in prompts.items():
             try:
                 import asyncio
-                import concurrent.futures
+                import threading
 
                 from app.llm.factory import get_llm_provider
                 llm = get_llm_provider()
@@ -1018,10 +1020,14 @@ class NOAAFormFiller:
                             out["error"] = exc
                         finally:
                             loop.close()
-                    t = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-                    fut = t.submit(_worker)
-                    fut.result(timeout=75)
-                    t.shutdown(wait=False)
+                    # A daemon thread, and no pool: a call that never comes back is
+                    # left where it is, holds no pool open, and does not keep the
+                    # process from ending (Python waits for every other thread).
+                    t = threading.Thread(target=_worker, name="iaa-narrative", daemon=True)
+                    t.start()
+                    t.join(NARRATIVE_WAIT_SECONDS)
+                    if t.is_alive():
+                        raise TimeoutError("the model did not answer in time")
                     if "error" in out:
                         raise out["error"]
                     return out.get("result", "")

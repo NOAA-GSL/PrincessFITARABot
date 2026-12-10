@@ -33,6 +33,30 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_provider(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """No test is given a real LLM provider, whatever the local ``.env`` configures.
+
+    Every way the application asks for one ends here, as a provider that
+    cannot start: the factory itself (which the form filler and the cached
+    provider ask), and the name the quote analysis imported. A test that
+    wants a provider puts a fake in place of the one it means, after this.
+    The cached provider is forgotten before and after, so that no test is
+    handed another's.
+    """
+    from app.llm import factory
+
+    def refused(*args: object, **kwargs: object) -> None:
+        raise factory.LLMProviderError("tests are given no real LLM provider: put a fake in its place")
+
+    monkeypatch.setattr("app.llm.factory.get_llm_provider", refused)
+    monkeypatch.setattr("app.llm.get_llm_provider", refused)
+    monkeypatch.setattr("app.api.routes.quotes.get_llm_provider", refused)
+    factory.get_cached_llm_provider.cache_clear()
+    yield
+    factory.get_cached_llm_provider.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def preparation_threads(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     """Whatever a preparation left on its own worker threads has ended before the next test begins.
 
