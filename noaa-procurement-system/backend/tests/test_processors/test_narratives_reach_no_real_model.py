@@ -117,10 +117,13 @@ def test_a_narrative_call_that_never_comes_back_leaves_no_thread_the_process_wou
     monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 0.5)
     before = set(threading.enumerate())
     try:
+        began = time.monotonic()
         content = _filler(tmp_path)._generate_iaa_ai_content()
-        # The one that stalled is the templated narrative; the calls after it were still made.
-        assert content["description"] != "Narrative."
-        assert (content["purpose_mission"], content["impact"]) == ("Narrative.", "Narrative.")
+        # The one that stalled is the templated narrative, and so are the form's other sections:
+        # none of them is asked for, so the form waits once and not once for each.
+        assert len(calls) == 1 and time.monotonic() - began < 3 * 0.5
+        assert set(content) == {"description", "purpose_mission", "impact"}
+        assert "Narrative." not in content.values() and all(text.strip() for text in content.values())
         deadline = time.monotonic() + 5
         while True:
             held = [t for t in threading.enumerate() if t not in before and t.is_alive() and not t.daemon]
@@ -132,6 +135,24 @@ def test_a_narrative_call_that_never_comes_back_leaves_no_thread_the_process_wou
         never.set()
         for thread in set(threading.enumerate()) - before:
             thread.join(10)
+
+
+def test_a_narrative_call_that_fails_at_once_does_not_keep_the_other_sections_from_being_asked_for(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a call that was waited for the whole time ends the asking: any other error cost the form nothing."""
+    calls: list[str] = []
+
+    class FailsOnce:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(prompt)
+            if len(calls) == 1:
+                raise TimeoutError("the provider's own time limit")
+            return "Narrative."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: FailsOnce())
+    content = _filler(tmp_path)._generate_iaa_ai_content()
+    assert len(calls) == 3 and content["description"] != "Narrative."
+    assert (content["purpose_mission"], content["impact"]) == ("Narrative.", "Narrative.")
 
 
 def test_a_narrative_call_that_fails_leaves_no_thread_behind(tmp_path: Path, example_defaults: Path,

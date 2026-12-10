@@ -15,6 +15,12 @@ from app.identity import NOT_THERE
 logger = logging.getLogger(__name__)
 # The wait for one narrative of the IAA Attachment B from the model; past it the templated one is used.
 NARRATIVE_WAIT_SECONDS: float = 75
+
+
+class _NarrativeWaitedOut(TimeoutError):
+    """A narrative was waited for the whole of NARRATIVE_WAIT_SECONDS and did not come."""
+
+
 # How every PDF file begins.
 PDF_START = b"%PDF-"
 
@@ -995,7 +1001,15 @@ class NOAAFormFiller:
         }
 
         result = {}
+        # Once a call has been waited for the whole time, the form's remaining sections are
+        # not asked for: each would likely be waited for as long again, and the forms of a
+        # preparation are given only a share of its time. They take the templated narrative.
+        waited_out = False
         for section, prompt in prompts.items():
+            if waited_out:
+                logger.warning(f"IAA Attachment B: '{section}' not asked for after a call that did not answer, using fallback")
+                result[section] = fallbacks[section]
+                continue
             try:
                 import asyncio
                 import threading
@@ -1027,7 +1041,7 @@ class NOAAFormFiller:
                     t.start()
                     t.join(NARRATIVE_WAIT_SECONDS)
                     if t.is_alive():
-                        raise TimeoutError("the model did not answer in time")
+                        raise _NarrativeWaitedOut("the model did not answer in time")
                     if "error" in out:
                         raise out["error"]
                     return out.get("result", "")
@@ -1042,6 +1056,7 @@ class NOAAFormFiller:
                     logger.warning(f"IAA Attachment B: empty AI response for '{section}', using fallback")
                     result[section] = fallbacks[section]
             except Exception as e:
+                waited_out = isinstance(e, _NarrativeWaitedOut)
                 logger.warning(
                     f"IAA Attachment B: AI generation failed for '{section}' ({e}), using fallback"
                 )
