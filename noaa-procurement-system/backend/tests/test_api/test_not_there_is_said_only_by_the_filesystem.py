@@ -142,6 +142,11 @@ def test_removing_an_intake_is_a_plain_function() -> None:
     assert not inspect.iscoroutinefunction(intake_route.delete_intake)
 
 
+def test_starting_an_intake_is_a_plain_function() -> None:
+    """Starting one over waits for the locks of its preparation, its estimate and its sourcing checks."""
+    assert not inspect.iscoroutinefunction(intake_route.create_intake)
+
+
 @pytest.mark.parametrize("who", [ANN, ADMIN])
 def test_an_intake_is_not_started_over_a_name_that_cannot_be_looked_at(
     client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, who: dict  # noqa: F811

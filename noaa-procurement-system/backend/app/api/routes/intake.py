@@ -170,12 +170,16 @@ async def list_intakes(
 
 
 @router.post("/intake", response_model=IntakeResponse)
-async def create_intake(
+def create_intake(
     request: IntakeCreate,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> IntakeResponse:
-    """Create a new intake session."""
+    """Create a new intake session.
+
+    A plain function, run off the event loop: starting an intake over waits
+    for the locks of its preparation, its estimate and its sourcing checks.
+    """
     sessions_dir = Path(settings.OUTPUT_DIR) / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
