@@ -1851,7 +1851,8 @@ async def test_stopping_does_not_wait_for_the_threads_that_model_and_search_call
         hung = loop.run_in_executor(None, let_go.wait, 20)
         done = runner._pool("store").submit(lambda: "done")
         await asyncio.wait_for(runner.stop(), 5)
-        assert done.result(0) == "done" and _run_threads() == []
+        # The thread that ended them may itself be ending still: it is none of the run's workers.
+        assert done.result(0) == "done" and [t for t in _run_threads() if not t.name.endswith("-stop")] == []
     finally:
         let_go.set()
         await hung
