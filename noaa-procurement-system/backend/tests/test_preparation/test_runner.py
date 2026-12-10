@@ -1850,7 +1850,31 @@ def test_many_items_without_a_price_are_one_note_that_says_which(tmp_path: Path)
     state = _hand_run(tmp_path)
     runner._note_items(state, lines)
     assert [flag["text"] for flag in state.flags] == [
-        "No price was found for 5 of the 7 items: items 2, 3, 4, 5 and 7, counted from the top of the item list. "
+        "No price was found for 5 of the 7 items: items 2, 3, 4, 5 and 7, counted from the top of the agent's "
+        "item list. Add prices in the workflow app."]
+
+
+def test_many_items_are_counted_in_the_agent_s_item_list_not_the_requestor_s() -> None:
+    """The workflow app keeps the items a requestor entered: the places are those of the list the agent made."""
+    for many in (runner.MANY_NO_PRICE, runner.MANY_NOT_PRICED, runner.MANY_UNLISTED):
+        said = many.format(count=4, total=5, numbers="1, 2, 3 and 4")
+        assert "items 1, 2, 3 and 4, counted from the top of the agent's item list" in said, said
+
+
+@pytest.mark.parametrize("status", ["idle", "running", "failed"])
+def test_an_item_whose_research_never_began_is_not_said_to_have_failed_or_not_finished(
+        tmp_path: Path, status: str) -> None:
+    """One sentence for a search that failed, one the time ran out on, and one that was never begun: true of each."""
+    state = _hand_run(tmp_path)
+    runner._note_items(state, _unpriced(1, status))
+    assert [flag["text"] for flag in state.flags] == [
+        'The price research for "Item 1" was not completed: it failed, or the time ran out before it was done. '
+        "The item has no price. Add one in the workflow app."]
+    state = _hand_run(tmp_path)
+    runner._note_items(state, _unpriced(4, status))
+    assert [flag["text"] for flag in state.flags] == [
+        "The price research was not completed for 4 of the 4 items (it failed, or the time ran out before it was "
+        "done), so they have no price: items 1, 2, 3 and 4, counted from the top of the agent's item list. "
         "Add prices in the workflow app."]
 
 
