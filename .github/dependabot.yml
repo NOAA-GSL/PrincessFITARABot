@@ -76,6 +76,10 @@ updates:
       # once google-genai raises its cap.
       - dependency-name: "tenacity"
         versions: [">=9.2.0"]
+      # botocore requires python-dateutil<3.0.0, so the 3.x major cannot install
+      # (#145). Lift this once botocore raises its cap.
+      - dependency-name: "python-dateutil"
+        update-types: ["version-update:semver-major"]
 
   # ---- Container base images ----
   # Covers node:22-alpine and nginx:1.27-alpine (frontend) and python:3.11-slim
@@ -101,3 +105,10 @@ updates:
       # Node image majors are taken as a coordinated LTS move (see #98), not on schedule
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+      # The Python image moves together with the CI interpreter, and only once
+      # every pinned wheel exists for the new version: onnxruntime (via pymupdf)
+      # has no Python 3.15 wheels, so 3.15-slim cannot build the image (#149).
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
