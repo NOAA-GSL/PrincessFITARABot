@@ -226,22 +226,22 @@ def test_an_intake_made_by_asking_holds_what_a_person_settled_about_it(live: Tes
     assert stored_intake(temp_output_dir)["is_it_purchase"] is settled
 
 
-def test_an_intake_that_is_there_keeps_what_it_holds_and_gets_the_reason_only_when_it_has_none(
+def test_an_intake_the_workflow_app_made_takes_the_title_and_the_reason_of_its_first_preparation(
         live: TestClient, temp_output_dir: Path) -> None:
-    """The first time a preparation is asked for: no earlier request set anything, so nothing held is replaced."""
+    """The name is still the one the workflow app gave: nobody wrote another, so the request's title is its name."""
     live.post("/api/service/intakes", json={**INTAKE, "procurement_name": "As first asked"}, headers=TOKEN)
     assert ask(live, purchase_path="over_micropurchase").status_code == 202
     held = stored_intake(temp_output_dir)
-    assert held["procurement_name"] == "As first asked" and held["estimated_value"] == "420"
+    assert held["procurement_name"] == BODY["what"] and held["estimated_value"] == "420"
     assert held["purpose"] == BODY["why"] and held["purchase_path"] == "over_micropurchase"
 
 
-def test_a_first_request_leaves_a_reason_the_intake_already_holds(live: TestClient, temp_output_dir: Path) -> None:
+def test_a_first_request_leaves_a_reason_written_in_the_wizard(live: TestClient, temp_output_dir: Path) -> None:
     live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
     edit_intake(temp_output_dir, purpose="Written in the wizard.")
     assert ask(live, what="Another title", why="Another reason.").status_code == 202
     held = stored_intake(temp_output_dir)
-    assert (held["procurement_name"], held["purpose"]) == (BODY["what"], "Written in the wizard.")
+    assert (held["procurement_name"], held["purpose"]) == ("Another title", "Written in the wizard.")
 
 
 # ── asked again with a changed title or reason ──────────────────────────────
@@ -326,7 +326,7 @@ def test_a_reason_the_intake_no_longer_holds_is_given_again_as_at_a_first_reques
     assert stored_intake(temp_output_dir)["purpose"] == NEW_WHY
 
 
-def _no_request(output_dir: Path) -> None:
+def _pending_past_its_time_limit(output_dir: Path) -> None:
     pending(output_dir, asked_ago=get_settings().PREPARATION_TIMEOUT_SECONDS + 1)
 
 
@@ -343,42 +343,185 @@ def _not_text(output_dir: Path) -> None:
         update={"request": {**current.request, "what": [BODY["what"]], "why": None}}))
 
 
-@pytest.mark.parametrize("lost", [_no_request, _not_a_preparation, _removed, _not_text],
-                         ids=["it holds no request", "it cannot be read", "it is gone", "its title and reason are not text"])
-def test_a_last_request_that_cannot_be_known_leaves_the_title_and_the_reason_as_they_are(
+@pytest.mark.parametrize("lost", [_pending_past_its_time_limit, _not_a_preparation, _removed, _not_text], ids=[
+    "it is still pending past its time limit", "it cannot be read", "it is gone", "its title and reason are not text"])
+def test_whatever_became_of_the_last_request_the_title_and_the_reason_nobody_changed_are_the_new_request_s(
         live: TestClient, temp_output_dir: Path, lost: Callable[[Path], None]) -> None:
-    """The safe side: nothing shows that the intake holds what a request set, so nothing is replaced, and no error."""
+    """The intake is held against what the service wrote into it, which the intake itself records: not the request."""
     asked_once(live)
     lost(temp_output_dir)
     assert ask(live, what=NEW_WHAT, why=NEW_WHY).status_code == 202
-    assert title_and_reason(temp_output_dir) == (BODY["what"], BODY["why"])
+    assert title_and_reason(temp_output_dir) == (NEW_WHAT, NEW_WHY)
     assert store.load(temp_output_dir, REF).request["what"] == NEW_WHAT
 
 
-def test_only_one_of_the_two_known_from_the_last_request_is_judged_and_the_other_stays(
-        live: TestClient, temp_output_dir: Path) -> None:
-    asked_once(live)
-    store.mutate(temp_output_dir, REF, lambda current: current.model_copy(
-        update={"request": {key: value for key, value in current.request.items() if key != "why"}}))
-    assert ask(live, what=NEW_WHAT, why=NEW_WHY).status_code == 202
-    assert title_and_reason(temp_output_dir) == (NEW_WHAT, BODY["why"])
+def wrote(output_dir: Path) -> object:
+    """What the intake records that the service itself last wrote into it."""
+    return stored_intake(output_dir).get("service_wrote")
 
 
-def test_the_last_request_is_read_before_the_new_one_is_stored_over_it(
+def test_the_intake_records_what_the_service_wrote_in_the_same_write_as_the_title_and_the_reason(
         live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The new run is stored before the intake changes: read afterwards, the last request would be the new one."""
-    asked_once(live)
-    stored_when_saved: list[str] = []
+    saved: list[dict] = []
     save = intake_route.save_intake
 
-    def saved(intake_id: str, data: dict, sessions_dir: Path) -> None:
-        stored_when_saved.append(store.load(temp_output_dir, REF).request["what"])
+    def saving(intake_id: str, data: dict, sessions_dir: Path) -> None:
+        saved.append(json.loads(json.dumps(data)))
         save(intake_id, data, sessions_dir)
 
-    monkeypatch.setattr("app.api.routes.service.save_intake", saved)
+    monkeypatch.setattr("app.api.routes.service.save_intake", saving)
+    asked_once(live)
+    assert ask(live, what="A label\x0bprinter\n and its rolls", why=NEW_WHY).status_code == 202
+    # One write for the intake's post, one for each request; each holds the value and its record together.
+    assert len(saved) == 3
+    for written in saved:
+        assert written["service_wrote"]["procurement_name"] == written["procurement_name"]
+    assert [written["service_wrote"].get("purpose") for written in saved] == [None, BODY["why"], NEW_WHY]
+    assert [written.get("purpose") for written in saved] == [None, BODY["why"], NEW_WHY]
+    # Recorded as written: the title cleaned and on one line.
+    assert saved[-1]["procurement_name"] == "A label printer and its rolls"
+
+
+@pytest.mark.parametrize(("record", "held"), [
+    ({"purpose": BODY["why"]}, (BODY["what"], NEW_WHY)),
+    ({"procurement_name": BODY["what"]}, (NEW_WHAT, BODY["why"])),
+    ({"procurement_name": [BODY["what"]], "purpose": None}, (BODY["what"], BODY["why"])),
+    ({}, (BODY["what"], BODY["why"])),
+    (None, (BODY["what"], BODY["why"])),
+    ("A label printer for the mail room", (BODY["what"], BODY["why"])),
+    (..., (BODY["what"], BODY["why"])),
+], ids=["no title recorded", "no reason recorded", "neither is text", "nothing recorded", "no record", "not a record",
+        "an intake from before there was a record"])
+def test_a_title_or_a_reason_the_service_is_not_recorded_to_have_written_stays_and_the_other_is_judged(
+        live: TestClient, temp_output_dir: Path, record: object, held: tuple[str, str]) -> None:
+    """The safe side: nothing shows that the intake holds what the service wrote, so it is not replaced."""
+    asked_once(live)
+    if record is ...:
+        path = temp_output_dir / "sessions" / f"intake-{REF}.json"
+        path.write_text(json.dumps({key: value for key, value in stored_intake(temp_output_dir).items()
+                                    if key != "service_wrote"}))
+    else:
+        edit_intake(temp_output_dir, service_wrote=record)
+    app_asks(live, NEW_WHAT, NEW_WHY)
+    assert title_and_reason(temp_output_dir) == held
+    # And at every later request: what is kept is never recorded as the service's own.
+    app_asks(live, "A third title", "A third reason.")
+    assert title_and_reason(temp_output_dir)[0] == (held[0] if held[0] == BODY["what"] else "A third title")
+    assert title_and_reason(temp_output_dir)[1] == (held[1] if held[1] == BODY["why"] else "A third reason.")
+
+
+# ── the workflow app's two calls, as it makes them ──────────────────────────
+
+def app_asks(client: TestClient, title: str, why: str = BODY["why"]) -> None:
+    """ "Prepare this purchase" as the workflow app sends it, and the run ended.
+
+    Its title column holds 255 characters, as typed: that is the name it
+    posts for the intake. The preparation is asked for with the whole title.
+    """
+    made = client.post("/api/service/intakes", json={**INTAKE, "procurement_name": title[:255]}, headers=TOKEN)
+    assert made.status_code == 200
+    assert ask(client, what=title, why=why).status_code == 202
+    result(client)
+
+
+LONG = "A thermal label printer for the mail room, with " + ", ".join(f"roll {n} of labels" for n in range(1, 20))
+NEW_LONG = "Two thermal label printers for the mail room, with " + ", ".join(f"box {n} of labels" for n in range(1, 20))
+assert 255 < len(LONG) <= 2000 and 255 < len(NEW_LONG) <= 2000
+
+
+@pytest.mark.parametrize(("title", "posted", "prepared", "new", "new_posted", "new_prepared"), [
+    ("A label printer for the mail room", "A label printer for the mail room", "A label printer for the mail room",
+     NEW_WHAT, NEW_WHAT, NEW_WHAT),
+    ("A label  printer for the mail room", "A label  printer for the mail room", "A label printer for the mail room",
+     "A label  printer and its rolls", "A label  printer and its rolls", "A label printer and its rolls"),
+    ("A label printer\tfor the mail room", "A label printer\tfor the mail room", "A label printer for the mail room",
+     NEW_WHAT, NEW_WHAT, NEW_WHAT),
+    ("A label printer\nfor the mail room", "A label printer\nfor the mail room", "A label printer for the mail room",
+     "A label printer\nand its rolls", "A label printer\nand its rolls", "A label printer and its rolls"),
+    ("A label\x0bprinter", "A label printer", "A label printer", "A label\x0cprinter and its\x85rolls",
+     "A label printer and its rolls", "A label printer and its rolls"),
+    (LONG, LONG[:255], LONG, NEW_LONG, NEW_LONG[:255], NEW_LONG),
+    (LONG, LONG[:255], LONG, NEW_WHAT, NEW_WHAT, NEW_WHAT),
+], ids=["a short title", "two spaces", "a tab", "a line break", "a stray control character", "longer than 255",
+        "longer than 255, then short"])
+def test_the_name_the_intake_holds_after_each_of_the_workflow_app_s_calls_first_and_asked_again(
+        live: TestClient, temp_output_dir: Path, title: str, posted: str, prepared: str,
+        new: str, new_posted: str, new_prepared: str) -> None:
+    """Nobody touches the intake in the wizard: after each request its name is that request's title, whole, on one line."""
+    def name() -> str:
+        return stored_intake(temp_output_dir)["procurement_name"]
+
+    def post(sent: str) -> None:
+        assert live.post("/api/service/intakes", json={**INTAKE, "procurement_name": sent[:255]},
+                         headers=TOKEN).status_code == 200
+
+    post(title)
+    assert name() == posted
+    assert ask(live, what=title).status_code == 202 and result(live)
+    assert name() == prepared
+    # The same title posted again ("Build the package", or the same request asked again) puts nothing back
+    # as it was typed or cut: the name stays whole and on one line.
+    post(title)
+    assert name() == prepared
+    assert ask(live, what=title).status_code == 202 and result(live)
+    assert name() == prepared
+    # The requestor changes the title and asks again.
+    post(new)
+    assert name() == new_posted
+    assert ask(live, what=new, why=NEW_WHY).status_code == 202 and result(live)
+    assert title_and_reason(temp_output_dir) == (new_prepared, NEW_WHY)
+    post(new)
+    assert name() == new_prepared
+
+
+def test_a_request_whose_intake_write_failed_does_not_stop_later_requests_from_setting_the_title(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app_asks(live, BODY["what"])
+    save, failed = intake_route.save_intake, []
+
+    def fails_once(intake_id: str, data: dict, sessions_dir: Path) -> None:
+        if not failed and data.get("procurement_name") == NEW_WHAT:
+            failed.append(True)
+            raise OSError(28, "No space left on device")
+        save(intake_id, data, sessions_dir)
+
+    monkeypatch.setattr("app.api.routes.service.save_intake", fails_once)
+    assert ask(live, what=NEW_WHAT, why=NEW_WHY).status_code == 503
+    assert failed and result(live)["status"] == "failed"
+    assert title_and_reason(temp_output_dir) == (BODY["what"], BODY["why"])      # nothing of it reached the intake
+    # The requestor asks again, as the failure tells them to. Nobody has touched the intake by hand.
     assert ask(live, what=NEW_WHAT, why=NEW_WHY).status_code == 202
-    assert stored_when_saved == [NEW_WHAT]
     assert title_and_reason(temp_output_dir) == (NEW_WHAT, NEW_WHY)
+
+
+def test_an_intake_built_before_the_title_was_changed_follows_the_title_from_the_first_request_on(
+        live: TestClient, temp_output_dir: Path) -> None:
+    # "Build the package" made the intake under the title of that day.
+    live.post("/api/service/intakes", json={**INTAKE, "procurement_name": "Printer"}, headers=TOKEN)
+    # The requestor then improves the title and asks the agent: the first preparation.
+    app_asks(live, "A label printer for the mail room")
+    assert stored_intake(temp_output_dir)["procurement_name"] == "A label printer for the mail room"
+    app_asks(live, NEW_WHAT, NEW_WHY)
+    assert title_and_reason(temp_output_dir) == (NEW_WHAT, NEW_WHY)
+
+
+@pytest.mark.parametrize(("edited", "kept"), [
+    ({"procurement_name": "Zebra ZD421 for the mail room"}, ("Zebra ZD421 for the mail room", None)),
+    ({"purpose": "Written in the wizard."}, (None, "Written in the wizard.")),
+    ({"procurement_name": "Zebra ZD421 for the mail room", "purpose": "Written in the wizard."},
+     ("Zebra ZD421 for the mail room", "Written in the wizard.")),
+], ids=["the title", "the reason", "both"])
+def test_what_was_changed_in_the_wizard_stays_through_both_of_the_workflow_app_s_calls_at_every_later_request(
+        live: TestClient, temp_output_dir: Path, edited: dict, kept: tuple) -> None:
+    app_asks(live, BODY["what"])
+    # Saved in the wizard itself, not written into the file.
+    assert live.put(f"/api/intake/{REF}", json=edited).status_code == 200
+    for title, why in ((NEW_WHAT, NEW_WHY), ("A third title", "A third reason."), (LONG, "A fourth reason.")):
+        assert live.post("/api/service/intakes", json={**INTAKE, "procurement_name": title[:255]},
+                         headers=TOKEN).status_code == 200
+        assert stored_intake(temp_output_dir)["procurement_name"] == (kept[0] or title[:255])
+        assert ask(live, what=title, why=why).status_code == 202 and result(live)
+        assert title_and_reason(temp_output_dir) == (kept[0] or title, kept[1] or why)
 
 
 def test_a_request_refused_while_one_is_under_way_changes_neither_title_nor_reason(

@@ -179,9 +179,96 @@ def test_create_again_keeps_the_work_and_updates_path_and_link(client: TestClien
     r = client.post("/api/service/intakes", json=again, headers=TOKEN)
     assert r.json()["created"] is False
     data = json.loads(path.read_text())
-    assert data["purpose"] == "Typed by the requestor" and data["procurement_name"] == "Laptops"
+    # The name is still the one this API gave and nobody changed: it follows the request's new title.
+    assert data["purpose"] == "Typed by the requestor" and data["procurement_name"] == "Changed"
     assert data["owner_email"] == "ann@noaa.gov"
     assert data["purchase_path"] == "over_micropurchase" and data["return_url"].endswith("?x=1")
+
+
+def _stored(output_dir: Path) -> dict:
+    return json.loads((output_dir / "sessions" / "intake-PROC-2026-0001.json").read_text())
+
+
+def _post(client: TestClient, name: str) -> None:
+    r = client.post("/api/service/intakes", json={**NEW, "procurement_name": name}, headers=TOKEN)
+    assert r.status_code == 200, r.text
+
+
+def test_a_name_nobody_changed_follows_each_new_title_and_the_intake_records_what_was_written(
+        client: TestClient, on: None, temp_output_dir: Path) -> None:
+    _post(client, "Laptops")
+    assert _stored(temp_output_dir)["service_wrote"] == {"procurement_name": "Laptops", "posted_name": "Laptops"}
+    _post(client, "Laptops  for the field\x0bcrew")
+    stored = _stored(temp_output_dir)
+    assert stored["procurement_name"] == "Laptops  for the field crew"       # as typed, and cleaned
+    assert stored["service_wrote"] == {"procurement_name": "Laptops  for the field crew",
+                                       "posted_name": "Laptops  for the field crew"}
+    # This call never gives a reason, and records none.
+    assert stored.get("purpose") is None
+
+
+def test_a_name_changed_in_the_wizard_stays_whatever_title_is_posted_afterwards(
+        client: TestClient, on: None, temp_output_dir: Path) -> None:
+    _post(client, "Laptops")
+    assert client.put("/api/intake/PROC-2026-0001", json={"procurement_name": "Field laptops, rugged"}).status_code == 200
+    # The save neither drops the record nor moves it to the new name: it no longer says what the intake holds.
+    assert _stored(temp_output_dir)["service_wrote"]["procurement_name"] == "Laptops"
+    for title in ("Changed", "Laptops", "Changed again"):
+        _post(client, title)
+        assert _stored(temp_output_dir)["procurement_name"] == "Field laptops, rugged"
+        assert _stored(temp_output_dir)["service_wrote"]["procurement_name"] == "Laptops"
+
+
+@pytest.mark.parametrize("sent", [
+    {"service_wrote": {"procurement_name": "Field laptops", "purpose": "x"}, "procurement_name": "Field laptops"},
+    {"service_wrote": None, "procurement_name": "Field laptops"},
+    {"service_wrote": {}, "procurement_name": "Field laptops"},
+    {"service_wrote": "Field laptops", "procurement_name": "Field laptops"},
+    {"data": {"service_wrote": {"procurement_name": "Field laptops"}}, "procurement_name": "Field laptops"},
+], ids=["set to the new name", "cleared", "emptied", "not a record", "inside data"])
+def test_the_record_of_what_the_service_wrote_is_not_the_wizard_s_to_set_carry_or_see(
+        client: TestClient, on: None, temp_output_dir: Path, sent: dict) -> None:
+    _post(client, "Laptops")
+    record = _stored(temp_output_dir)["service_wrote"]
+    # The wizard is never given it, so it has nothing to send back...
+    got = client.get("/api/intake/PROC-2026-0001")
+    assert got.status_code == 200 and "service_wrote" not in got.text and "posted_name" not in got.text
+    assert "service_wrote" not in client.get("/api/intake").text
+    # ...and what a browser sends under its name is not taken: the record stays as the service left it.
+    saved = client.put("/api/intake/PROC-2026-0001", json=sent)
+    assert saved.status_code == 200 and "service_wrote" not in saved.text
+    assert _stored(temp_output_dir)["service_wrote"] == record
+    assert _stored(temp_output_dir)["procurement_name"] == "Field laptops"
+    assert client.patch("/api/intake/PROC-2026-0001/checklist/eo_14222", json={"provided": False}).status_code == 200
+    assert _stored(temp_output_dir)["service_wrote"] == record
+    # So the name the person wrote is a name changed by hand, and stays.
+    _post(client, "Changed")
+    assert _stored(temp_output_dir)["procurement_name"] == "Field laptops"
+
+
+def test_an_intake_started_over_in_the_wizard_has_no_record_and_keeps_the_name_typed_there(
+        client: TestClient, on: None, temp_output_dir: Path) -> None:
+    _post(client, "Laptops")
+    over = client.post("/api/intake", json={"requisition_number": "PROC-2026-0001", "procurement_name": "Laptops",
+                                            "service_wrote": {"procurement_name": "Laptops"}})
+    assert over.status_code == 200 and "service_wrote" not in over.text
+    # The same name as the service wrote, but typed in the wizard now: nothing records it as the service's.
+    assert "service_wrote" not in _stored(temp_output_dir)
+    _post(client, "Changed")
+    assert _stored(temp_output_dir)["procurement_name"] == "Laptops"
+    assert "procurement_name" not in _stored(temp_output_dir)["service_wrote"]
+    _post(client, "Changed again")
+    assert _stored(temp_output_dir)["procurement_name"] == "Laptops"
+
+
+def test_an_intake_from_before_there_was_a_record_keeps_its_name(
+        client: TestClient, on: None, temp_output_dir: Path) -> None:
+    _post(client, "Laptops")
+    path = temp_output_dir / "sessions" / "intake-PROC-2026-0001.json"
+    path.write_text(json.dumps({key: value for key, value in _stored(temp_output_dir).items() if key != "service_wrote"}))
+    for title in ("Changed", "Changed again"):
+        _post(client, title)
+        assert _stored(temp_output_dir)["procurement_name"] == "Laptops"
 
 
 def test_a_new_intake_starts_without_a_leftover_estimate_or_sourcing(
@@ -1044,6 +1131,8 @@ def test_a_stray_control_character_in_a_pasted_name_is_taken_as_one_space(
     assert r.status_code == 200
     stored = json.loads((temp_output_dir / INTAKE_FILE).read_text())
     assert stored["procurement_name"] == "Lap tops  x"
+    # What the service is recorded to have written is the name as it is kept.
+    assert stored["service_wrote"]["procurement_name"] == "Lap tops  x"
 
 
 def test_the_stray_control_characters_of_a_name_are_those_of_a_title_and_a_reason() -> None:

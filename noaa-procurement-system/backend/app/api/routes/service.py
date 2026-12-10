@@ -17,7 +17,6 @@ import re
 import shutil
 import stat
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -309,42 +308,61 @@ def reference_is_an_intake(intake_id: str, owner: str, settings: Settings) -> bo
     return taken
 
 
-@dataclass(frozen=True)
-class AskedBefore:
-    """What the preparation request before this one set in the intake. None for what cannot be known."""
-    procurement_name: str | None = None
-    purpose: str | None = None
+# Where an intake records what this API itself last wrote into it: see ``put_intake``.
+SERVICE_WROTE = "service_wrote"
+# In that record: the name as the workflow app last posted it for the intake (``POST /service/intakes``).
+POSTED_NAME = "posted_name"
 
 
-def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None = None,
-               asked_before: AskedBefore | None = None) -> dict:
+def _service_wrote(data: dict) -> dict[str, str]:
+    """What the intake records that this API last wrote into it. Only what is text; nothing for no record."""
+    record = data.get(SERVICE_WROTE)
+    return {key: value for key, value in record.items() if isinstance(value, str)} if isinstance(record, dict) else {}
+
+
+def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None = None) -> dict:
     """What ``create_or_update`` does, for it and for a preparation (app.api.routes.preparations).
 
     ``purpose`` is what the purchase is for, as the requestor gave it for a
-    preparation: it becomes the intake's when the intake has none.
+    preparation; ``create_or_update`` gives none.
 
-    ``asked_before`` is for a preparation asked for again: what the request
-    before it set. The name and the purpose of an intake that is there are
-    each judged on their own: the one that the intake still holds exactly
-    as that request set it becomes this request's, so that the forms carry
-    the title and the reason of the items they are made for. One that
-    differs in anything was changed by hand since, in the wizard, and
-    stays. So does one that request is not known to have set: without
-    ``asked_before`` nothing held is replaced.
+    The name and the purpose of an intake that is there follow the request,
+    unless a person changed them by hand in the wizard. To know which, the
+    intake records what this API itself last wrote for each of the two
+    (``SERVICE_WROTE``), in the same write as the value: when the intake is
+    made, and whenever one is filled or replaced here. Each is judged on
+    its own: one that the intake still holds exactly as recorded becomes
+    the request's, and the record moves with it. One that differs in
+    anything was changed since, and stays; so does one with no record (an
+    intake from before there was one, or started over in the wizard),
+    except that a purpose is given to an intake that has none.
+
+    The wizard never reads or writes the record: a save there changes the
+    value and leaves the record, which is how the change is known. It is
+    not part of ``IntakeData``, so no answer to the wizard carries it, and
+    nothing it sends is taken as it.
+
+    The workflow app makes both calls for one request: it posts the intake
+    with the title as typed, cut to what its own column holds, and then
+    asks for a preparation with the whole title, which names the intake on
+    one line. So that the first does not put back, as typed and cut, a
+    name the second set for the same title, a posted name is taken only
+    when it is not the one posted last (``POSTED_NAME``).
     """
     check_return_url(body.return_url, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     sessions_dir = output_dir / "sessions"
     now = datetime.now(UTC).isoformat()
     intake_id = body.external_ref
+    name, preparing = body.procurement_name, purpose is not None
     created = not reference_is_an_intake(intake_id, body.owner_email, settings)
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
     if created:
         tm, off = defaults.contacts()["task_manager"], defaults.office()
-        kind, reason = suggest_requirement_kind(body.procurement_name)
+        kind, reason = suggest_requirement_kind(name)
         intake = IntakeData(
-            requisition_number=intake_id, procurement_name=body.procurement_name,
+            requisition_number=intake_id, procurement_name=name,
             requirement_kind=kind, requirement_kind_reason=reason,
             contact_name=tm["name"], contact_phone=tm["phone"], contact_email=tm["email"],
             office=off["name"], fisma_id=off["fisma_id"],
@@ -352,20 +370,24 @@ def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None =
             owner_email=body.owner_email, source=identity.SERVICE_MADE, purpose=purpose,
         )
         data = {"id": intake_id, "status": "draft", "created_at": now, "updated_at": now, **intake.model_dump()}
+        wrote = {"procurement_name": name, **({"purpose": purpose} if purpose else {})}
     else:
         data = load_intake(intake_id, sessions_dir)       # what the requestor has entered stays as it is
         # ...except a settled "this is IT": the workflow app's yes reaches the
         # intake. Its no, or no answer, never undoes what the intake holds.
         if body.is_it_purchase is True:
             data["is_it_purchase"] = True
+        wrote = _service_wrote(data)
+        if ("procurement_name" in wrote and data.get("procurement_name") == wrote["procurement_name"]
+                and (preparing or wrote.get(POSTED_NAME) != name)):
+            data["procurement_name"] = wrote["procurement_name"] = name
         held = data.get("purpose")
-        if purpose and not (isinstance(held, str) and held.strip()):
-            data["purpose"] = purpose
-        if asked_before is not None:
-            if asked_before.procurement_name and data.get("procurement_name") == asked_before.procurement_name:
-                data["procurement_name"] = body.procurement_name
-            if purpose and asked_before.purpose and held == asked_before.purpose:
-                data["purpose"] = purpose
+        if purpose and (not (isinstance(held, str) and held.strip())
+                        or ("purpose" in wrote and held == wrote["purpose"])):
+            data["purpose"] = wrote["purpose"] = purpose
+    if not preparing:
+        wrote[POSTED_NAME] = name
+    data[SERVICE_WROTE] = wrote
 
     data["purchase_path"] = body.purchase_path
     data["return_url"] = body.return_url
