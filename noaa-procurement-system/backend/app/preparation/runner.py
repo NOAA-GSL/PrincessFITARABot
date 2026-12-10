@@ -702,7 +702,7 @@ async def _research(run: _Run, record: StepRecord, lines: list[EstimateLine], st
 
 
 # ── Step 4 ───────────────────────────────────────────────────────────────────
-def _not_checked(found: reading.Reading | None, outcome: str) -> mandatory.MandatoryResult:
+def _not_checked(found: reading.Reading | None, outcome: str, is_it: bool | None = None) -> mandatory.MandatoryResult:
     """What is said of the mandatory sources when the run had to stop their check itself.
 
     The check ends by itself when its time runs out and keeps what it
@@ -710,10 +710,12 @@ def _not_checked(found: reading.Reading | None, outcome: str) -> mandatory.Manda
     with it, so nothing is said to have been found or not found. Every
     source it would have searched for was "not checked", in the check's own
     words for that. No findings, so that no source is called a mandatory
-    one beside a sentence saying it was not checked.
+    one beside a sentence saying it was not checked. ``is_it`` is a person's
+    own answer to whether the purchase is IT, as the check is given it.
     """
     rules = mandatory.applicable_rules(found)
-    sentences = [mandatory.not_read_sentence()] if found is None else []
+    not_read = mandatory.not_read_sentence(is_it) if found is None else None
+    sentences = [not_read] if not_read else []
     sentences += [mandatory.not_searchable_sentence(rule) for rule in rules if not rule.sites]
     searched = [rule for rule in rules if rule.sites]
     if searched:
@@ -737,11 +739,12 @@ async def _mandatory(run: _Run, record: StepRecord, found: reading.Reading | Non
     """
     try:
         checked = await asyncio.wait_for(
-            mandatory.check(run.provider, found, lines, time_limit=run.time_left(SEARCH_BY)),
+            mandatory.check(run.provider, found, lines, time_limit=run.time_left(SEARCH_BY),
+                            is_it=run.brief.is_it_purchase),
             run.time_left(SEARCH_BY + SEARCH_GRACE),
         )
     except TimeoutError as e:
-        checked = _not_checked(found, error_outcome(e))
+        checked = _not_checked(found, error_outcome(e), run.brief.is_it_purchase)
     if checked.cut:
         run.cut.add("mandatory")
     run.end(record, checked.outcome)

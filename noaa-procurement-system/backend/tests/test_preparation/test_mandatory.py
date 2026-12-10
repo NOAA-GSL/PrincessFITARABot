@@ -46,14 +46,17 @@ READ = _reading()
 PORTAL = "https://doc.csporders.com/"
 # What is said of CSP Enterprises for IT hardware: no search is made, and the requestor is told where its prices are.
 CSP_ON_ITS_PORTAL = (
-    "CSP Enterprises was not searched for: its prices are on its ordering portal behind a sign-in "
-    "(https://doc.csporders.com/), which a web search cannot see. Check the price there or use a CSP Enterprises "
-    "quote, and have CSP Enterprises confirm the price before ordering.")
+    "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its ordering "
+    "portal behind a sign-in (https://doc.csporders.com/), which a web search cannot see. Check the price there or "
+    "use a CSP Enterprises quote, and have CSP Enterprises confirm the price before ordering.")
 NOT_READ = (
     "GSA OS4 was not checked, and whether CSP Enterprises applies was not decided: the purchase could not be read. "
-    "CSP Enterprises is the Department of Commerce enterprise source for IT hardware; if it applies, check the "
-    "price on its ordering portal behind a sign-in (https://doc.csporders.com/) or use a CSP Enterprises quote, "
-    "and have CSP Enterprises confirm the price before ordering.")
+    "CSP Enterprises is the Department of Commerce enterprise source for IT hardware; if it applies, its prices "
+    "for government buyers are on its ordering portal behind a sign-in (https://doc.csporders.com/), which a web "
+    "search cannot see: check the price there or use a CSP Enterprises quote, and have CSP Enterprises confirm "
+    "the price before ordering.")
+# The same, when a person has settled that the purchase is not IT: the source for IT hardware cannot apply.
+NOT_READ_NOT_IT = "GSA OS4 was not checked: the purchase could not be read."
 # A rule with no site of its own: none is shipped, and the check must still say the truth of one.
 NO_SITE = mandatory.MandatoryRule("made_up", "Made-Up Source", "a source made up for the tests", (),
                                   lambda reading: True)
@@ -263,8 +266,40 @@ def test_the_sentences_about_csp_enterprises_fit_a_flag_and_say_no_search_was_ma
     for said in (CSP_ON_ITS_PORTAL, NOT_READ):
         assert len(said) <= 500
         for wrong in ("found no price", "could not be confirmed", "the web search failed", "ran out of time",
-                      "lists", "could not be checked", "checked by web search"):
+                      "lists", "could not be checked", "checked by web search",
+                      # A price the research found on cspenterprises.com may be suggested in the same statement:
+                      # nothing here says that CSP Enterprises, or its website, was not searched for or not seen.
+                      "not searched", "was not found", "no price"):
             assert wrong not in said, wrong
+    assert "was not checked as a mandatory source: its prices for government buyers are on its ordering portal" in (
+        CSP_ON_ITS_PORTAL)
+
+
+def test_a_person_s_answer_that_the_purchase_is_not_it_leaves_csp_enterprises_out_of_the_sentence_for_one_not_read(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whether the source for IT hardware applies is decided then: the purchase is not IT."""
+    assert CSP.it_only and not any(rule.it_only for rule in mandatory.RULES if rule is not CSP)
+    assert mandatory.not_read_sentence(is_it=False) == NOT_READ_NOT_IT
+    # Settled as IT, or settled by nobody, whether it is hardware is still not known.
+    assert mandatory.not_read_sentence(is_it=True) == mandatory.not_read_sentence(is_it=None) == NOT_READ
+    assert mandatory.not_read_sentence() == NOT_READ
+    # With nothing left that a reading would have decided, nothing is said at all.
+    monkeypatch.setattr(mandatory, "RULES", (CSP, mandatory.RULES_BY_KEY["abilityone"]))
+    assert mandatory.not_read_sentence(is_it=False) is None
+    assert mandatory.not_read_sentence() is not None
+
+
+async def test_the_check_of_a_purchase_not_read_and_settled_as_not_it_says_nothing_of_csp_enterprises(
+        agent_provider) -> None:
+    result = await mandatory.check(agent_provider, None, [LINE], is_it=False)
+    assert result.sentences[0] == NOT_READ_NOT_IT and result.notes[0] == NOT_READ_NOT_IT
+    assert not [said for said in result.sentences + result.notes if "CSP" in said or "csporders" in said]
+    for is_it in (True, None):
+        result = await mandatory.check(agent_provider, None, [LINE], is_it=is_it)
+        assert result.sentences[0] == NOT_READ and result.notes[0] == NOT_READ
+    # A purchase that was read is judged by its reading, as before: the answer changes nothing of the check.
+    read = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE], is_it=False)
+    assert read.sentences[0] == CSP_ON_ITS_PORTAL
 
 
 async def test_no_search_is_made_for_csp_enterprises_and_the_requestor_is_sent_to_its_portal(agent_provider) -> None:

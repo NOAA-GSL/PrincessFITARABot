@@ -113,6 +113,9 @@ class MandatoryRule:
     # see. The requestor is sent there (not_searchable_sentence). The address
     # is said here and nowhere else.
     portal: str | None = None
+    # Whether the rule is for IT purchases only: once a person has answered
+    # that the purchase is not IT, it cannot apply (not_read_sentence).
+    it_only: bool = False
 
     @property
     def said(self) -> str:
@@ -136,7 +139,7 @@ RULES: tuple[MandatoryRule, ...] = (
     # there is a price on a website like any other.
     MandatoryRule("csp", "CSP Enterprises",
                   "the Department of Commerce enterprise source for IT hardware",
-                  (), _it_hardware, needs_reading=True, portal="https://doc.csporders.com/"),
+                  (), _it_hardware, needs_reading=True, portal="https://doc.csporders.com/", it_only=True),
     # Its site is https://www.abilityone.gov/ and no other (confirmed
     # 2026-12-09): abilityone.com and abilityone.org are not taken for it.
     MandatoryRule("abilityone", "AbilityOne",
@@ -245,6 +248,12 @@ def plain_site(link: object) -> str | None:
     return site
 
 
+def _on_its_portal(rule: MandatoryRule) -> str:
+    """Where the prices of a source with a portal are, in both sentences that send the requestor there."""
+    return (f"its prices for government buyers are on its ordering portal behind a sign-in ({rule.portal}), "
+            "which a web search cannot see")
+
+
 def _by_quote(rule: MandatoryRule) -> str:
     """The end of both sentences that send the requestor to a source's portal."""
     return f"use a {rule.said} quote, and have {rule.said} confirm the price before ordering."
@@ -254,11 +263,14 @@ def not_searchable_sentence(rule: MandatoryRule) -> str:
     """For a rule that applies and has no site to search: no search was made, and what the requestor is to do.
 
     With a portal, where the source's prices are and how to get one. It
-    says no search was made, never that one found nothing or failed.
+    says that the source was not checked as a mandatory source, never that
+    a search found nothing or failed; and not that the source "was not
+    searched for", which would read as a contradiction beside a price the
+    research found on a website of the same name and suggested.
     """
     if rule.portal:
-        return (f"{rule.said} was not searched for: its prices are on its ordering portal behind a sign-in "
-                f"({rule.portal}), which a web search cannot see. Check the price there or {_by_quote(rule)}")
+        return (f"{rule.said} was not checked as a mandatory source: {_on_its_portal(rule)}. "
+                f"Check the price there or {_by_quote(rule)}")
     return f"{rule.said} could not be checked by web search; check it directly."
 
 
@@ -272,15 +284,22 @@ def out_of_time_sentence(rules: list[MandatoryRule]) -> str:
     return f"{_listed(names)} {'was' if len(names) == 1 else 'were'} not checked: the check ran out of time."
 
 
-def not_read_sentence() -> str:
-    """For the rules that could not be decided because the purchase was not read.
+def not_read_sentence(is_it: bool | None = None) -> str | None:
+    """For the rules that could not be decided because the purchase was not read. None when there is none.
 
     A rule that would have been searched for "was not checked". One that is
     never searched for is not said to be that, as if a reading would have had
     it checked: whether it applies "was not decided", and when it has a
     portal the requestor is told what to do if it does apply.
+
+    ``is_it`` is a person's own answer to whether the purchase is IT, when
+    one was given (None when nobody has answered). With "not IT", a rule
+    for IT purchases only is decided: it does not apply, and nothing is
+    said of it.
     """
-    undecided = [rule for rule in RULES if rule.needs_reading]
+    undecided = [rule for rule in RULES if rule.needs_reading and not (rule.it_only and is_it is False)]
+    if not undecided:
+        return None
     searched = [rule.name for rule in undecided if rule.sites]
     others = [rule for rule in undecided if not rule.sites]
     said = []
@@ -293,8 +312,8 @@ def not_read_sentence() -> str:
     sentence = sentence[0].upper() + sentence[1:]
     for rule in others:
         if rule.portal:
-            sentence += (f" {rule.name} is {rule.about}; if it applies, check the price on its ordering portal "
-                         f"behind a sign-in ({rule.portal}) or {_by_quote(rule)}")
+            sentence += (f" {rule.name} is {rule.about}; if it applies, {_on_its_portal(rule)}: "
+                         f"check the price there or {_by_quote(rule)}")
     return sentence
 
 
@@ -694,7 +713,8 @@ async def _search_all(provider: LLMProvider, pairs: list[tuple[MandatoryRule, Es
 
 
 async def check(
-    provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine], *, time_limit: float | None = None
+    provider: LLMProvider, reading: Reading | None, lines: list[EstimateLine], *, time_limit: float | None = None,
+    is_it: bool | None = None,
 ) -> MandatoryResult:
     """Every applicable rule for every item, a few searches at a time.
 
@@ -709,6 +729,10 @@ async def check(
     the searches that came back, and for each search that did not, that it
     was not checked because the check ran out of time. The findings and
     the sentences are then still those of one result.
+
+    ``is_it`` is a person's own answer to whether the purchase is IT, when
+    one was given. It changes only what is said of a purchase that was not
+    read (``not_read_sentence``); one that was read is judged by its reading.
     """
     if not lines:
         return MandatoryResult([], [], [], SKIPPED)
@@ -722,9 +746,10 @@ async def check(
     unsettled: dict[str, int] = {}
     # The rules none of whose searches finished: said together, last.
     not_checked: list[MandatoryRule] = []
-    if reading is None:
-        sentences.append(not_read_sentence())
-        notes.append(not_read_sentence())
+    not_read = not_read_sentence(is_it) if reading is None else None
+    if not_read:
+        sentences.append(not_read)
+        notes.append(not_read)
     for rule in rules:
         if not rule.sites:
             sentences.append(not_searchable_sentence(rule))

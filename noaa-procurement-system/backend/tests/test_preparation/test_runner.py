@@ -280,9 +280,9 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     # found no price, and that is said.
     assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence}]
     assert CSP_ON_ITS_PORTAL == (
-        "CSP Enterprises was not searched for: its prices are on its ordering portal behind a sign-in "
-        "(https://doc.csporders.com/), which a web search cannot see. Check the price there or use a CSP "
-        "Enterprises quote, and have CSP Enterprises confirm the price before ordering.")
+        "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its "
+        "ordering portal behind a sign-in (https://doc.csporders.com/), which a web search cannot see. Check the "
+        "price there or use a CSP Enterprises quote, and have CSP Enterprises confirm the price before ordering.")
     assert len(CSP_ON_ITS_PORTAL) <= runner.MAX_FLAG_TEXT
     assert not any("CSP" in prompt or "csp" in prompt for prompt in preparing.prompts)
     assert "cspenterprises" not in json.dumps(result)
@@ -407,6 +407,20 @@ async def test_settled_and_not_read_gives_the_settled_answer_only(
     assert (answers["is_it"], answers["sec508"]) == ("Yes", "Yes") and "is_property" not in answers
     assert runner.NOT_READ_IT_SETTLED in notes(prep) and runner.NOT_READ not in notes(prep)
     assert read_intake(ready_to_run)["is_it_purchase"] is True
+    # Settled as IT, whether it is hardware is still not known: what to do if CSP Enterprises applies is said.
+    assert mandatory.not_read_sentence() in notes(prep)
+
+
+async def test_settled_as_not_it_and_not_read_says_nothing_of_csp_enterprises(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    """The source for IT hardware cannot apply to a purchase a person has answered is not IT."""
+    answer_everything(preparing)
+    preparing.json_replies[reading.READ_TASK] = RuntimeError("down")
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00", is_it_purchase=False))
+    assert runner.NOT_READ_IT_SETTLED in notes(prep)
+    assert "GSA OS4 was not checked: the purchase could not be read." in notes(prep)
+    assert "GSA OS4 was not checked: the purchase could not be read." in prep.result["answers"]["price_reasonable"]
+    assert "CSP" not in json.dumps(prep.result) and "csporders" not in json.dumps(prep.result)
 
 
 async def test_hardware_is_it_when_nobody_settled_it(ready_to_run: Path, preparing: FakeAgentProvider,
@@ -702,6 +716,10 @@ async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_li
         "CSP Enterprises (cspenterprises.com) at $250.00 is suggested because it is the lowest price among the "
         "sources with a website that priced the item. "
         f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
+    # The price on its website is suggested, and nothing after it says that CSP Enterprises was not searched for.
+    assert "not searched" not in answers["price_reasonable"]
+    assert "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its " \
+        "ordering portal" in answers["price_reasonable"]
     said = json.dumps(prep.result)
     for wrong in ("mandatory-source check of CSP", "is not treated as a mandatory source", "named CSP Enterprises",
                   "CSP Enterprises lists", "CSP Enterprises could not be", "it is a mandatory source"):
@@ -859,7 +877,8 @@ async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said
     monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
     given: list[float | None] = []
 
-    async def hangs(provider: object, found: object, lines: object, *, time_limit: float | None = None):
+    async def hangs(provider: object, found: object, lines: object, *, time_limit: float | None = None,
+                    is_it: bool | None = None):
         given.append(time_limit)
         await asyncio.sleep(30)
 
@@ -1447,6 +1466,10 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
     read = reading.Reading(kind="Supplies", kind_reason="r", is_it=True, is_it_reason="r", is_property=False,
                            is_property_reason="r", is_office_supplies=False, is_it_hardware=True,
                            prohibited=[], extra_approvals=[])
+    # Settled as not IT by a person: the check that was stopped says no more of CSP Enterprises than one that ended.
+    stopped = runner._not_checked(None, "error:TimeoutError", is_it=False)
+    assert stopped.sentences[0] == "GSA OS4 was not checked: the purchase could not be read."
+    assert not [said for said in stopped.sentences + stopped.notes if "CSP" in said]
     stopped = runner._not_checked(read, "error:TimeoutError")
     assert mandatory.not_read_sentence() not in stopped.sentences
     # IT hardware: CSP Enterprises was never to be searched for, so it is not among what the time ran out on.
@@ -1475,7 +1498,8 @@ async def test_the_run_takes_the_mandatory_step_for_cut_exactly_when_its_check_s
     hand = _hand_run(tmp_path)
     result = mandatory.MandatoryResult([], ["s"], ["s"], "error:TimeoutError", {"unicor": 0}, cut)
 
-    async def check(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+    async def check(*args: object, time_limit: float | None = None,
+                    is_it: bool | None = None) -> mandatory.MandatoryResult:
         return result
 
     monkeypatch.setattr(mandatory, "check", check)
@@ -1493,7 +1517,8 @@ async def test_a_check_the_run_had_to_stop_is_cut_and_came_back_for_no_item_of_a
     monkeypatch.setattr(runner, "SEARCH_BY", 0.05)
     monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
 
-    async def hangs(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+    async def hangs(*args: object, time_limit: float | None = None,
+                    is_it: bool | None = None) -> mandatory.MandatoryResult:
         await asyncio.sleep(30)
         raise AssertionError("never reached")
 
@@ -2190,7 +2215,8 @@ async def test_the_mandatory_check_is_given_what_is_left_of_the_time_for_searchi
     given: list[float | None] = []
     check = mandatory.check
 
-    async def checked(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+    async def checked(*args: object, time_limit: float | None = None,
+                    is_it: bool | None = None) -> mandatory.MandatoryResult:
         given.append(time_limit)
         return await check(*args, time_limit=time_limit)
 
@@ -2227,7 +2253,8 @@ async def test_the_forms_are_begun_only_inside_their_share_of_the_time(
 async def test_steps_that_could_not_reach_the_agent_beside_one_out_of_time_are_said_as_both(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
-    async def out_of_time(*args: object, time_limit: float | None = None) -> mandatory.MandatoryResult:
+    async def out_of_time(*args: object, time_limit: float | None = None,
+                    is_it: bool | None = None) -> mandatory.MandatoryResult:
         sentence = "AbilityOne and UNICOR were not checked: the check ran out of time."
         return mandatory.MandatoryResult([], [sentence], [sentence], "error:TimeoutError", {}, True)
 
