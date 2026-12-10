@@ -13,8 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from app import identity
 from app.api.routes import packages
 from app.config import get_settings
+from tests import faults
 
 
 @pytest.fixture
@@ -139,6 +141,63 @@ def test_the_copy_just_moved_aside_is_never_the_one_removed(out: Path) -> None:
     assert len(kept) == 1 and kept[0] not in ("pkg-PR-9-20991231T000000000000Z", "pkg-PR-9-20261201T000000000000Z")
     moved = out / "packages" / ".replaced" / kept[0]
     assert (moved / "doc.pdf").read_bytes() == b"%PDF-1.4 the package that was live a moment ago"
+
+
+@pytest.mark.parametrize("there", [
+    ["pkg-PR-9-20991231T000000000000Z"],
+    ["pkg-PR-9-20991231T000000000000Z", "pkg-PR-9-20991231T000000000000Z-3", "pkg-PR-9-20261201T000000000000Z"],
+    ["pkg-PR-9-20261201T000000000000Z"],
+    [],
+])
+def test_a_copy_is_named_for_a_later_time_than_every_copy_there_so_start_up_keeps_the_one_moved_last(
+    out: Path, monkeypatch: pytest.MonkeyPatch, there: list[str]
+) -> None:
+    """The process died between the move and the removal of the earlier copies: start-up goes by the names."""
+    class Died(BaseException):
+        pass
+
+    def dies(*args: object, **kwargs: object) -> int:
+        raise Died
+
+    live = _live(out)
+    for name in there:
+        _copy(out, name)
+    with monkeypatch.context() as patched:
+        patched.setattr(packages, "prune_replaced", dies)
+        with pytest.raises(Died), packages.package_lock(out, "pkg-PR-9"):
+            packages._move_aside(out, "pkg-PR-9")
+    assert not live.exists()
+    moved = [name for name in _names(out) if name not in there]
+    assert len(moved) == 1 and packages.ASIDE_NAME.fullmatch(moved[0])["id"] == "pkg-PR-9"
+    assert packages._copies_aside(out / "packages" / ".replaced")["pkg-PR-9"][-1] == moved[0]
+    assert packages.sweep_replaced(out) == len(there)
+    assert _names(out) == moved
+    kept = out / "packages" / ".replaced" / moved[0]
+    assert (kept / "doc.pdf").read_bytes() == b"%PDF-1.4 the package that was live a moment ago"
+
+
+def test_copies_moved_aside_one_after_another_at_a_clock_that_stands_still_are_named_in_the_order_moved(
+    out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(packages, "_stamp", lambda: "20261210T000000000000Z")
+    monkeypatch.setattr(packages, "prune_replaced", lambda *args, **kwargs: 0)
+    moved: list[str] = []
+    for _ in range(12):                                 # past one digit of the count: "-10" is later than "-9"
+        _live(out)
+        with packages.package_lock(out, "pkg-PR-9"):
+            packages._move_aside(out, "pkg-PR-9")
+        moved.extend(name for name in _names(out) if name not in moved)
+    assert len(moved) == 12
+    assert packages._copies_aside(out / "packages" / ".replaced")["pkg-PR-9"] == moved
+
+
+def test_a_place_aside_that_cannot_be_listed_moves_nothing(out: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which names are there is then not known, and so not which name is later than all of them."""
+    live = _live(out)
+    faults.fail(monkeypatch, "listdir", lambda p: p == out / "packages" / ".replaced")
+    with pytest.raises(identity.CannotReadError), packages.package_lock(out, "pkg-PR-9"):
+        packages._move_aside(out, "pkg-PR-9")
+    assert (live / "doc.pdf").is_file()
 
 
 def test_the_copy_to_keep_stays_and_every_other_copy_of_the_package_goes(out: Path) -> None:

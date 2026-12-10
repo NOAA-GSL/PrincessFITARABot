@@ -302,15 +302,31 @@ def _move_aside(base: Path, package_id: str) -> None:
     time the names of the others give (a clock that was ahead once, or
     another replica's, names an earlier copy for a later time).
 
+    The copy is named for a later time than every copy of the package
+    already there: the time it is now, or else the time of the latest of
+    them with the next count. The order of the names is so the order the
+    copies were moved in, and a process that dies between the move and
+    the removal leaves start-up (``sweep_replaced``, which goes by the
+    names alone) the copy moved last to keep.
+
     A name that cannot be looked at just now raises
     ``identity.CannotReadError``, before anything has been moved: it is
-    not taken to be free.
+    not taken to be free. So does a place aside that cannot be listed:
+    which name is later than all of them is then not known.
     """
     aside = base / "packages" / REPLACED
     aside.mkdir(parents=True, exist_ok=True)
-    stamp = _stamp()
-    for attempt in itertools.count():
-        target = aside / (f"{package_id}-{stamp}" + (f"-{attempt}" if attempt else ""))
+    try:
+        there = _copies_aside(aside, package_id).get(package_id, [])
+    except OSError as e:
+        raise identity.cannot_read(e) from None
+    stamp, first = _stamp(), 0
+    if there:
+        latest = ASIDE_NAME.fullmatch(there[-1])
+        if (latest["time"], int(latest["count"] or 0)) >= (stamp, first):
+            stamp, first = latest["time"], int(latest["count"] or 0) + 1
+    for count in itertools.count(first):
+        target = aside / (f"{package_id}-{stamp}" + (f"-{count}" if count else ""))
         if not identity.is_taken(target):     # never onto a copy moved here before
             break
     os.rename(base / "packages" / package_id, target)
