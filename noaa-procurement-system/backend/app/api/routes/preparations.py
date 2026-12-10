@@ -118,7 +118,11 @@ class PreparationRequest(TextBody):
     @field_validator("estimated_cost", mode="before")
     @classmethod
     def _amount(cls, value: object) -> str:
-        """The amount in dollars and cents. Only a negative amount, or what is no amount, is refused."""
+        """The amount in dollars and cents. Only a negative amount, or what is no amount, is refused.
+
+        No amount: also a number too large to be given in cents. Nothing is
+        nothing whatever its sign ("-0.0" is a number JSON can carry).
+        """
         try:
             if isinstance(value, bool) or not isinstance(value, (int, float, str)):
                 raise InvalidOperation
@@ -132,8 +136,9 @@ class PreparationRequest(TextBody):
                 if not math.isfinite(value) or value < 0:
                     raise InvalidOperation
                 amount = Decimal(str(value))
-            return money(amount)
-        except (InvalidOperation, ValueError):
+            return money(amount if amount else Decimal(0))
+        except (InvalidOperation, ValueError, OverflowError):
+            # OverflowError: a whole number past the largest float, as ``math.isfinite`` refuses it.
             raise ValueError(NOT_AN_AMOUNT) from None
 
     @field_validator("prohibited_items")

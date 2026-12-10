@@ -571,7 +571,8 @@ def test_the_run_is_given_the_purchase_and_nothing_of_whose_it_is(live: TestClie
     {"why": ""}, {"why": " \n "}, {"why": "x" * 2001}, {"why": "a\x07b"}, {"why": None},
     {"estimated_cost": "abc"}, {"estimated_cost": "-5"}, {"estimated_cost": -0.01}, {"estimated_cost": True},
     {"estimated_cost": None}, {"estimated_cost": ""}, {"estimated_cost": "1e3"}, {"estimated_cost": [420]},
-    {"estimated_cost": 1e30}, {"estimated_cost": "4 20"},
+    {"estimated_cost": 1e30}, {"estimated_cost": "4 20"}, {"estimated_cost": 10 ** 400},
+    {"estimated_cost": -(10 ** 400)}, {"estimated_cost": "9" * 400},
     {"purchase_path": "sideways"}, {"purchase_path": None},
     {"external_ref": "../x"}, {"external_ref": ""}, {"external_ref": "x" * 65},
     {"owner_email": "not-an-address"}, {"owner_email": None},
@@ -618,7 +619,7 @@ def test_a_body_that_is_not_json_or_is_too_large_is_refused(client: TestClient, 
 @pytest.mark.parametrize(("amount", "kept"), [
     (420.0, "420.00"), (420, "420.00"), ("420", "420.00"), (420.5, "420.50"), ("$1,250", "1250.00"),
     ("$ 1,250.5", "1250.50"), (0, "0.00"), (0.0, "0.00"), ("0", "0.00"), (1.999, "2.00"), (".5", "0.50"),
-    ("3200.", "3200.00"), (12345678901.25, "12345678901.25"),
+    ("3200.", "3200.00"), (12345678901.25, "12345678901.25"), (-0.0, "0.00"), (-0, "0.00"),
 ])
 def test_an_amount_is_a_number_or_text_and_may_be_nothing(live: TestClient, temp_output_dir: Path,
                                                           monkeypatch: pytest.MonkeyPatch, amount: object,
@@ -632,6 +633,14 @@ def test_an_amount_is_a_number_or_text_and_may_be_nothing(live: TestClient, temp
     monkeypatch.setattr(runner, "run", run)
     assert ask(live, estimated_cost=amount).status_code == 202
     assert store.load(temp_output_dir, REF).request["estimated_cost"] == kept == briefs[0].estimated_cost
+
+
+@pytest.mark.parametrize(("amount", "held"), [(0, None), (0.0, None), (-0.0, None), ("0.00", None), (420.5, "420.50")])
+def test_an_amount_of_nothing_gives_a_new_intake_no_estimated_value(live: TestClient, temp_output_dir: Path,
+                                                                     amount: object, held: str | None) -> None:
+    """No figure yet is no estimated value: a value of nothing would be a purchase that costs nothing."""
+    assert ask(live, estimated_cost=amount).status_code == 202
+    assert stored_intake(temp_output_dir)["estimated_value"] == held
 
 
 def test_the_lists_are_taken_as_the_workflow_app_s_own_configuration_may_hold_them(
