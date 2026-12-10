@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from app import identity
-from app.api.routes.packages import NOT_THERE, READY, current_record
+from app.api.routes.packages import NOT_THERE, READY, current_record, real_path
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,30 @@ def _of_a_package_that_is_not_ready(base: Path, parts: tuple[str, ...]) -> bool:
     return not (isinstance(status, str) and status in READY)
 
 
+def _really(path: Path) -> Path:
+    """Where the path really leads, every link on the way followed.
+
+    A path under which the filesystem says there is nothing, or that no
+    file could have (a name too long, a link that leads round in a circle),
+    comes back as far as it can be followed, the rest as it was written:
+    it is then judged like any other, and found to be a file that is not
+    there. ``os.path.realpath`` is asked, not ``Path.resolve()``, which
+    before Python 3.13 raises RuntimeError for such a link.
+
+    Any other error of the disk or the share raises the 503 of this route:
+    a link that could not be looked at would otherwise stay in the path as
+    it was written, as if it were no link.
+    """
+    try:
+        real = real_path(path)
+    except OSError as e:
+        if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
+            logger.warning("Where a file's address leads could not be looked at just now (%s)", type(e).__name__)
+            raise HTTPException(status_code=503, detail=CANNOT_READ) from None
+        real = None
+    return real if real is not None else Path(os.path.realpath(path))
+
+
 @router.get("/files/{file_path:path}")
 def download_file(
     file_path: str,
@@ -58,16 +82,16 @@ def download_file(
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
     """Serve a file under OUTPUT_DIR. Rejects any path that resolves outside OUTPUT_DIR."""
-    # Where a path really points is asked with os.path.realpath: before Python
-    # 3.13 ``Path.resolve()`` raises RuntimeError, which nothing here catches,
-    # for a link that leads round in a circle. Such a path stays as it was
-    # written, as on later Pythons, and is then a file that is not there.
-    base = Path(os.path.realpath(settings.OUTPUT_DIR))
+    # Where a path really points is asked link by link (see _really). A link
+    # that cannot be looked at just now ends the request with a 503: left as
+    # it was written, the output directory's own address and the file's could
+    # come out differently, and a file inside it be refused as one outside.
+    base = _really(Path(settings.OUTPUT_DIR))
 
     # Catch ValueError (NUL bytes) and OSError (extreme paths) from realpath()
     # in addition to the relative_to check that detects traversal.
     try:
-        candidate = Path(os.path.realpath(base / file_path))
+        candidate = _really(base / file_path)
         relative = candidate.relative_to(base)
     except (ValueError, OSError):
         raise HTTPException(status_code=400, detail="Invalid file path")

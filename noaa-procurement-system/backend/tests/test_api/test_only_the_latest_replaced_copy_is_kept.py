@@ -6,6 +6,8 @@ package, nothing a link points at, and nothing that is not named as a copy.
 
 Everything here happens inside pytest's temporary directory.
 """
+import fcntl
+import logging
 import os
 from pathlib import Path
 
@@ -168,3 +170,42 @@ def test_a_name_whose_digits_are_not_plain_ones_is_nobodys_copy(out: Path, name:
     assert packages.prune_replaced(out, "pkg-PR-9") == 0
     assert packages.sweep_replaced(out) == 0
     assert other.exists() and real.exists()
+
+
+# ── start-up takes each package's lock for its own copies ───────────────────
+
+def test_startup_holds_the_package_s_lock_while_its_earlier_copies_go(
+    out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A generation moving that package aside in another replica then waits, and is not pruned under."""
+    _copy(out, "pkg-PR-9-20261201T000000000000Z")
+    _copy(out, "pkg-PR-9-20261208T000000000000Z")
+    real, held = packages.prune_replaced, []
+
+    def pruned(base: Path, package_id: str) -> int:
+        with open(base / "packages" / ".building" / f"{package_id}.lock", "w") as another:
+            try:
+                fcntl.flock(another, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(package_id)
+            else:
+                fcntl.flock(another, fcntl.LOCK_UN)
+        return real(base, package_id)
+
+    monkeypatch.setattr(packages, "prune_replaced", pruned)
+    assert packages.sweep_replaced(out) == 1
+    assert held == ["pkg-PR-9"]
+
+
+def test_startup_passes_over_a_package_whose_lock_cannot_be_taken_and_goes_on_to_the_next(
+    out: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in ("pkg-PR-7-20261101T000000000000Z", "pkg-PR-7-20261102T000000000000Z",
+                 "pkg-PR-9-20261201T000000000000Z", "pkg-PR-9-20261208T000000000000Z"):
+        _copy(out, name)
+    (out / "packages" / ".building" / "pkg-PR-7.lock").mkdir(parents=True)      # no file can be opened under it
+    with caplog.at_level(logging.WARNING):
+        assert packages.sweep_replaced(out) == 1
+    assert _names(out) == ["pkg-PR-7-20261101T000000000000Z", "pkg-PR-7-20261102T000000000000Z",
+                           "pkg-PR-9-20261208T000000000000Z"]
+    assert "The copies of pkg-PR-7 under .replaced could not be looked through (IsADirectoryError)" in caplog.text

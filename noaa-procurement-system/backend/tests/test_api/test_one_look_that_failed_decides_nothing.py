@@ -30,6 +30,7 @@ from app.preparation.models import Preparation
 from tests import faults
 from tests.test_api import test_generation_belongs_to_its_request as gen
 from tests.test_api.test_generation_belongs_to_its_request import (
+    ADMIN,
     ANN,
     LONG_AGO,
     TOKEN,
@@ -213,6 +214,41 @@ def test_a_package_folder_whose_place_cannot_be_looked_at_is_not_said_to_be_no_p
     assert got.status_code == 503 and fault.calls >= 2
     fault.over()
     assert _service_package(client) == good and pkg.is_dir()
+
+
+@pytest.mark.parametrize("times", [1, None])
+def test_a_file_behind_a_link_that_cannot_be_looked_at_is_an_error_not_a_bad_address(
+    client: TestClient, out: Path, behind_a_link: Path, monkeypatch: pytest.MonkeyPatch, times: int | None  # noqa: F811
+) -> None:
+    """The directory's own address stayed as it was written, the file's did not: "outside it", HTTP 400."""
+    pkg, good = _a_ready_package(client, out)
+    name = good["documents"][0]["filename"]
+    address = f"/api/files/packages/pkg-PROC-1/{name}"
+    fault = faults.fail(monkeypatch, "lstat", lambda p: p == behind_a_link, times=times)
+    got = client.get(address, headers=ANN)
+    assert (got.status_code, got.json()) == (503, {"detail": "The file could not be read just now. Try again shortly."})
+    assert fault.calls >= 1
+    fault.over()
+    got = client.get(address, headers=ANN)
+    assert got.status_code == 200 and got.content == (pkg / name).read_bytes()
+
+
+def test_an_address_that_leads_out_of_the_output_directory_is_still_a_bad_one(
+    client: TestClient, out: Path, behind_a_link: Path, tmp_path: Path  # noqa: F811
+) -> None:
+    """Whether it leads to a file that is there, to nothing, or round in a circle."""
+    _a_ready_package(client, out)
+    (tmp_path / "outside.txt").write_text("not a document")
+    (out / "packages" / "pkg-PROC-1" / "out.txt").symlink_to(tmp_path / "outside.txt")
+    (out / "packages" / "pkg-PROC-1" / "round").symlink_to(out / "packages" / "pkg-PROC-1" / "round")
+    for address, status in (
+        ("/api/files/packages/pkg-PROC-1/out.txt", 400),
+        ("/api/files/%2e%2e/outside.txt", 400),
+        ("/api/files/%2e%2e/nothing-there.txt", 400),
+        ("/api/files/packages/pkg-PROC-1/nothing-there.txt", 404),
+        ("/api/files/packages/pkg-PROC-1/round", 404),
+    ):
+        assert client.get(address, headers=ADMIN).status_code == status, address
 
 
 # ── B-R9: a time without a zone ─────────────────────────────────────────────

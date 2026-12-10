@@ -266,6 +266,62 @@ def test_an_intake_that_cannot_be_read_once_its_package_has_gone_stays(
     assert (out / "estimates" / "estimate-PROC-1.json").is_file()
 
 
+def _a_linked_quote(out: Path) -> tuple[Path, Path]:  # noqa: F811
+    """A quote uploaded for the intake, and linked from it. Gives its record and its upload."""
+    upload = out.parent / "uploads" / "quotes" / "abc123-quote.pdf"
+    upload.parent.mkdir(parents=True, exist_ok=True)
+    upload.write_bytes(b"%PDF-1.4 a quote")
+    record = out / "quote-analysis" / "abc123.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"quote_id": "abc123", "status": "uploaded", "intake_id": "PROC-1",
+                                  "filename": "quote.pdf", "upload_path": str(upload),
+                                  "owner_email": "ann@noaa.gov"}))
+    intake = json.loads(_intake_file(out).read_text())
+    _intake_file(out).write_text(json.dumps({**intake, "quote_id": "abc123"}))
+    return record, upload
+
+
+def test_a_quote_that_cannot_be_read_once_its_package_and_intake_have_gone_stays(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Unread, nothing shows that it was uploaded for this intake: it is left, and the removal has still worked."""
+    pkg, _ = _a_ready_package(client, out)
+    record, upload = _a_linked_quote(out)
+    stored = record.read_bytes()
+    fault = faults.fail(monkeypatch, "open", lambda p: p == record)
+    got = client.delete("/api/packages/pkg-PROC-1", headers=ANN)
+    fault.over()
+    assert got.status_code == 200 and fault.calls == 1
+    assert not pkg.exists() and not _intake_file(out).exists()
+    assert record.read_bytes() == stored and upload.read_bytes() == b"%PDF-1.4 a quote"
+
+
+def test_a_quote_that_can_be_read_goes_with_its_package_and_intake(client: TestClient, out: Path) -> None:  # noqa: F811
+    pkg, _ = _a_ready_package(client, out)
+    record, upload = _a_linked_quote(out)
+    assert client.delete("/api/packages/pkg-PROC-1", headers=ANN).status_code == 200
+    assert not pkg.exists() and not _intake_file(out).exists() and not record.exists() and not upload.exists()
+
+
+def test_a_folder_is_not_removed_as_one_without_a_record_while_its_record_cannot_be_looked_at(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """What is in the file is no record. Whether the file is there is asked next, and that look fails: 503."""
+    pkg, _ = _a_ready_package(client, out)
+    (pkg / "package.json").write_text("not a record")
+    before = _snapshot(pkg)
+    fault = faults.fail(monkeypatch, "stat", lambda p: p == pkg / "package.json")
+    got = client.delete("/api/packages/pkg-PROC-1", headers=ADMIN)
+    fault.over()
+    assert (got.status_code, got.json()) == (503, {"detail": packages.CANNOT_READ}) and fault.calls == 1
+    assert _snapshot(pkg) == before and _intake_file(out).is_file()
+    # The lock was let go. Once the file can be looked at, the folder goes as one whose record cannot be read.
+    with caplog.at_level(logging.WARNING):
+        assert client.delete("/api/packages/pkg-PROC-1", headers=ADMIN).status_code == 200
+    assert "deleting dir only" in caplog.text
+    assert not pkg.exists() and _intake_file(out).is_file()
+
+
 # ── B-R3: the intake shown with a package ───────────────────────────────────
 
 def test_the_intake_shown_with_a_package_is_read_without_asking_first_whether_it_is_there(
