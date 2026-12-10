@@ -371,9 +371,25 @@ async def _still_mine(output_dir: Path, intake_id: str, run_id: str) -> None:
     A look, with no lock held: for what the run only asks or works out. What
     it writes is checked under the preparation's lock (see ``_if_mine``).
     """
-    current = await _in_thread(store.load, output_dir, intake_id)
-    if current is None or current.run_id != run_id:
+    if not await _in_thread(_is_mine, output_dir, intake_id, run_id):
         raise _Superseded
+
+
+def _is_mine(output_dir: Path, intake_id: str, run_id: str) -> bool:
+    """Whether the preparation, as it is stored now, is this run's. A look that failed says that it is.
+
+    Only a look that succeeded shows another run's id, or no preparation.
+    An error of the disk or the share shows neither: the look is taken again
+    a moment later (as ``_read_again`` does), and when that fails too the
+    run goes on as the preparation's own. What it writes is still checked
+    under the lock, so a run that was in fact replaced writes nothing.
+    """
+    try:
+        current = _read_again(partial(store.load, output_dir, intake_id))
+    except OSError as e:
+        logger.warning("The preparation of a run could not be looked at: %s", type(e).__name__)
+        return True
+    return current is not None and current.run_id == run_id
 
 
 class _WhileCurrent:

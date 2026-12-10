@@ -2243,3 +2243,85 @@ async def test_the_statement_is_given_the_replies_of_the_check_that_settled_noth
     args, kwargs = given[0]
     assert (args[4] if len(args) > 4 else kwargs.get("unclear")) is results[0].unclear
     assert args[3] is results[0].answered
+
+
+# ── a look at the preparation that failed says nothing about whose it is ────
+
+class _LooksThatFail:
+    """Makes the run's looks at its preparation fail, a given number of times, once ``armed``.
+
+    Only the looks made with no lock held, on the run's threads for the
+    stores (runner._still_mine): the reads under the lock are left alone.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, times: int, error: OSError, *, armed: bool = True) -> None:
+        self.armed, self.left, self.failed = armed, times, 0
+        load = store.load
+
+        def looked(output_dir: Path, intake_id: str) -> Preparation | None:
+            if self.armed and self.left > 0 and self._a_look():
+                self.left -= 1
+                self.failed += 1
+                raise error
+            return load(output_dir, intake_id)
+
+        monkeypatch.setattr(store, "load", looked)
+
+    @staticmethod
+    def _a_look() -> bool:
+        import inspect
+
+        return any(frame.function == "_is_mine" for frame in inspect.stack(0))
+
+
+def _arm_after_the_searches(monkeypatch: pytest.MonkeyPatch, looks: _LooksThatFail) -> None:
+    research = runner._research
+
+    async def researched(*args: object, **kwargs: object) -> list[EstimateLine]:
+        try:
+            return await research(*args, **kwargs)
+        finally:
+            await asyncio.sleep(0.2)        # the mandatory searches have ended too
+            looks.armed = True
+
+    monkeypatch.setattr(runner, "_research", researched)
+
+
+@pytest.mark.parametrize("times", [1, 2], ids=["once", "and again a moment later"])
+async def test_a_look_after_the_searches_that_failed_does_not_end_a_run_that_is_still_the_preparation_s(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, times: int) -> None:
+    """An error of the disk or the share is not another run's id: everything the run found is kept."""
+    answer_everything(preparing)
+    looks = _LooksThatFail(monkeypatch, times, OSError(116, "Stale file handle"), armed=False)
+    _arm_after_the_searches(monkeypatch, looks)
+    with caplog.at_level("WARNING", logger="app.preparation.runner"):
+        prep = await run(ready_to_run)
+    assert looks.failed == times
+    assert prep.status == "ready" and prep.result["answers"]["price_reasonable"]
+    assert outcomes(prep)["forms"] == "ok"
+    # Only a look that failed twice over is logged, by its type.
+    said = [r.getMessage() for r in caplog.records if "could not be looked at" in r.getMessage()]
+    assert len(said) == (1 if times == 2 else 0) and all("OSError" in text and "Stale" not in text for text in said)
+
+
+async def test_a_look_before_a_model_call_that_failed_does_not_lose_the_step(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model is asked all the same: the requestor is not told that the agent could not read the purchase."""
+    answer_everything(preparing)
+    # The looks of the two model calls of steps 1 and 2, each taken twice.
+    looks = _LooksThatFail(monkeypatch, 4, OSError(5, "Input/output error"))
+    prep = await run(ready_to_run)
+    assert looks.failed == 4
+    assert prep.status == "ready" and len(preparing.json_prompts) == 2
+    assert (outcomes(prep)["itemise"], outcomes(prep)["read"]) == ("ok", "ok")
+    assert runner.NOT_READ not in notes(prep) and runner.ITEMS_GUESSED not in notes(prep)
+
+
+async def test_a_look_that_shows_no_preparation_still_ends_the_run(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    store.delete(ready_to_run, REF)
+    with pytest.raises(runner._Superseded):
+        await runner._still_mine(ready_to_run, REF, "run-1")
