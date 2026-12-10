@@ -61,6 +61,12 @@ def _really(path: Path) -> Path:
     there. ``os.path.realpath`` is asked, not ``Path.resolve()``, which
     before Python 3.13 raises RuntimeError for such a link.
 
+    So does a path into a place the server may not enter
+    (``PermissionError``): it is followed no further. Asking again changes
+    nothing about it, and what it names cannot be served: outside the
+    output directory it is refused as any address outside it, and inside
+    it the look at the file itself says that it cannot be read.
+
     Any other error of the disk or the share raises the 503 of this route:
     a link that could not be looked at would otherwise stay in the path as
     it was written, as if it were no link.
@@ -68,7 +74,7 @@ def _really(path: Path) -> Path:
     try:
         real = real_path(path)
     except OSError as e:
-        if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
+        if not isinstance(e, PermissionError) and e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
             logger.warning("Where a file's address leads could not be looked at just now (%s)", type(e).__name__)
             raise HTTPException(status_code=503, detail=CANNOT_READ) from None
         real = None

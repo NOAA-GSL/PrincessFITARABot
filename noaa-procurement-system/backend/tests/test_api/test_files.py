@@ -270,3 +270,39 @@ def test_a_link_that_leads_round_in_a_circle_is_no_file(client: TestClient, temp
                  "loop", "loop/packages/pkg-PR-1/IGCE.xlsx"):
         assert client.get(f"/api/files/{path}").status_code == 404, path
     assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").status_code == 200
+
+
+def _may_not_enter() -> OSError:
+    return PermissionError(13, "Permission denied")
+
+
+def test_a_path_into_a_place_the_server_may_not_enter_is_followed_no_further_and_is_outside_the_output_directory(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused as any other address outside it: asking again changes nothing, so it is no "try again shortly"."""
+    from tests import faults
+
+    private = temp_output_dir.parent / "private"
+    private.mkdir()
+    (private / "secret.txt").write_text("nope")
+    fault = faults.fail(monkeypatch, "lstat", lambda p: private in p.parents, error=_may_not_enter)
+    for path in ("..%2Fprivate%2Fsecret.txt", "..%2Fprivate%2Fdeeper%2Fsecret.txt",
+                 "packages%2F..%2F..%2Fprivate%2Fsecret.txt"):
+        r = client.get(f"/api/files/{path}")
+        assert (r.status_code, r.json()) == (400, {"detail": "Invalid file path"}), path
+    assert fault.calls >= 3
+
+
+def test_a_file_inside_the_output_directory_that_the_server_may_not_look_at_is_still_an_error_of_the_disk(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Following no further leaves the address as it was written: inside, and then looked at as any file is."""
+    from tests import faults
+
+    locked = temp_output_dir / "locked"
+    locked.mkdir()
+    (locked / "inside.pdf").write_bytes(b"inside")
+    for call in ("lstat", "stat"):
+        faults.fail(monkeypatch, call, lambda p: p == locked / "inside.pdf", error=_may_not_enter)
+    r = client.get("/api/files/locked/inside.pdf")
+    assert (r.status_code, r.json()) == (503, CANNOT_READ)
