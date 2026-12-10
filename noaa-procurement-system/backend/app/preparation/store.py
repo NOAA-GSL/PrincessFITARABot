@@ -81,7 +81,11 @@ def mutate(
 
 
 class NotCurrentError(Exception):
-    """The preparation is not the run's own: it is gone, or belongs to a newer request."""
+    """The preparation is not the run's own: it is gone, or belongs to a newer request.
+
+    The package code raises it too for a run that has ended as failed
+    (app.api.routes.packages._for_its_preparation).
+    """
 
 
 @contextmanager

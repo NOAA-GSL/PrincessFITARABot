@@ -107,6 +107,8 @@ NOTE_PAUSE_SECONDS = 0.05
 CANNOT_READ = "The package could not be read just now. Try again shortly."
 PREPARATION_MOVED_ON = ("The preparation that asked for these documents was replaced or removed before they were "
                         "ready, so they were not kept.")
+PREPARATION_FAILED = ("The preparation that asked for these documents ended without a result before they were "
+                      "ready, so they were not kept.")
 INTAKE_CANNOT_READ = "The intake could not be read just now. Try again shortly."
 
 
@@ -158,6 +160,12 @@ def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iter
     current at that moment: one whose preparation has moved on is overtaken
     like one whose package was asked for again (see ``_still_latest``).
 
+    Nor does the block run for a run that has ended as failed (it ran out
+    of time, or stopped, with its forms still being made): it gave no
+    answers, so its forms would be a package beside a preparation that says
+    there is none. A run that ended ready is still served: its forms were
+    not waited for, and it says they may be ready shortly.
+
     Entered with the package's lock already held, never the other way
     round: removing a package removes its preparation under the package's lock.
     """
@@ -167,6 +175,8 @@ def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iter
     with preparation_store.held(base, intake_id) as current:
         if current is None or current.run_id != run_id:
             raise preparation_store.NotCurrentError(PREPARATION_MOVED_ON)
+        if current.status == "failed":
+            raise preparation_store.NotCurrentError(PREPARATION_FAILED)
         yield
 
 

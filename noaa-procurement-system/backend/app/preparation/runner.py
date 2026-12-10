@@ -23,7 +23,11 @@ so an intake removed meanwhile, or its number given to someone else, is
 left alone. The forms are asked for under the run's id, and the package code
 starts and publishes them only while the run is still the current one, with
 the same lock held (app.api.routes.packages.start_package): forms that are
-ready after a newer request are not published. Nor does a run that is no
+ready after a newer request are not published, nor are forms that are
+ready after the run has ended as failed (it ran out of time, or stopped,
+while they were being made). Forms that are ready between the moment the
+run's time ran out and the moment it has stored that are published all
+the same: the package code finds the run still pending. Nor does a run that is no
 longer the current one ask a model or the search for anything more: every
 call looks first (see _WhileCurrent), and the run ends at its next look.
 

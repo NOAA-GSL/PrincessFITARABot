@@ -1177,11 +1177,11 @@ def test_a_generation_not_started_for_its_run_leaves_a_ready_package_as_it_was(c
     assert _snapshot(_pkg(out)) == before and _names(_pkg(out)) == COMPLETE
 
 
-@pytest.mark.parametrize("status", ["pending", "ready", "failed"])
+@pytest.mark.parametrize("status", ["pending", "ready"])
 def test_a_generation_for_the_run_that_is_still_the_preparation_s_is_published(
     client: TestClient, out: Path, status: str
 ) -> None:
-    """The run may have ended meanwhile (its forms were not waited for): the package is still its own."""
+    """The run may have ended meanwhile, ready (its forms were not waited for): the package is still its own."""
     _intake(client, ANN)
     _preparation(out, "run-1")
     held = _HeldFor("run-1")
@@ -1190,6 +1190,46 @@ def test_a_generation_for_the_run_that_is_still_the_preparation_s_is_published(
     held.finish()
     assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
     assert _made_by(_pkg(out), 1, "ann@noaa.gov") and _nothing_half_built(out)
+
+
+def test_a_generation_whose_preparation_failed_meanwhile_publishes_nothing(client: TestClient, out: Path) -> None:
+    """The run ran out of time, or stopped, with its forms still being made: it has no answers for them to match."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    _preparation(out, "run-1", "failed")
+    held.finish()
+    record = _record(_pkg(out))
+    assert record["status"] == "failed" and record["documents"] == [] and _names(_pkg(out)) == ["package.json"]
+    assert record["error"] == packages.PREPARATION_FAILED == (
+        "The preparation that asked for these documents ended without a result before they were ready, so they "
+        "were not kept.")
+    assert _nothing_half_built(out)
+
+
+def test_a_generation_whose_preparation_failed_meanwhile_leaves_the_ready_package_whole(
+    client: TestClient, out: Path
+) -> None:
+    _intake(client, ANN)
+    assert _generate(client, ANN).status_code == 200
+    before = _snapshot(_pkg(out))
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    _preparation(out, "run-1", "failed")
+    held.finish()
+    after = _snapshot(_pkg(out))
+    record, earlier = json.loads(after.pop("package.json")), json.loads(before.pop("package.json"))
+    assert after == before and _made_by(_pkg(out), 1, "ann@noaa.gov")
+    assert {key: record[key] for key in earlier} == earlier and record["status"] == "completed"
+    assert record["last_attempt_failed"] is True and record["last_attempt_error"] == packages.PREPARATION_FAILED
+
+
+def test_a_generation_is_not_started_for_a_preparation_that_has_failed(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    _preparation(out, "run-1", "failed")
+    with pytest.raises(preparation_store.NotCurrentError):
+        _start_for("run-1")
+    assert not _pkg(out).exists() and PLAN.started == 0 and _nothing_half_built(out)
 
 
 def test_a_generation_nobody_s_preparation_asked_for_says_so_and_is_not_held_to_one(client: TestClient, out: Path) -> None:
@@ -1309,3 +1349,44 @@ def test_deleting_a_package_while_its_preparation_s_generation_runs_ends_cleanly
     assert client.delete("/api/packages/pkg-PR-9", headers=ANN).status_code == 200
     held.finish()
     assert not _pkg(out).exists() and preparation_store.load(out, "PR-9") is None and _nothing_half_built(out)
+
+
+def _still_its_own(out: Path) -> None:
+    """A write to the preparation that leaves it the same run's: it needs the preparation's lock, and no more."""
+    def touch(current: Preparation | None) -> Preparation:
+        assert current is not None and current.run_id == "run-1"
+        return current
+
+    preparation_store.mutate(out, "PR-9", touch)
+
+
+def test_publishing_for_a_preparation_asks_for_the_packages_lock_before_the_preparation_s(
+    client: TestClient, out: Path
+) -> None:
+    """The order of locks everywhere: taken the other way round, a publish and a removal could wait for each other."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    with packages.package_lock(out, "pkg-PR-9"):
+        held.let_go()
+        assert held.waiting() and _names(_pkg(out)) == UNDER_WAY
+        # It waits for the package's lock holding nothing: the preparation can be written meanwhile.
+        writing = _Call(lambda c: _still_its_own(out))
+        assert not writing.waiting(2)
+    held.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
+
+
+def test_starting_for_a_preparation_asks_for_the_packages_lock_before_the_preparation_s(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: None)
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    with packages.package_lock(out, "pkg-PR-9"):
+        start = _Call(lambda c: _start_for("run-1"))
+        assert start.waiting() and not _pkg(out).exists()
+        writing = _Call(lambda c: _still_its_own(out))
+        assert not writing.waiting(2)
+    start.result()
+    assert _names(_pkg(out)) == UNDER_WAY and _pending(_pkg(out))["preparation"] == "run-1"
