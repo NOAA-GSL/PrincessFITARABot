@@ -1109,9 +1109,11 @@ def test_settling_a_dead_generation_at_startup_waits_for_the_packages_lock(clien
 # preparation's own: asked for again, or removed, it is overtaken like a
 # generation whose package was asked for again.
 
-def _preparation(out: Path, run_id: str, status: str = "pending", intake_id: str = "PR-9") -> None:
+def _preparation(out: Path, run_id: str, status: str = "pending", intake_id: str = "PR-9", *,
+                 asked_ago: float = 0) -> None:
+    asked = datetime.now(UTC) - timedelta(seconds=asked_ago)
     preparation_store.mutate(out, intake_id, lambda current: Preparation(
-        intake_id=intake_id, run_id=run_id, status=status, started_at=datetime.now(UTC).isoformat()))
+        intake_id=intake_id, run_id=run_id, status=status, started_at=asked.isoformat()))
 
 
 def _start_for(run_id: str | None, intake_id: str = "PR-9") -> None:
@@ -1222,6 +1224,42 @@ def test_a_generation_whose_preparation_failed_meanwhile_leaves_the_ready_packag
     assert after == before and _made_by(_pkg(out), 1, "ann@noaa.gov")
     assert {key: record[key] for key in earlier} == earlier and record["status"] == "completed"
     assert record["last_attempt_failed"] is True and record["last_attempt_error"] == packages.PREPARATION_FAILED
+
+
+def _past_the_limit() -> float:
+    return get_settings().PREPARATION_TIMEOUT_SECONDS + 1
+
+
+def test_a_generation_whose_preparation_ran_past_its_time_limit_meanwhile_publishes_nothing(
+    client: TestClient, out: Path
+) -> None:
+    """Still stored as pending: the run has not said that it failed yet, or never will. A reader is told it failed."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    _preparation(out, "run-1", asked_ago=_past_the_limit())
+    held.finish()
+    record = _record(_pkg(out))
+    assert record["status"] == "failed" and record["documents"] == [] and _names(_pkg(out)) == ["package.json"]
+    assert record["error"] == packages.PREPARATION_FAILED and _nothing_half_built(out)
+
+
+def test_a_generation_is_not_started_for_a_preparation_past_its_time_limit(client: TestClient, out: Path) -> None:
+    _intake(client, ANN)
+    _preparation(out, "run-1", asked_ago=_past_the_limit())
+    with pytest.raises(preparation_store.NotCurrentError):
+        _start_for("run-1")
+    assert not _pkg(out).exists() and PLAN.started == 0 and _nothing_half_built(out)
+
+
+def test_a_preparation_that_ended_ready_long_ago_still_has_its_forms_published(client: TestClient, out: Path) -> None:
+    """Only a run still pending can be past its limit: one that gave its answers is served whenever its forms end."""
+    _intake(client, ANN)
+    _preparation(out, "run-1")
+    held = _HeldFor("run-1")
+    _preparation(out, "run-1", "ready", asked_ago=_past_the_limit())
+    held.finish()
+    assert _record(_pkg(out))["status"] == "completed" and _names(_pkg(out)) == COMPLETE
 
 
 def test_a_generation_is_not_started_for_a_preparation_that_has_failed(client: TestClient, out: Path) -> None:

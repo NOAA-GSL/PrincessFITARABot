@@ -167,6 +167,11 @@ def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iter
     there is none. A run that ended ready is still served: its forms were
     not waited for, and it says they may be ready shortly.
 
+    A run still stored as pending past the preparation's time limit is
+    taken as failed too, as a reader of the preparation is told it is
+    (``Preparation.is_stale``): the run has not stored yet that its time
+    ran out, or it was stopped and never will.
+
     Entered with the package's lock already held, never the other way
     round: removing a package removes its preparation under the package's lock.
     """
@@ -176,7 +181,7 @@ def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iter
     with preparation_store.held(base, intake_id) as current:
         if current is None or current.run_id != run_id:
             raise preparation_store.NotCurrentError(PREPARATION_MOVED_ON)
-        if current.status == "failed":
+        if current.status == "failed" or current.is_stale(get_settings().PREPARATION_TIMEOUT_SECONDS):
             raise preparation_store.NotCurrentError(PREPARATION_FAILED)
         yield
 
