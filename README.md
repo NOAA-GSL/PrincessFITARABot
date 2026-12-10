@@ -382,19 +382,38 @@ error of the disk or the share is an error, on every version of Python: the
 wizard's package, ZIP and file addresses answer HTTP 503 instead of "not
 found", start-up leaves the package's record as it is, and a generation that
 fails while the earlier record cannot be read does not write `failed` over it.
-The same holds for an intake, its estimate, its sourcing checks and a quote:
-whether one is there, and whether a number or a name is free, is asked of the
-filesystem, and when that look or the reading of the intake or the quote
-fails, the request ends with HTTP 503 and can be sent again as it is.
-Creating, changing and removing an intake or a quote look first: nothing has
-been written or removed then. (A stored estimate or sourcing file that is
-there and cannot be read, and an intake or a quote met while listing them,
-end the request as a server error, HTTP 500: an error too, never "none".)
-Two things are deliberately not errors: the package list passes over a
-package it cannot read, and what is only shown or used beside something
-else is left out when it cannot be read (the intake shown with a package; a
-linked quote's vendor and prices, so that such a quote counts as not
-analysed yet).
+The same holds for an intake, its estimate and a quote: whether one is there,
+and whether a number or a name is free, is asked of the filesystem, and when
+that look or the reading of the intake or the quote fails, the request ends
+with HTTP 503 and can be sent again as it is. Creating, changing and removing
+an intake or a quote look first: nothing has been written or removed then. (A
+stored estimate that is there and cannot be read, and an intake or a quote
+met while listing them, end the request as a server error, HTTP 500: an error
+too, never "none".)
+
+The sourcing checks follow their intake. Every sourcing address answers HTTP
+503 when the intake cannot be read just now, before anything is written and
+before any check is started. Reading the checks, checking again, and storing
+or clearing a decision read the intake once, at the start: no 503 follows
+what they wrote, and a run they started is not dropped. (Suggesting the codes
+reads the intake again after the suggestion is stored, and can answer 503
+then.) Only the intake is a 503 there. When the disk or the share answers
+with an error for the stored sourcing file or for the estimate the checks are
+worked out from, or when the checks cannot be written (a full disk), those
+requests end as a server error, HTTP 500, with no check started: that is
+never read as "none", and never said as something that could not be read just
+now. Seeding an estimate starts the checks as well, and there nothing about
+sourcing fails the seed: when it goes wrong no check is started by it.
+
+These are deliberately not errors: the package list passes over a package it
+cannot read; what is only shown or used beside something else is left out
+when it cannot be read (the intake shown with a package; a linked quote's
+vendor and prices, so that such a quote counts as not analysed yet); and the
+sourcing warnings of a package never fail its generation. There, a stored
+sourcing file that cannot be read is read as none, so that the warnings are
+those of checks not made yet ("Sourcing checks are still running." where
+there is something to check), and when the estimate cannot be read the
+sourcing warnings are left out; either is logged.
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to

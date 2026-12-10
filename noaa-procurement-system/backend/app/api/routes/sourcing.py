@@ -37,8 +37,12 @@ def _guard(intake_id: str, user: str | None, settings: Settings) -> None:
     identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
 
 
-def _respond(output_dir: Path, intake_id: str, sourcing: Sourcing) -> SourcingResponse:
-    intake = _intake(output_dir, intake_id)
+def _respond(intake: dict, sourcing: Sourcing) -> SourcingResponse:
+    """The answer, from the intake as the request read it before it wrote or started anything.
+
+    Nothing is read here: an error after the write would be said of a
+    request that was carried out, and would drop the run it had queued.
+    """
     return SourcingResponse(
         **sourcing.model_dump(),
         warnings=rules.warnings(intake, sourcing),
@@ -46,15 +50,6 @@ def _respond(output_dir: Path, intake_id: str, sourcing: Sourcing) -> SourcingRe
         suggestion_pending=service.suggestion_pending(intake),
         intake_updated_at=intake.get("updated_at"),
     )
-
-
-def _schedule(background_tasks, output_dir, intake_id, **kwargs) -> Sourcing:
-    try:
-        return service.schedule(background_tasks, output_dir, intake_id, **kwargs)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}") from None
-    except OSError as e:                    # the intake, or what is stored for it, cannot be read just now
-        raise identity.cannot_read(e) from None
 
 
 @router.get("/intake/{intake_id}/sourcing", response_model=SourcingResponse)
@@ -65,8 +60,12 @@ def get_sourcing(
     """The intake's sourcing results. Starts any check that is due."""
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    sourcing = _schedule(background_tasks, output_dir, intake_id)
-    return _respond(output_dir, intake_id, sourcing)
+    # Only the reading of the intake is a 503 (see _intake). A stored estimate
+    # or sourcing file that cannot be read, and a write that failed, are not
+    # caught: a server error, with nothing started.
+    intake = _intake(output_dir, intake_id)
+    sourcing = service.schedule(background_tasks, output_dir, intake_id, intake=intake)
+    return _respond(intake, sourcing)
 
 
 @router.post("/intake/{intake_id}/sourcing/run", response_model=SourcingResponse, status_code=202)
@@ -80,10 +79,12 @@ def run_sourcing(
     """Check again: all checks with ``force``, or only the given entries."""
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    sourcing = _schedule(
-        background_tasks, output_dir, intake_id, force=request.force, entry_ids=request.entry_ids
+    intake = _intake(output_dir, intake_id)             # as in get_sourcing
+    sourcing = service.schedule(
+        background_tasks, output_dir, intake_id,
+        force=request.force, entry_ids=request.entry_ids, intake=intake,
     )
-    return _respond(output_dir, intake_id, sourcing)
+    return _respond(intake, sourcing)
 
 
 def _find(sourcing: Sourcing | None, entry_id: str, check: str) -> CheckResult:
@@ -117,7 +118,7 @@ def set_decision(
 ) -> SourcingResponse:
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    _intake(output_dir, intake_id)
+    intake = _intake(output_dir, intake_id)
     comment = (request.comment or "").strip() or None
     if comment is not None and len(comment) > MAX_COMMENT:
         raise HTTPException(status_code=422, detail=f"The comment is limited to {MAX_COMMENT} characters.")
@@ -132,7 +133,7 @@ def set_decision(
         )
         return current
 
-    return _respond(output_dir, intake_id, store.mutate(output_dir, intake_id, apply))
+    return _respond(intake, store.mutate(output_dir, intake_id, apply))
 
 
 @router.delete("/intake/{intake_id}/sourcing/{entry_id}/{check}/decision", response_model=SourcingResponse)
@@ -142,13 +143,13 @@ def clear_decision(
 ) -> SourcingResponse:
     _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    _intake(output_dir, intake_id)
+    intake = _intake(output_dir, intake_id)
 
     def apply(current: Sourcing | None) -> Sourcing:
         _find(current, entry_id, check).decision = None
         return current
 
-    return _respond(output_dir, intake_id, store.mutate(output_dir, intake_id, apply))
+    return _respond(intake, store.mutate(output_dir, intake_id, apply))
 
 
 @router.post("/intake/{intake_id}/sourcing/suggest-fields", response_model=IntakeResponse)

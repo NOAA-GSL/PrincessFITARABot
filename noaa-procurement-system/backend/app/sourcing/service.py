@@ -83,15 +83,20 @@ def current_state(output_dir: Path, intake_id: str, intake: dict) -> Sourcing | 
 
 
 def refresh(
-    output_dir: Path, intake_id: str, *, force: bool = False, entry_ids: list[str] | None = None
+    output_dir: Path, intake_id: str, *, force: bool = False, entry_ids: list[str] | None = None,
+    intake: dict | None = None,
 ) -> tuple[Sourcing, list[runner.Target], str]:
     """Reconcile the stored results with the intake now and mark what should run.
 
-    Writes only when something changed. Raises FileNotFoundError when the
-    intake does not exist, and the ``OSError`` when it cannot be read just
-    now: nothing has been written then.
+    ``intake`` is the intake as the caller has just read it; without it the
+    intake is read here. Writes only when something changed. Raises
+    FileNotFoundError when the intake read here does not exist, and the
+    ``OSError`` when it cannot be read just now: nothing has been written
+    then. An ``OSError`` is also what a stored estimate or sourcing file
+    that cannot be read raises, and a write that failed.
     """
-    intake = read_intake(output_dir, intake_id)
+    if intake is None:
+        intake = read_intake(output_dir, intake_id)
     if intake is None:
         raise FileNotFoundError(intake_id)
     estimate = _load_estimate(output_dir, intake_id)
@@ -126,9 +131,16 @@ def schedule(
     *,
     force: bool = False,
     entry_ids: list[str] | None = None,
+    intake: dict | None = None,
 ) -> Sourcing:
-    """Refresh, and run whatever became due once the response has been sent."""
-    sourcing, targets, run_id = refresh(output_dir, intake_id, force=force, entry_ids=entry_ids)
+    """Refresh, and run whatever became due once the response has been sent.
+
+    The caller must let nothing fail between this and its response: a run
+    queued here is dropped with a response that became an error.
+    """
+    sourcing, targets, run_id = refresh(
+        output_dir, intake_id, force=force, entry_ids=entry_ids, intake=intake
+    )
     if targets:
         background_tasks.add_task(
             runner.run, output_dir, intake_id, targets, run_id, sam.get_client(), fresh=force
