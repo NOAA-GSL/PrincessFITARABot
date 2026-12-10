@@ -1049,12 +1049,37 @@ async def test_forms_that_cannot_be_read_back_are_a_note_and_everything_found_is
     assert (prep.status, prep.message) == ("ready", None)
     assert outcomes(prep)["forms"] == "error:PackageNotRead"
     assert notes(prep)[-1] == runner.FORMS_NOT_READ_BACK == (
-        "The forms were generated but could not be read back just now; check them in PrincessFITARABot's wizard.")
+        "The forms step ended, but its result could not be read back just now; check in PrincessFITARABot's wizard.")
     assert runner.FORMS_FAILED not in notes(prep) and runner.OLD_PACKAGE not in notes(prep)
     answers = prep.result["answers"]
     assert answers["items"] and answers["price_sources"] and answers["price_reasonable"]
     assert answers["vendor_website"] and prep.result["sources"]
     assert package(ready_to_run)["status"] == "completed"
+
+
+async def test_forms_that_failed_and_cannot_be_read_back_are_not_said_to_have_been_generated(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The generation ends whether or not it worked; what it left cannot be read, so the note says neither."""
+    def the_disk_fails() -> None:
+        raise OSError(5, "Input/output error")
+
+    class EveryForm(dict):
+        def __contains__(self, name: object) -> bool:
+            return True
+
+        def __getitem__(self, name: str) -> Callable[[], None]:
+            return the_disk_fails
+
+    fake_filler.before = EveryForm()                        # no form is made
+    fault = _record_unreadable_while(monkeypatch, "_made_by", ready_to_run, times=None)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert fault.calls == 2
+    assert package(ready_to_run)["status"] == "failed" and package(ready_to_run)["documents"] == []
+    assert outcomes(prep)["forms"] == "error:PackageNotRead"
+    assert notes(prep)[-1] == runner.FORMS_NOT_READ_BACK
+    assert not [text for text in notes(prep) if "were generated" in text]
 
 
 @pytest.mark.parametrize(("times", "said"), [(1, runner.OLD_PACKAGE), (None, runner.FORMS_NOT_KNOWN)],

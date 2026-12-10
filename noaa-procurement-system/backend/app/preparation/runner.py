@@ -190,7 +190,8 @@ FORMS_UNFINISHED = ("The forms were still being generated when the preparation e
                     "shortly. If they are not, generate them in PrincessFITARABot's wizard.")
 FORMS_INCOMPLETE = ("The forms were generated, but a document is missing from the package. Check it in "
                     "PrincessFITARABot's wizard.")
-FORMS_NOT_READ_BACK = ("The forms were generated but could not be read back just now; check them in "
+# Said whether or not the forms were made: the generation ends either way, and what it left is what cannot be read.
+FORMS_NOT_READ_BACK = ("The forms step ended, but its result could not be read back just now; check in "
                        "PrincessFITARABot's wizard.")
 FORMS_NOT_KNOWN = ("Whether forms generated earlier are stored could not be read just now; check in "
                    "PrincessFITARABot's wizard.")
