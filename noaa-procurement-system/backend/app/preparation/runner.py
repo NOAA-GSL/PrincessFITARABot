@@ -923,7 +923,7 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     # 6. Why the price is fair and reasonable (no model): written from the rows and step 4's sentences.
     record = run.begin("reasonable")
     # The sentences and what the check came back for are those of the same check as the findings.
-    evidence = reasonable.evidence_from(rows, lines, checked.sentences, checked.answered)
+    evidence = reasonable.evidence_from(rows, lines, checked.sentences, checked.answered, checked.unclear)
     text, outcome = await reasonable.statement(run.provider, evidence)
     run.end(record, outcome)
     if text:

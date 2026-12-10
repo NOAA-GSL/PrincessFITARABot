@@ -1881,3 +1881,33 @@ def test_fifty_items_without_a_price_are_still_one_note_shown_whole(tmp_path: Pa
     [flag] = state.flags
     assert "items 1, 2, 3," in flag["text"] and "49 and 50," in flag["text"]
     assert len(flag["text"]) <= runner.MAX_FLAG_TEXT
+
+
+# ── the statement is given what the check could not settle ──────────────────
+
+async def test_the_statement_is_given_the_replies_of_the_check_that_settled_nothing(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without it every reply that came back is taken to have settled something."""
+    results: list[mandatory.MandatoryResult] = []
+    given: list[tuple] = []
+    check, evidence_from = mandatory.check, reasonable.evidence_from
+
+    async def checks(*args: object, **kwargs: object) -> mandatory.MandatoryResult:
+        result = await check(*args, **kwargs)
+        result.unclear["marker"] = 7
+        results.append(result)
+        return result
+
+    def evidence(*args: object, **kwargs: object) -> reasonable.Evidence:
+        given.append((args, kwargs))
+        return evidence_from(*args, **kwargs)
+
+    monkeypatch.setattr(mandatory, "check", checks)
+    monkeypatch.setattr(reasonable, "evidence_from", evidence)
+    answer_everything(preparing)
+    await run(ready_to_run)
+    assert len(results) == 1 and len(given) == 1
+    args, kwargs = given[0]
+    assert (args[4] if len(args) > 4 else kwargs.get("unclear")) is results[0].unclear
+    assert args[3] is results[0].answered
