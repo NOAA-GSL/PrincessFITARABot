@@ -88,10 +88,13 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down application")
     # The preparations still running are stopped first, and stored as stopped: one still
     # going would begin work on threads that are about to be ended.
-    await preparations.stop()
-    # Forms a preparation is still making are finished, and its worker threads ended: off the
-    # event loop, and not on the threads that model and search calls use.
-    await preparation_runner.stop()
+    try:
+        await preparations.stop()
+    finally:
+        # Forms a preparation is still making are finished, and its worker threads ended: off the
+        # event loop, and not on the threads that model and search calls use. Whatever became of
+        # the step before: it raised, or the shutdown itself was cancelled while it waited.
+        await preparation_runner.stop()
 
 
 def create_app() -> FastAPI:

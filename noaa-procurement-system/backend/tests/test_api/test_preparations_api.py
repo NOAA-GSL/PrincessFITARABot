@@ -865,6 +865,34 @@ def test_the_application_stops_its_runs_before_it_ends_their_threads_and_says_th
         assert ask(started).status_code == 202
 
 
+@pytest.mark.parametrize("error", [RuntimeError("the runs could not be stopped"), asyncio.CancelledError()],
+                         ids=["raises", "is cancelled"])
+async def test_the_run_s_threads_are_ended_even_when_stopping_the_runs_fails(
+        temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """Forms being made are waited for and the threads ended, whatever became of the step before."""
+    from app.main import lifespan
+
+    ended: list[str] = []
+    stop = runner.stop
+
+    async def cannot_stop() -> None:
+        raise error
+
+    async def stopped() -> None:
+        await stop()
+        ended.append("the threads were ended")
+
+    monkeypatch.setattr(preparations, "stop", cannot_stop)
+    monkeypatch.setattr(runner, "stop", stopped)
+    running = lifespan(app)
+    await running.__aenter__()
+    with pytest.raises(type(error)):
+        await running.__aexit__(None, None, None)
+    assert ended == ["the threads were ended"]
+    with pytest.raises(runner.ApplicationStopping):
+        runner._pool("forms")
+
+
 def test_forms_being_made_when_the_application_stops_are_finished_and_not_published(
         temp_output_dir: Path, on: None, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:

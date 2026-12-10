@@ -415,9 +415,10 @@ async def stop() -> None:
     write stay as they are: the result is then the run's own, and it is
     not said to have stopped.
 
-    A request being taken is waited for, however long it waits for a lock:
-    it is on a thread that cannot be called back, and the event loop waits
-    for that thread as it ends whether or not this does.
+    A request being taken is waited for, with no limit, however long it
+    waits for a lock: it is on a thread that cannot be called back, and
+    the process would not end before that thread has, whether or not this
+    waited. The runs are not stopped until it has been taken.
     """
     loop = asyncio.get_running_loop()
     for taking in [task for task in _taking if task.get_loop() is loop]:
