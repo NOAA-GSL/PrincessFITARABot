@@ -397,7 +397,9 @@ before any check is started. Reading the checks, checking again, and storing
 or clearing a decision read the intake once, at the start: no 503 follows
 what they wrote, and a run they started is not dropped. (Suggesting the codes
 reads the intake again after the suggestion is stored, and can answer 503
-then.) Only the intake is a 503 there. When the disk or the share answers
+then.) Of what is stored, only the intake is a 503 there; the one other 503
+is from suggesting the codes when no language model is available to ask
+(none is configured, or it cannot be started). When the disk or the share answers
 with an error for the stored sourcing file or for the estimate the checks are
 worked out from, or when the checks cannot be written (a full disk), those
 requests end as a server error, HTTP 500, with no check started: that is
