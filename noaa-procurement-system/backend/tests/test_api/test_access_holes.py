@@ -182,6 +182,46 @@ def test_generating_into_a_directory_left_by_another_owner_removes_their_documen
     assert client.get("/api/files/packages/pkg-PR-9/Statement_Of_Need-old.pdf", headers=BOB).status_code == 404
 
 
+def test_generating_when_the_place_aside_cannot_be_listed_is_503_with_nothing_changed_and_works_the_next_time(
+    client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another owner's package has to be moved aside first; under which name is not known just now."""
+    from tests import faults
+
+    queued: list[tuple] = []
+    monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: queued.append(a))
+    pkg = _package_dir(temp_output_dir, "PR-9", owner_email="ann@noaa.gov")
+    (pkg / "Statement_Of_Need-old.pdf").write_bytes(b"%PDF-1.4 ann's")
+    _intake(client, "PR-9", ADMIN)
+    record = _stored(temp_output_dir, "PR-9")
+    record["owner_email"] = "bob@noaa.gov"
+    (temp_output_dir / "sessions" / "intake-PR-9.json").write_text(json.dumps(record))
+    _priced_estimate(client, "PR-9", BOB)
+    aside = temp_output_dir / "packages" / ".replaced"
+    before = {f.name: f.read_bytes() for f in pkg.iterdir()}
+    assert "Statement_Of_Need-old.pdf" in before and "package.json" in before
+
+    fault = faults.fail(monkeypatch, "listdir", lambda path: path == aside)
+    r = client.post("/api/packages/generate", json={"intake_id": "PR-9", "convert_to_pdf": False}, headers=BOB)
+    assert r.status_code == 503, r.text
+    assert fault.calls >= 1
+    # Ann's package is where it was, whole and unchanged: no note of a generation, nothing of Bob's.
+    assert {f.name: f.read_bytes() for f in pkg.iterdir()} == before
+    assert json.loads((pkg / "package.json").read_text())["owner_email"] == "ann@noaa.gov"
+    fault.over()
+    assert not aside.exists() or list(aside.iterdir()) == []
+    # Nothing was queued: no generation runs for a request that was answered with an error.
+    assert queued == []
+
+    r = client.post("/api/packages/generate", json={"intake_id": "PR-9", "convert_to_pdf": False}, headers=BOB)
+    assert r.status_code == 200, r.text
+    assert len(queued) == 1
+    assert sorted(f.name for f in pkg.iterdir()) == [".pending.json", "package.json"]
+    assert json.loads((pkg / "package.json").read_text())["owner_email"] == "bob@noaa.gov"
+    [moved] = list(aside.iterdir())
+    assert {f.name: f.read_bytes() for f in moved.iterdir()} == before
+
+
 def test_generating_again_for_the_same_owner_keeps_the_directory(
     client: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

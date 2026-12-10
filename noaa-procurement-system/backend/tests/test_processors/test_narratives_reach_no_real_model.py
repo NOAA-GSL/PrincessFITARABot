@@ -169,3 +169,104 @@ def test_a_narrative_call_that_fails_leaves_no_thread_behind(tmp_path: Path, exa
     while (left := [t for t in threading.enumerate() if t not in before and t.is_alive()]) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert left == [], f"left behind: {[t.name for t in left]}"
+
+
+# ── the wait, the cache and the names the fixture replaces ───────────────────
+
+def test_a_narrative_is_waited_for_exactly_as_long_as_the_constant_says(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wait is NARRATIVE_WAIT_SECONDS and nothing else: a Gemini call's own HTTP limit is set below it."""
+    assert form_filler.NARRATIVE_WAIT_SECONDS == 75
+    waits: list[object] = []
+    join = threading.Thread.join
+
+    def joined(thread: threading.Thread, timeout: float | None = None) -> None:
+        if thread.name == "iaa-narrative":
+            waits.append(timeout)
+        join(thread, timeout)
+
+    class Fake:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            return "Narrative."
+
+    monkeypatch.setattr(threading.Thread, "join", joined)
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: Fake())
+    _filler(tmp_path)._generate_iaa_ai_content()
+    assert waits == [75, 75, 75]
+    monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 7.25)
+    waits.clear()
+    _filler(tmp_path)._generate_iaa_ai_content()
+    assert waits == [7.25, 7.25, 7.25]
+
+
+class _CachedBeforeTheTest:
+    """Stands for a provider that an earlier test, or anything outside a test, left cached."""
+
+
+@pytest.fixture(scope="module")
+def a_provider_cached_before_the_test() -> object:
+    """Cached before any fixture of the test itself runs: a module's fixtures are set up first.
+
+    Put there without asking the real factory for anything: the name the
+    cached function looks up is replaced for the one call, by hand, as no
+    fixture of a test is in place yet.
+    """
+    left, asked = _CachedBeforeTheTest(), factory.get_llm_provider
+    factory.get_cached_llm_provider.cache_clear()
+    factory.get_llm_provider = lambda: left
+    try:
+        assert factory.get_cached_llm_provider() is left
+    finally:
+        factory.get_llm_provider = asked
+    assert factory.get_cached_llm_provider.cache_info().currsize == 1
+    return left
+
+
+def test_a_provider_cached_before_a_test_is_forgotten_before_the_test_runs(
+        a_provider_cached_before_the_test: object) -> None:
+    assert factory.get_cached_llm_provider.cache_info().currsize == 0
+    with pytest.raises(factory.LLMProviderError):
+        factory.get_cached_llm_provider()
+
+
+def _factory_names_bound_in(source: str) -> list[str]:
+    """The names a module binds, at its top level, to the factory's ``get_llm_provider``."""
+    import ast
+
+    return [alias.asname or alias.name
+            for node in ast.parse(source).body if isinstance(node, ast.ImportFrom)
+            and node.level == 0 and node.module in ("app.llm", "app.llm.factory")
+            for alias in node.names if alias.name == "get_llm_provider"]
+
+
+def test_every_name_in_the_application_bound_to_the_factory_function_is_replaced_for_a_test() -> None:
+    """A module that imports the function by name keeps its own binding: replacing the factory's does not reach it.
+
+    Looked for in the source of every module under ``app``, so that one
+    added later is found here before it gives a test a real provider. The
+    factory's own name and a name looked up when it is called (an import
+    inside a function, ``factory.get_llm_provider()``) are replaced with
+    the factory's.
+    """
+    import importlib
+
+    import app as application
+
+    assert _factory_names_bound_in("from app.llm.factory import get_llm_provider as ask, LLMProviderError\n") == ["ask"]
+    assert _factory_names_bound_in("from app.llm import LLMProvider, get_llm_provider\n") == ["get_llm_provider"]
+    assert _factory_names_bound_in("def f():\n    from app.llm.factory import get_llm_provider\n") == []
+    assert _factory_names_bound_in("from app.llm.factory import get_cached_llm_provider\n") == []
+
+    root = Path(application.__file__).resolve().parent
+    bound = []
+    for path in sorted(root.rglob("*.py")):
+        parts = path.relative_to(root.parent).with_suffix("").parts
+        module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        bound += [(module, name) for name in _factory_names_bound_in(path.read_text(encoding="utf-8"))]
+    # The scan finds the ones known today; it is not looking at nothing.
+    assert {("app.llm", "get_llm_provider"), ("app.api.routes.quotes", "get_llm_provider")} <= set(bound)
+    bound.append(("app.llm.factory", "get_llm_provider"))
+    for module, name in bound:
+        held = getattr(importlib.import_module(module), name)
+        assert (held.__module__, held.__name__) == ("tests.conftest", "refused"), (
+            f"{module}.{name} is still the real factory function: tests/conftest.py (no_real_provider) must replace it")
