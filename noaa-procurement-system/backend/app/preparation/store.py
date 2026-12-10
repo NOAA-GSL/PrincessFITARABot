@@ -47,6 +47,28 @@ def _locked(output_dir: Path, intake_id: str) -> Iterator[None]:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+@contextmanager
+def asking(output_dir: Path, intake_id: str) -> Iterator[None]:
+    """Hold the reference for one request for a preparation, from its first look to its last write.
+
+    A request looks whether a preparation is under way, may make the
+    intake (which removes a preparation left under the reference), and
+    stores its own: two for one reference go through that one after the
+    other, in whichever replica each arrives, so the second finds what the
+    first stored. A lock file of its own (``ask-{intake_id}.lock``), since
+    the steps in between take the preparation's lock themselves.
+
+    Blocks: never on the event loop. Taken before every other lock (see
+    :func:`held` for their order), and by nothing that holds one.
+    """
+    with open(_dir(output_dir) / f"ask-{intake_id}.lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
 def _may_be_there(path: Path) -> bool:
     """False only when the filesystem says that nothing is under the path; True when it cannot be told.
 
@@ -115,7 +137,8 @@ def held(output_dir: Path, intake_id: str) -> Iterator[Preparation | None]:
     between. Do not call :func:`mutate` or :func:`delete` inside: they
     would wait for this very lock.
 
-    Order of locks, wherever more than one is held: a package's lock first
+    Order of locks, wherever more than one is held: the one a request for
+    a preparation holds throughout (:func:`asking`), then a package's
     (app.api.routes.packages.package_lock), then this one, then an
     estimate's. Deleting a package removes its preparation with the
     package's lock held, so this lock is never held while a package's is

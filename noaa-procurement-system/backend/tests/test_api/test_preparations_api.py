@@ -427,6 +427,71 @@ def test_a_preparation_left_pending_past_its_time_limit_reads_as_out_of_time_and
     assert result(live)["status"] == "ready"
 
 
+def test_a_preparation_under_way_with_no_intake_beside_it_is_409_and_is_left_as_it_is(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """Making the intake would remove the preparation: it is looked for before anything is made."""
+    pending(temp_output_dir)
+    before = store.load(temp_output_dir, REF)
+    again = ask(live)
+    assert again.status_code == 409 and again.json() == BUSY
+    assert store.load(temp_output_dir, REF) == before
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+def two_at_once(live: TestClient, monkeypatch: pytest.MonkeyPatch, hold: tuple[object, str]) -> tuple[list, list]:
+    """Two requests for one reference: the first is held where ``hold`` says while the second is sent.
+
+    Gives the two answers and the runs that were begun.
+    """
+    began: list[str] = []
+    held, go = threading.Event(), threading.Event()
+    module, name = hold
+    real, calls = getattr(module, name), []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        began.append(run_id)
+        await asyncio.sleep(30)
+
+    def held_up(*args: object, **kwargs: object) -> object:
+        calls.append(1)
+        if len(calls) == 1:
+            held.set()
+            assert go.wait(10), "the test never let the first request go"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "run", run)
+    monkeypatch.setattr(module, name, held_up)
+    answers: list[int] = []
+    first = threading.Thread(target=lambda: answers.append(ask(live).status_code))
+    second = threading.Thread(target=lambda: answers.append(ask(live).status_code))
+    first.start()
+    assert held.wait(10)
+    second.start()
+    second.join(0.5)        # answered by now, when nothing makes it wait for the first
+    go.set()
+    first.join(10)
+    second.join(10)
+    return answers, began
+
+
+def test_two_requests_at_once_for_a_reference_with_no_intake_are_not_both_taken(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Making the intake removes a preparation left under the reference: never one the other request just stored."""
+    answers, began = two_at_once(live, monkeypatch, (store, "delete"))
+    assert sorted(answers) == [202, 409] and len(began) == 1
+    kept = store.load(temp_output_dir, REF)
+    assert kept.status == "pending" and kept.run_id == began[0]
+
+
+def test_two_requests_at_once_for_an_intake_that_is_there_are_not_both_taken(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert live.post("/api/service/intakes", json=INTAKE, headers=TOKEN).status_code == 200
+    answers, began = two_at_once(live, monkeypatch, (store, "mutate"))
+    assert sorted(answers) == [202, 409] and len(began) == 1
+    kept = store.load(temp_output_dir, REF)
+    assert kept.status == "pending" and kept.run_id == began[0]
+
+
 def test_a_new_request_replaces_the_earlier_result(live: TestClient, preparing: FakeAgentProvider,
                                                    fake_filler: FillerSpy) -> None:
     answer_everything(preparing)
@@ -655,6 +720,14 @@ def test_an_intake_that_cannot_be_read_just_now_is_503_on_both_calls(
         patch.setattr(identity, "intake_record", cannot_read)
         assert look(live).status_code == 503 and ask(live).status_code == 503
     assert store.load(temp_output_dir, REF) == before
+
+
+def test_a_reference_that_cannot_be_held_for_the_request_just_now_is_503_and_nothing_is_stored(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "asking", _unreadable)
+    cannot = ask(live)
+    assert cannot.status_code == 503 and "Input/output" not in cannot.text
+    assert not list((temp_output_dir / "sessions").iterdir()) and store.load(temp_output_dir, REF) is None
 
 
 # ── the order of what a request changes ─────────────────────────────────────

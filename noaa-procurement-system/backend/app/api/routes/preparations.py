@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import unicodedata
+from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
@@ -239,26 +240,42 @@ def _accept(body: PreparationRequest, settings: Settings) -> str:
     """Take the request: the intake made or brought up to date, and the preparation stored as pending.
 
     Returns the id of the run to begin. Blocking (it waits for the
-    preparation's lock, which a publish holds while files move): never
-    called on the event loop.
+    reference to be free of another request, and for the preparation's
+    lock, which a publish holds while files move): never called on the
+    event loop.
+
+    One request for a reference is taken at a time, from its first look to
+    its last write (``store.asking``): of two that arrive together the
+    second finds the first one's preparation under way, and is refused.
 
     For an intake that is there, the new run is stored before anything of
     the intake changes: an earlier run that is still going (one past its
     time limit, or one that ended ready with its forms still being made)
     then works on nothing that this request changed. For a reference with
     no intake, the intake is made first: making it removes whatever
-    preparation was left under the reference.
+    preparation was left under the reference, which is why one that is
+    under way is looked for before.
 
     Asked again, the intake's name and its purpose become this request's
     title and reason, each when the intake still holds exactly what the
     request before this one set (``put_intake``): one changed by hand
     since stays. The first request for an intake replaces neither.
     """
-    output_dir, intake_id = Path(settings.OUTPUT_DIR), body.external_ref
     check_return_url(body.return_url, settings)
+    with ExitStack() as held:
+        try:
+            held.enter_context(store.asking(Path(settings.OUTPUT_DIR), body.external_ref))
+        except OSError as e:
+            raise _cannot_look(body.external_ref, e) from None
+        return _accept_alone(body, settings)
+
+
+def _accept_alone(body: PreparationRequest, settings: Settings) -> str:
+    """``_accept``, as the only request for the reference that is being taken."""
+    output_dir, intake_id = Path(settings.OUTPUT_DIR), body.external_ref
     try:
         exists = reference_is_an_intake(intake_id, body.owner_email, settings)
-        # A look before anything is written, with no lock held; asked again under the lock.
+        # Before anything is written. Asked again as the preparation is stored, with its own lock held.
         try:
             under_way = _is_under_way(store.load(output_dir, intake_id), settings)
         except OSError as e:
