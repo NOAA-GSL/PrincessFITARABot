@@ -2180,15 +2180,60 @@ def test_many_items_without_a_price_are_one_note_that_says_which(tmp_path: Path)
 
 def test_many_items_are_counted_in_the_agent_s_item_list_not_the_requestor_s() -> None:
     """The workflow app keeps the items a requestor entered: the places are those of the list the agent made."""
-    for many in (runner.MANY_NO_PRICE, runner.MANY_NOT_PRICED, runner.MANY_UNLISTED):
+    for many in (runner.MANY_NO_PRICE, runner.MANY_NOT_PRICED, runner.MANY_NOT_COMPLETED, runner.MANY_UNLISTED):
         said = many.format(count=4, total=5, numbers="1, 2, 3 and 4")
         assert "items 1, 2, 3 and 4, counted from the top of the agent's item list" in said, said
 
 
-@pytest.mark.parametrize("status", ["idle", "running", "failed"])
-def test_an_item_whose_research_never_began_is_not_said_to_have_failed_or_not_finished(
+@pytest.mark.parametrize("status", ["idle", "running"])
+def test_an_item_whose_research_is_not_stored_as_ended_is_said_only_to_be_not_completed(
         tmp_path: Path, status: str) -> None:
-    """One sentence for a search that failed, one the time ran out on, and one that was never begun: true of each."""
+    """Its line was removed meanwhile, or never begun, or the estimate could not be read back.
+
+    Nothing says that its search failed or ran out of time, nor that the
+    request holds no price for it: only that this result has none.
+    """
+    state = _hand_run(tmp_path)
+    runner._note_items(state, _unpriced(1, status))
+    assert [flag["text"] for flag in state.flags] == [
+        'The price research for "Item 1" was not completed. The item has no price here; check it in the '
+        "workflow app."]
+    state = _hand_run(tmp_path)
+    runner._note_items(state, _unpriced(4, status))
+    assert [flag["text"] for flag in state.flags] == [
+        "The price research was not completed for 4 of the 4 items, so they have no price here: items 1, 2, 3 "
+        "and 4, counted from the top of the agent's item list. Check them in the workflow app."]
+
+
+def test_items_whose_research_failed_and_items_whose_research_is_not_stored_as_ended_are_counted_apart(
+        tmp_path: Path) -> None:
+    lines = [*_unpriced(1, "failed"), *_unpriced(1, "running"), *_unpriced(1, "idle"), *_unpriced(1)]
+    for number, line in enumerate(lines, start=1):
+        line.id, line.description = f"line-{number}", f"Item {number}"
+    state = _hand_run(tmp_path)
+    runner._note_items(state, lines)
+    assert [flag["text"] for flag in state.flags] == [
+        runner.NOT_PRICED.format(item="Item 1"), runner.NOT_COMPLETED.format(item="Item 2"),
+        runner.NOT_COMPLETED.format(item="Item 3"), runner.NO_PRICE.format(item="Item 4")]
+
+
+async def test_items_of_an_estimate_that_cannot_be_read_back_are_not_said_to_have_failed_or_to_have_no_price(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def unreadable(*args: object) -> list[EstimateLine]:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(runner, "_settle_research", unreadable)
+    answer_everything(preparing)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and outcomes(prep)["research"] == "error:OSError"
+    assert runner.NOT_COMPLETED.format(item="Thermal label printer") in notes(prep)
+    assert runner.NOT_PRICED.format(item="Thermal label printer") not in notes(prep)
+
+
+def test_an_item_whose_research_failed_is_said_to_have_failed_or_run_out_of_time(tmp_path: Path) -> None:
+    """One sentence for a search that failed and one the time ran out on: true of each."""
+    status = "failed"
     state = _hand_run(tmp_path)
     runner._note_items(state, _unpriced(1, status))
     assert [flag["text"] for flag in state.flags] == [

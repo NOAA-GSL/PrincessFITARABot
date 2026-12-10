@@ -149,10 +149,14 @@ IT_DISAGREES = ("A person answered that this is {settled} purchase, and that ans
 PROHIBITED = "This may include a prohibited item: {label}."
 EXTRA_APPROVAL = "This may need an extra approval: {label}."
 NO_PRICE = 'No price was found for "{item}". Add one in the workflow app.'
-# Said of an item whose search failed, of one the time ran out on, and of one whose search
-# was never begun: the sentence is true of each.
+# Said of an item whose research is stored as failed: its search failed, or the time ran out on it.
 NOT_PRICED = ('The price research for "{item}" was not completed: it failed, or the time ran out before it was '
               "done. The item has no price. Add one in the workflow app.")
+# Said of an item whose research is stored neither as done nor as failed: its line was removed
+# meanwhile, its search was never begun, or the estimate could not be read back. Nothing is
+# known of why, nor of whether the request holds a price for it: only this result has none.
+NOT_COMPLETED = ('The price research for "{item}" was not completed. The item has no price here; check it in '
+                 "the workflow app.")
 UNLISTED = ('A price for "{item}" came from a source whose web address could not be used. That source is '
             "not among the price sources, but the item's unit price counts its price: check the unit price.")
 # The same three for many items at once. {numbers} counts from the top of the list of items the
@@ -163,6 +167,9 @@ MANY_NO_PRICE = ("No price was found for {count} of the {total} items: items {nu
 MANY_NOT_PRICED = ("The price research was not completed for {count} of the {total} items (it failed, or the time "
                    "ran out before it was done), so they have no price: items {numbers}, counted from the top of "
                    "the agent's item list. Add prices in the workflow app.")
+MANY_NOT_COMPLETED = ("The price research was not completed for {count} of the {total} items, so they have no "
+                      "price here: items {numbers}, counted from the top of the agent's item list. Check them in "
+                      "the workflow app.")
 MANY_UNLISTED = ("For {count} of the {total} items a price came from a source whose web address could not be "
                  "used: items {numbers}, counted from the top of the agent's item list. Those sources are not "
                  "among the price sources, but the unit prices count their prices: check the unit prices.")
@@ -805,11 +812,13 @@ def _note_items(run: _Run, lines: list[EstimateLine]) -> None:
     get the same note, one note says it for all of them, by their place in
     the agent's item list, where the first of them would have stood.
     """
-    kinds = {NO_PRICE: MANY_NO_PRICE, NOT_PRICED: MANY_NOT_PRICED, UNLISTED: MANY_UNLISTED}
+    kinds = {NO_PRICE: MANY_NO_PRICE, NOT_PRICED: MANY_NOT_PRICED, NOT_COMPLETED: MANY_NOT_COMPLETED,
+             UNLISTED: MANY_UNLISTED}
+    without_a_price = {"done": NO_PRICE, "failed": NOT_PRICED}
     found: dict[str, list[int]] = {kind: [] for kind in kinds}
     for number, line in enumerate(lines, start=1):
         if not vendor.item_answer(line)["unit_price"]:
-            found[NO_PRICE if line.research_status == "done" else NOT_PRICED].append(number)
+            found[without_a_price.get(line.research_status, NOT_COMPLETED)].append(number)
         if any(_is_unlisted(source) for source in line.sources):
             found[UNLISTED].append(number)
     for number, line in enumerate(lines, start=1):
