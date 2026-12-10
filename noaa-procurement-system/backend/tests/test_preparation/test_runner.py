@@ -977,6 +977,23 @@ async def test_earlier_forms_that_cannot_be_read_are_not_passed_over_in_silence(
     assert (runner.OLD_PACKAGE in notes(prep)) == (said == runner.OLD_PACKAGE)
 
 
+async def test_earlier_forms_that_cannot_be_looked_at_for_any_other_reason_are_said_so_and_logged_by_type(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Whatever went wrong, nothing was learned: that is not "no earlier forms are stored"."""
+    _write_package(ready_to_run, "completed")
+
+    def breaks(package_dir: Path) -> dict | None:
+        raise RuntimeError("the record said: a secret")
+
+    monkeypatch.setattr(packages_route, "current_record", breaks)
+    with caplog.at_level("DEBUG"):
+        prep = await run(ready_to_run)                  # nothing answered: no price, so no forms of its own
+    assert prep.status == "ready" and notes(prep)[-2:] == [runner.NO_PACKAGE, runner.FORMS_NOT_KNOWN]
+    assert "The package of a preparation could not be read: RuntimeError" in caplog.text
+    assert "a secret" not in caplog.text
+
+
 # ── a run that is no longer the preparation's ────────────────────────────────
 
 async def test_a_superseded_run_does_nothing(ready_to_run: Path, preparing: FakeAgentProvider,

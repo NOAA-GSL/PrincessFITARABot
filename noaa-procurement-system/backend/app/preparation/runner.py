@@ -717,7 +717,8 @@ def _other_forms(run: _Run) -> tuple[bool, bool]:
     nothing is said about whether such forms will appear.
 
     Raises the ``OSError`` when the package cannot be read just now, twice
-    over: that is not "no forms are stored".
+    over, and whatever else goes wrong in looking: neither is "no forms are
+    stored".
     """
     package_dir = _package_dir(run.output_dir, run.intake_id)
 
@@ -725,12 +726,7 @@ def _other_forms(run: _Run) -> tuple[bool, bool]:
         # The note first, as the package code reads the two (see its current_record).
         return packages_route._pending_of(package_dir), packages_route.current_record(package_dir)
 
-    try:
-        waiting_for, record = _read_again(both)
-    except OSError:
-        raise
-    except Exception:
-        return False, False
+    waiting_for, record = _read_again(both)
     if record is None:
         return False, False
     stored = record.get("status") in packages_route.READY
@@ -858,7 +854,9 @@ async def _forms_step(run: _Run) -> None:
         # there, and forms asked for elsewhere may be on their way.
         try:
             stored, others = await _in_thread(_other_forms, run)
-        except OSError as e:
+        except Exception as e:
+            # An error of the disk, or any other: what is stored is not known, and that is
+            # what is said. By type: the text of an error can hold what a file held.
             logger.warning("The package of a preparation could not be read: %s", type(e).__name__)
             run.note(FORMS_NOT_KNOWN)
             return
