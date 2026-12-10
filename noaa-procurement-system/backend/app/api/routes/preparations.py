@@ -7,8 +7,8 @@ both act only on an intake the workflow app made (app.api.routes.service).
 The run itself (app.preparation.runner.run) is a task on the event loop
 that this module keeps hold of until it has ended: not a task of the
 request, which would be waited for before the connection is free again.
-When the application stops, the runs still going are stopped first, and
-each is stored as stopped, before the runner's threads are ended (``stop``).
+When the application stops, the runs still going are first stored as
+stopped and then stopped, before the runner's threads are ended (``stop``).
 
 A preparation is under way while it is stored as pending and its time limit
 has not passed. One that is still pending past the limit will never be
@@ -363,28 +363,36 @@ def read_preparation(external_ref: str, settings: Settings = Depends(get_setting
 
 
 async def stop() -> None:
-    """Stop the runs that are still going, and store each as stopped. For the application as it stops.
+    """Store each run that is still going as stopped, and stop it. For the application as it stops.
 
     Before the runner's threads are ended (``runner.stop``): a run still
-    going then would begin work on threads that nothing ends. A run that
-    was stopped stores nothing by itself; stored here as stopped, a reader
-    is told at once, the request may be asked again at once, and forms the
-    run had begun are finished and not published (the package code
-    publishes none for a preparation that failed).
+    going then would begin work on threads that nothing ends.
+
+    A run is stored as stopped before it is told to stop, with its
+    preparation's lock held (``runner.give_up``). A reader is told at once,
+    and the request may be asked again at once. Forms the run had begun
+    are finished, and from that write on they are not published (the
+    package code publishes none for a preparation that failed, and looks
+    with the same lock held); nor does the run store a result over it
+    (``runner._finish``). Forms and a result that were stored before that
+    write stay as they are: the result is then the run's own, and it is
+    not said to have stopped.
+
+    A request being taken is waited for, however long it waits for a lock:
+    it is on a thread that cannot be called back, and the event loop waits
+    for that thread as it ends whether or not this does.
     """
     loop = asyncio.get_running_loop()
     for taking in [task for task in _taking if task.get_loop() is loop]:
         # A request being taken is let finish: it begins its run, which is then stopped with the others.
         await asyncio.gather(taking, return_exceptions=True)
     going = {task: run for task, run in _runs.items() if task.get_loop() is loop and not task.done()}
+    stored = await asyncio.gather(*(runner.abandon(*run) for run in going.values()), return_exceptions=True)
+    for (_, intake_id, _), error in zip(going.values(), stored, strict=True):
+        if isinstance(error, BaseException):
+            # Still pending, then, until its time limit has passed: forms that end before that are published.
+            logger.warning("service: the preparation of %s could not be stored as stopped (%s)", intake_id,
+                           type(error).__name__)
     for task in going:
         task.cancel()
     await asyncio.gather(*going, return_exceptions=True)
-    for task, (output_dir, intake_id, run_id) in going.items():
-        if not task.cancelled():
-            continue                    # it ended by itself, and has stored how
-        try:
-            await runner.abandon(output_dir, intake_id, run_id)
-        except Exception as e:
-            logger.warning("service: the preparation of %s could not be stored as stopped (%s)", intake_id,
-                           type(e).__name__)

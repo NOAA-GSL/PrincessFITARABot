@@ -787,6 +787,49 @@ def test_forms_being_made_when_the_application_stops_are_finished_and_not_publis
     assert record["error"] == packages_route.PREPARATION_FAILED
 
 
+def test_forms_that_end_while_a_stopped_run_is_waited_for_are_not_published(
+        temp_output_dir: Path, on: None, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run is stored as stopped before it is told to stop: forms that end at any moment after are not its own.
+
+    Here they end once the run has been told, and before it has ended.
+    """
+    answer_everything(preparing)
+    forms = HeldForms(monkeypatch, at_last_document=fake_filler)
+    run = runner.run
+
+    async def run_that_ends_only_once_its_forms_have(*args: object) -> None:
+        try:
+            await run(*args)
+        except asyncio.CancelledError:
+            forms._release.set()
+            deadline = time.monotonic() + 10
+            while package(temp_output_dir)["status"] == "generating" and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            raise
+
+    monkeypatch.setattr(runner, "run", run_that_ends_only_once_its_forms_have)
+    with TestClient(app) as started:
+        assert ask(started).status_code == 202
+        assert forms.started.wait(10)
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message) == ("failed", STOPPED)
+    record = package(temp_output_dir)
+    assert (record["status"], record["documents"]) == ("failed", [])
+    assert record["error"] == packages_route.PREPARATION_FAILED
+
+
+def test_a_result_that_comes_as_the_application_stops_is_not_stored_over_the_run_s_having_stopped(
+        temp_output_dir: Path) -> None:
+    """Stored as stopped while it was still going, the run stores nothing more: it is read one way from then on."""
+    pending(temp_output_dir, run_id="run-1")
+    runner.give_up(temp_output_dir, REF, "run-1")
+    before = store.load(temp_output_dir, REF)
+    runner._finish(temp_output_dir, REF, "run-1", [], {"schema": 1}, None)
+    runner._finish(temp_output_dir, REF, "run-1", [], None, TIMED_OUT)
+    assert store.load(temp_output_dir, REF) == before and before.message == STOPPED
+
+
 def test_a_run_that_ended_by_itself_is_not_said_to_have_stopped_when_the_application_stops(
         temp_output_dir: Path, on: None, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
     answer_everything(preparing)

@@ -1105,12 +1105,13 @@ async def _prepare(run: _Run) -> dict[str, Any]:
 
 def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecord],
             result: dict[str, Any] | None, message: str | None) -> None:
-    """Store the outcome, unless the preparation is gone or belongs to a newer run."""
+    """Store the outcome, unless the preparation is gone, belongs to a newer run or is no longer pending."""
     if store.load(output_dir, intake_id) is None:
         return
 
     def apply(current: Preparation | None) -> Preparation:
-        if current is None or current.run_id != run_id:
+        if current is None or current.run_id != run_id or current.status != "pending":
+            # Not the run's own any more, or stored already as stopped (``give_up``): that stands.
             raise _Superseded
         current.steps = steps
         current.finished_at = now_iso()
@@ -1127,15 +1128,15 @@ def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecor
 
 
 def give_up(output_dir: Path, intake_id: str, run_id: str) -> None:
-    """Store that the run gave no result: it stopped. Only for a run that is not going, and never will be.
+    """Store that the run gave no result: it stopped. Only for a run that will not go on.
 
     One that was never begun (the request that asked for it failed), or one
-    that was stopped (the application is stopping). Nothing is written
-    unless the preparation is still that run's and still pending: a run
-    that ended by itself has stored how, and a newer request is left alone.
-    Never for a run that is still going: stored as failed, the forms it
-    asked for would not be published (app.api.routes.packages), and it
-    would store its result over this.
+    that is about to be stopped (the application is stopping). Nothing is
+    written unless the preparation is still that run's and still pending:
+    a run that ended by itself has stored how, and a newer request is left
+    alone. Never for a run that is to go on: stored as failed, the forms it
+    asked for are not published (app.api.routes.packages), and it stores
+    no result over this (``_finish``).
 
     Blocks, waiting for the preparation's lock. Raises the ``OSError`` when
     the preparation cannot be read or written.
