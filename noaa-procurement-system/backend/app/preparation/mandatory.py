@@ -26,7 +26,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from app.config import get_settings
@@ -494,17 +494,27 @@ def names_source(rule: MandatoryRule, seller: object) -> bool:
 def _price(value: object) -> float | None:
     """A price to the cent, or None when it is not an amount this step keeps.
 
-    Nothing about it is taken on trust: it must be a finite number from a
-    cent to the micropurchase threshold (the MICROPURCHASE_THRESHOLD
-    setting). Parts of a cent are rounded, half up, as the amount was
-    written.
+    Nothing about it is taken on trust: it must be a finite number, at
+    least a cent as it was written (less is no price, and rounding would
+    make one of it), and to the cent no more than the micropurchase
+    threshold (the MICROPURCHASE_THRESHOLD setting). Parts of a cent are
+    rounded, half up, as the amount was written, and the threshold is held
+    against what is kept: $10,000.004 is $10,000.00, and is kept under a
+    threshold of $10,000.
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    # False for NaN, and for an integer too large to be a float.
-    if not MIN_UNIT_PRICE <= value <= get_settings().MICROPURCHASE_THRESHOLD:
+    try:
+        written = Decimal(str(value))
+        if not written.is_finite() or written < Decimal(str(MIN_UNIT_PRICE)):
+            return None
+        amount = written.quantize(_CENT, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        # Too large to be given in cents.
         return None
-    return float(Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP))
+    if amount > Decimal(str(get_settings().MICROPURCHASE_THRESHOLD)):
+        return None
+    return float(amount)
 
 
 def _reference(rule: MandatoryRule, value: object) -> str | None:

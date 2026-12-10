@@ -348,6 +348,32 @@ def test_the_most_a_price_can_be_is_the_micropurchase_threshold_a_setting(monkey
             Settings(_env_file=None, MICROPURCHASE_THRESHOLD=no_threshold)
 
 
+def test_the_threshold_is_an_amount_a_price_can_be(monkeypatch) -> None:
+    """From a cent, the least a price is, to the most the estimate takes for one unit."""
+    monkeypatch.delenv("MICROPURCHASE_THRESHOLD", raising=False)
+    for threshold in (0.01, 3_500, MAX_UNIT_PRICE):
+        assert Settings(_env_file=None, MICROPURCHASE_THRESHOLD=threshold).MICROPURCHASE_THRESHOLD == threshold
+    for no_threshold in (0.009, 0.001, MAX_UNIT_PRICE + 1, 1e300):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, MICROPURCHASE_THRESHOLD=no_threshold)
+
+
+@pytest.mark.parametrize(("seen", "kept"), [
+    (10_000.004, [10_000.0]),       # to the cent it is the threshold itself
+    (10_000.005, []),               # ...and this is a cent over it
+    (0.005, []), (0.0099, []),      # less than a cent as written is no price, whatever it rounds to
+    (0.01, [0.01]),
+    (float("nan"), []), (float("inf"), []), (10 ** 400, []), (True, []),
+])
+async def test_a_price_is_held_against_the_threshold_as_it_is_kept_to_the_cent(agent_provider, monkeypatch, seen,
+                                                                              kept: list[float]) -> None:
+    source = SimpleNamespace(name="UNICOR", unit_price=seen, reference="https://unicor.gov/item")
+    monkeypatch.setattr(mandatory, "build_sources", lambda *a, **k: [source])
+    agent_provider.replies[mandatory.MANDATORY_TASK] = SearchResult(text="UNICOR lists it at $5.00 per unit.")
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [f.unit_price for f in result.findings] == kept
+
+
 @pytest.mark.parametrize(("threshold", "kept"), [(3_500, [3500.0]), (3_499.99, []), (15_000, [3500.0])])
 async def test_a_price_is_kept_up_to_the_threshold_that_is_set(agent_provider, monkeypatch, threshold: float,
                                                               kept: list[float]) -> None:

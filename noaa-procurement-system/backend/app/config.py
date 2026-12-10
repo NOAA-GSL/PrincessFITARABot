@@ -4,6 +4,8 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.models.estimate import MAX_UNIT_PRICE
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
@@ -75,7 +77,8 @@ class Settings(BaseSettings):
     PREPARATION_MAX_ITEMS: int = Field(default=10, ge=1)
     # The micropurchase threshold, in dollars: the most one unit may cost in a price taken from
     # a mandatory source (a larger one is not kept). The workflow app has a threshold of its own.
-    MICROPURCHASE_THRESHOLD: float = Field(default=10_000, gt=0, allow_inf_nan=False)
+    # An amount a price can be: from a cent to the most the estimate takes for one unit.
+    MICROPURCHASE_THRESHOLD: float = Field(default=10_000, ge=0.01, le=MAX_UNIT_PRICE, allow_inf_nan=False)
 
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
