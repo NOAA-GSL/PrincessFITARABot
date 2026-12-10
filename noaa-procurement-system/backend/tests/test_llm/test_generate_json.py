@@ -104,9 +104,28 @@ async def test_a_provider_without_search_refuses_it_whatever_limit_is_named() ->
         await _Plain().search("p", http_timeout_seconds=55)
 
 
-async def test_gemini_document_generation_keeps_no_http_time_limit() -> None:
+async def test_gemini_document_generation_has_an_http_time_limit_shorter_than_the_wait_for_a_narrative() -> None:
+    """A narrative is waited for on a thread nothing can end: the HTTP limit is what ends a call that stalled."""
+    from app.llm import gemini
+    from app.processors import form_filler
+
     provider = _provider(SimpleNamespace(text="x", candidates=[]))
-    await provider.generate_content("{p}", {"p": "q"})
+    assert await provider.generate_content("{p}", {"p": "q"}, max_tokens=1500) == "x"
+    config = provider.client.models.generate_content.call_args.kwargs["config"]
+    # In milliseconds, by the same option as the JSON call and the search.
+    assert config.http_options.timeout == gemini.CONTENT_HTTP_TIMEOUT_SECONDS * 1000 == 60_000
+    assert gemini.CONTENT_HTTP_TIMEOUT_SECONDS < form_filler.NARRATIVE_WAIT_SECONDS
+    # Nothing else of the call changed.
+    assert (config.max_output_tokens, config.temperature, config.response_mime_type, config.tools) == (
+        1500, None, None, None)
+
+
+async def test_gemini_quote_extraction_and_compliance_analysis_keep_no_http_time_limit() -> None:
+    """Neither is waited for by a caller with a limit of its own; they are as they were."""
+    provider = _provider(SimpleNamespace(text='{"line_items": []}', candidates=[]))
+    await provider.extract_quote_data("A quote")
+    assert provider.client.models.generate_content.call_args.kwargs["config"].http_options is None
+    await provider.analyze_compliance("A document", "FAR")
     assert provider.client.models.generate_content.call_args.kwargs["config"].http_options is None
 
 

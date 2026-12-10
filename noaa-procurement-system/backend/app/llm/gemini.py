@@ -19,6 +19,11 @@ JSON_HTTP_TIMEOUT_SECONDS = 60
 # longest wait of a caller (app.research.runner.LINE_TIMEOUT_SECONDS), so the
 # caller's own limit still decides what a slow search is reported as.
 SEARCH_HTTP_TIMEOUT_SECONDS = 100
+# The HTTP limit of a call that writes text for a document, for the same
+# reason: the form filler waits for a narrative on a thread that nothing can
+# end (app.processors.form_filler.NARRATIVE_WAIT_SECONDS), so the limit is
+# shorter than that wait, and a call that stalled ends by itself soon after.
+CONTENT_HTTP_TIMEOUT_SECONDS = 60
 
 
 def _search_timeout_ms(seconds: float | None) -> int:
@@ -193,13 +198,21 @@ class GeminiProvider(LLMProvider):
         )
         return response.text or ""
 
-    def _call(self, prompt: str, max_output_tokens: int = 1000) -> str:
-        """Call Vertex AI via the google-genai SDK."""
+    def _call(self, prompt: str, max_output_tokens: int = 1000, http_timeout_seconds: int | None = None) -> str:
+        """Call Vertex AI via the google-genai SDK.
+
+        With ``http_timeout_seconds``, the HTTP limit of the request, as in
+        generate_json: GenerateContentConfig.http_options, HttpOptions.timeout
+        in milliseconds. Without, the call has none, as before.
+        """
+        limit = {} if http_timeout_seconds is None else {
+            "http_options": self.genai_types.HttpOptions(timeout=http_timeout_seconds * 1000)}
         response = self.client.models.generate_content(
             model=self._model_name,
             contents=prompt,
             config=self.genai_types.GenerateContentConfig(
                 max_output_tokens=max_output_tokens,
+                **limit,
             ),
         )
         return response.text
@@ -264,7 +277,7 @@ class GeminiProvider(LLMProvider):
     ) -> str:
         """Generate procurement document content using Gemini."""
         prompt = template.format(**context)
-        return self._call(prompt, max_output_tokens=max_tokens)
+        return self._call(prompt, max_output_tokens=max_tokens, http_timeout_seconds=CONTENT_HTTP_TIMEOUT_SECONDS)
 
     async def analyze_compliance(
         self,
