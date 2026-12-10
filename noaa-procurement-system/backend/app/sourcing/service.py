@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks
 from app import json_file
 from app.estimates import store as estimate_store
 from app.estimates.quote_data import load_quote_extracted
+from app.identity import NOT_THERE
 from app.models.sourcing import Sourcing
 from app.sourcing import runner, sam, store, suggest
 from app.sourcing.reconcile import reconcile
@@ -22,9 +23,16 @@ def _intake_path(output_dir: Path, intake_id: str) -> Path:
 
 
 def read_intake(output_dir: Path, intake_id: str) -> dict | None:
+    """The stored intake, or None when the filesystem says there is none or the file holds no record.
+
+    Raises the ``OSError`` when the file is there and cannot be read just
+    now: that is not an intake that does not exist.
+    """
     try:
         data = json.loads(_intake_path(output_dir, intake_id).read_text())
-    except (OSError, ValueError):
+    except (*NOT_THERE, IsADirectoryError):     # a folder under the name is no intake, now or later
+        return None
+    except ValueError:                          # not JSON, or not text
         return None
     return data if isinstance(data, dict) else None
 
@@ -80,7 +88,8 @@ def refresh(
     """Reconcile the stored results with the intake now and mark what should run.
 
     Writes only when something changed. Raises FileNotFoundError when the
-    intake does not exist.
+    intake does not exist, and the ``OSError`` when it cannot be read just
+    now: nothing has been written then.
     """
     intake = read_intake(output_dir, intake_id)
     if intake is None:

@@ -22,7 +22,11 @@ router = APIRouter()
 
 
 def _intake(output_dir: Path, intake_id: str) -> dict:
-    data = service.read_intake(output_dir, intake_id)
+    # One that cannot be read just now is not one that is not there: 503.
+    try:
+        data = service.read_intake(output_dir, intake_id)
+    except OSError as e:
+        raise identity.cannot_read(e) from None
     if data is None:
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
     return data
@@ -49,6 +53,8 @@ def _schedule(background_tasks, output_dir, intake_id, **kwargs) -> Sourcing:
         return service.schedule(background_tasks, output_dir, intake_id, **kwargs)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}") from None
+    except OSError as e:                    # the intake, or what is stored for it, cannot be read just now
+        raise identity.cannot_read(e) from None
 
 
 @router.get("/intake/{intake_id}/sourcing", response_model=SourcingResponse)

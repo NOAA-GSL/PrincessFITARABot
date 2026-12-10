@@ -28,6 +28,7 @@ from app.preparation import runner as preparation_runner
 from app.preparation import store as preparation_store
 from app.preparation.models import Preparation
 from app.research import runner as research_runner
+from app.sourcing import service as sourcing_service
 from app.sourcing import store as sourcing_store
 from tests import faults
 from tests.test_api.test_generation_belongs_to_its_request import (
@@ -173,6 +174,48 @@ def test_a_file_nobody_can_read_is_not_free_while_its_name_cannot_be_looked_at(
     fault.over()
     assert answer.status_code == 503 and fault.calls == 1
     assert _intake_file(out).read_text() == "not a record"
+
+
+# ── the sourcing checks of an intake ─────────────────────────────────────────
+
+@pytest.mark.parametrize(("method", "address", "body"), [
+    ("get", f"/api/intake/{REF}/sourcing", None),
+    ("post", f"/api/intake/{REF}/sourcing/run", {"force": True}),
+    ("put", f"/api/intake/{REF}/sourcing/entry-1/sam/decision", {"kind": "noted"}),
+    ("delete", f"/api/intake/{REF}/sourcing/entry-1/sam/decision", None),
+    ("post", f"/api/intake/{REF}/sourcing/suggest-fields", None),
+])
+def test_the_sourcing_of_an_intake_that_cannot_be_read_is_an_error_not_an_intake_that_is_not_there(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    method: str, address: str, body: dict | None,
+) -> None:
+    """An administrator, and anyone with sign-in off, was told "not found": every error read as no intake."""
+    _service_intake(client, REF)
+    before = _everything(out)
+    fault = faults.fail(monkeypatch, "open", lambda p: p == _intake_file(out))
+    answer = client.request(method, address, headers=ADMIN, json=body)
+    fault.over()
+    assert (answer.status_code, answer.json()) == (503, CANNOT_READ) and fault.calls == 1
+    assert _everything(out) == before
+    missing = client.request(method, address.replace(REF, "PROC-2"), headers=ADMIN, json=body)
+    assert (missing.status_code, missing.json()) == (404, {"detail": "Intake session not found: PROC-2"})
+
+
+def test_the_intake_sourcing_works_from_is_none_only_when_there_is_no_such_file_or_no_record_in_it(
+    out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    assert sourcing_service.read_intake(out, REF) is None
+    _intake_file(out).parent.mkdir(parents=True, exist_ok=True)
+    for stored in ("not a record", "[1, 2]"):
+        _intake_file(out).write_text(stored)
+        assert sourcing_service.read_intake(out, REF) is None
+    _intake_file(out).write_bytes(b"\xff\xfe not text")
+    assert sourcing_service.read_intake(out, REF) is None
+    _intake_file(out).write_text('{"id": "PROC-1"}')
+    assert sourcing_service.read_intake(out, REF) == {"id": REF}
+    faults.fail(monkeypatch, "open", lambda p: p == _intake_file(out))
+    with pytest.raises(OSError, match="Input/output error"):
+        sourcing_service.read_intake(out, REF)
 
 
 # ── the estimate ─────────────────────────────────────────────────────────────
