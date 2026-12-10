@@ -92,7 +92,9 @@ class MandatoryRule:
     about: str
     # The sites that are this source, and nothing else is: a site is never
     # taken for the source by its name. With none, the source cannot be
-    # checked by web search and is not searched for.
+    # checked by web search and is not searched for: the requestor is told
+    # to check it directly. Every rule below has one; a rule added before
+    # its site is confirmed is given none.
     sites: tuple[str, ...]
     applies: Callable[[Reading | None], bool]
     # Whether ``applies`` needs the purchase to have been read (step 2).
@@ -113,13 +115,12 @@ RULES: tuple[MandatoryRule, ...] = (
     MandatoryRule("gsa_os4", "GSA OS4",
                   "the GSA Office Supplies 4 blanket purchase agreements, sold through GSA Advantage",
                   ("gsaadvantage.gov",), _office_supplies, needs_reading=True, site_name="GSA Advantage"),
-    # The DOC enterprise source for IT hardware. Its web domain is not
-    # confirmed, and a site that merely holds the name could be anyone's, so
-    # it is not searched for: the requestor is told to check it directly. Add
-    # the domain here once the budget team has confirmed it.
+    # The DOC enterprise source for IT hardware. Its site is
+    # https://cspenterprises.com/ and no other (from the budget office,
+    # 2026-12-10): a site that merely holds the name could be anyone's.
     MandatoryRule("csp", "CSP Enterprises",
                   "the Department of Commerce enterprise source for IT hardware",
-                  (), _it_hardware, needs_reading=True),
+                  ("cspenterprises.com",), _it_hardware, needs_reading=True),
     # Its site is https://www.abilityone.gov/ and no other (confirmed
     # 2026-12-09): abilityone.com and abilityone.org are not taken for it.
     MandatoryRule("abilityone", "AbilityOne",
