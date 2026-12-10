@@ -154,7 +154,7 @@ pymupdf4llm==2.2
     # via
     #   pymupdf
     #   pymupdf-layout
-pypdf==6.21.4
+pypdf==7.3.0
     # via noaa-procurement-backend (pyproject.toml)
 pytest==9.2.0
     # via
