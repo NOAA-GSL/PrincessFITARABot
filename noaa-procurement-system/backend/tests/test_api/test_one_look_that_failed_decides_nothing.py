@@ -128,6 +128,24 @@ def test_a_folder_left_under_building_is_not_swept_while_a_folder_in_it_cannot_b
     assert packages.sweep_building(out) == 1 and not left.exists()
 
 
+def test_a_folder_that_went_while_its_age_was_told_is_gone_not_one_that_cannot_be_listed(
+    out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A PDF conversion removes its own folder as it ends: the age is that of what is left."""
+    left = out / "packages" / ".building" / "pkg-PROC-1-left"
+    (left / ".pdf-abc").mkdir(parents=True)
+    (left / "old.pdf").write_bytes(b"old")
+    long_ago = os.stat(left).st_mtime - LONG_AGO
+    for path in (left / "old.pdf", left / ".pdf-abc", left):
+        os.utime(path, (long_ago, long_ago))
+    for gone in (FileNotFoundError(2, "gone"), NotADirectoryError(20, "a file now")):
+        fault = faults.fail(monkeypatch, "scandir", lambda p: p == left / ".pdf-abc", error=lambda gone=gone: gone)
+        assert packages._newest_change(left) == long_ago and fault.calls == 1
+        fault.over()
+    faults.fail(monkeypatch, "scandir", lambda p: p == left / ".pdf-abc", error=lambda: FileNotFoundError(2, "gone"))
+    assert packages.sweep_building(out) == 1 and not left.exists()
+
+
 # ── B-R7: where a document's address really leads ───────────────────────────
 
 @pytest.fixture

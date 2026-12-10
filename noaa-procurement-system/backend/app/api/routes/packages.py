@@ -197,6 +197,9 @@ def real_path(path: Path) -> Path | None:
 
 
 def _raise(error: OSError) -> None:
+    """For ``os.walk``: a folder that has gone since it was listed is passed over, any other error is raised."""
+    if isinstance(error, NOT_THERE):
+        return
     raise error
 
 
@@ -205,6 +208,8 @@ def _newest_change(folder: Path) -> float:
 
     A folder in it that cannot be listed raises the ``OSError``: left out,
     as ``os.walk`` leaves it out by itself, what is newest could be in it.
+    One that has gone since it was listed (a PDF conversion removes its own
+    as it ends) holds nothing any more, like a file that has gone.
     """
     newest = folder.stat().st_mtime
     for root, dirs, files in os.walk(folder, onerror=_raise):
@@ -405,6 +410,33 @@ def sweep_replaced(base: Path) -> int:
     return removed
 
 
+def _to_publish(staging: Path) -> list[Path]:
+    """What a generation built that goes into the package's folder, the record apart.
+
+    Everything in the folder it was built in, but for a folder whose name
+    starts with a dot: the form filler makes one for each PDF conversion
+    (``.pdf-…``) and removes it, and one it could not remove is no
+    document. Moved in, it would be a folder in the package that no record
+    lists. It goes with the rest of what was built and not moved. A file
+    is moved in whatever its name: a requisition number may start with a dot.
+
+    Raises the ``OSError`` when an entry cannot be looked at: what it is,
+    is then not known, and nothing has been moved yet.
+    """
+    found = []
+    for entry in staging.iterdir():
+        if entry.name == "package.json":
+            continue
+        if entry.name.startswith("."):
+            try:
+                if stat.S_ISDIR(os.lstat(entry).st_mode):
+                    continue
+            except NOT_THERE:               # gone since it was listed
+                continue
+        found.append(entry)
+    return found
+
+
 def _publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
     """Make the package's folder hold what was built, and nothing else.
 
@@ -421,9 +453,7 @@ def _publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
     caller whose publish failed knows whether the folder was changed at all.
     """
     made = {"package.json"}
-    for entry in staging.iterdir():
-        if entry.name == "package.json":
-            continue
+    for entry in _to_publish(staging):
         os.replace(entry, package_dir / entry.name)
         moved.append(entry.name)
         made.add(entry.name)
@@ -1052,8 +1082,7 @@ def generate_package_documents(
             # now: should this process die, or fail and be unable to say so, the
             # note tells whether the earlier record is sitting over files that
             # are not its own, or over its own files, none of them touched.
-            before = {entry.name: _fingerprint(output_dir / entry.name)
-                      for entry in staging.iterdir() if entry.name != "package.json"}
+            before = {entry.name: _fingerprint(output_dir / entry.name) for entry in _to_publish(staging)}
             json_file.write_atomic(output_dir / PENDING, {**pending, "publishing": True, "before": before},
                                    durable=True)
             _publish(staging, output_dir, moved)

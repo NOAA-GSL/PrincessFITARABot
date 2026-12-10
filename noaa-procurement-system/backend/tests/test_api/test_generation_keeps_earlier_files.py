@@ -345,3 +345,49 @@ def test_with_sign_in_off_generation_treats_the_earlier_files_the_same_way(
         assert not (pkg / "doc.pdf").exists() and "last_attempt_failed" not in _record(pkg)
     assert not (out / "packages" / ".replaced").exists()
     assert _nothing_half_built(out)
+
+
+# ── a folder a PDF conversion left beside the documents is no part of the package ──
+
+class _LeavesAFolder(_Filler):
+    """A conversion's own folder (.pdf-…) could not be removed: it is still there when every document is made."""
+
+    def create_package_summary(self) -> Path:
+        left = self.output_dir / ".pdf-left"
+        left.mkdir()
+        (left / "late.pdf").write_bytes(b"%PDF-1.4 written late")
+        (self.output_dir / ".PR-9-notes.txt").write_bytes(b"a file, as a document of a number that starts with a dot")
+        return super().create_package_summary()
+
+
+def test_a_folder_a_pdf_conversion_left_is_never_published_into_the_package(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was moved in with the documents: a folder in the package that no record lists."""
+    from app.api.routes import packages
+
+    monkeypatch.setattr("app.processors.form_filler.NOAAFormFiller", _LeavesAFolder)
+    pkg = out / "packages" / "pkg-PR-9"
+    notes: list[dict] = []
+    real = packages._publish
+
+    def publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
+        assert (staging / ".pdf-left" / "late.pdf").exists()        # it is there to be moved
+        notes.append(json.loads((package_dir / ".pending.json").read_text()))
+        real(staging, package_dir, moved)
+
+    monkeypatch.setattr(packages, "_publish", publish)
+    _intake(client, out, None, ANN)
+    assert _generate(client, ANN).status_code == 200
+    # A file whose name starts with a dot goes in as before: only a folder is left out.
+    assert sorted(f.name for f in pkg.iterdir()) == [
+        ".PR-9-notes.txt", "IGCE-PR-9.xlsx", "PACKAGE_SUMMARY.md", "package.json", "pkg-PR-9.zip"]
+    assert _record(pkg)["status"] == "completed"
+    # Nor is it among the names the note says are about to be moved in.
+    assert len(notes) == 1 and sorted(notes[0]["before"]) == [
+        ".PR-9-notes.txt", "IGCE-PR-9.xlsx", "PACKAGE_SUMMARY.md", "pkg-PR-9.zip"]
+    assert _nothing_half_built(out)
+
+    # Generated again, with the folder still made each time: the package stays free of it.
+    assert _generate(client, ANN).status_code == 200
+    assert not (pkg / ".pdf-left").exists() and _record(pkg)["status"] == "completed"
