@@ -22,6 +22,7 @@ from app.main import app
 from app.models.estimate import Estimate, EstimateLine, PriceSource
 from app.models.package import PackageGenerateRequest
 from app.preparation import itemise, mandatory, reading, reasonable, runner, store, vendor
+from app.research import runner as research_runner
 from app.preparation.models import (
     NO_SEARCH,
     PARTLY_TIMED_OUT,
@@ -1057,6 +1058,64 @@ async def test_a_run_overtaken_while_searching_makes_no_forms_and_stores_nothing
     prep = await run(ready_to_run, "run-1")
     assert (prep.status, prep.run_id, prep.result, prep.steps) == ("pending", "newer", None, [])
     assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+
+
+SIX_ITEMS = json.dumps({"items": [{"description": f"Item number {n}"} for n in range(6)]})
+
+
+@pytest.mark.parametrize("change", ["asked for again", "removed"])
+async def test_a_run_overtaken_while_searching_asks_the_search_for_nothing_more(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch, fake_filler: FillerSpy, change: str) -> None:
+    """What an overtaken run would still ask is the old request's text, for an answer nobody will read."""
+    class MovedOnAtTheFirstSearch(FakeAgentProvider):
+        async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+            if not self.prompts:
+                if change == "removed":
+                    store.delete(ready_to_run, REF)
+                else:
+                    write_pending(ready_to_run, "newer")
+            return await super().search(prompt, http_timeout_seconds=http_timeout_seconds)
+
+    provider = MovedOnAtTheFirstSearch()
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: provider)
+    provider.json_replies[itemise.ITEMISE_TASK] = SIX_ITEMS
+    provider.json_replies[reading.READ_TASK] = json.dumps(READ)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    after = store.load(ready_to_run, REF)
+    assert after is None if change == "removed" else (after.run_id, after.status, after.steps) == ("newer", "pending", [])
+    # Six items, each to be researched and looked for on every mandatory source that applies. Only the
+    # searches that were on their way when the preparation moved on reached the search: none after them.
+    on_their_way = research_runner.MAX_CONCURRENT_LINES + mandatory.MAX_CONCURRENT_SEARCHES
+    assert 0 < len(provider.prompts) <= on_their_way < 6 * 3
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+
+
+class ReplacedBeforeItIsAsked(FakeAgentProvider):
+    """A provider no call may reach: the preparation is the run's no longer."""
+
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        self.json_prompts.append(prompt)
+        return ""
+
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+        self.prompts.append(prompt)
+        return SearchResult(text=NOTHING)
+
+
+async def test_no_model_and_no_search_is_asked_once_the_run_is_not_the_preparation_s(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = ReplacedBeforeItIsAsked()
+
+    def started() -> FakeAgentProvider:
+        # After the run found itself current as it began, and before its first call.
+        write_pending(ready_to_run, "newer")
+        return provider
+
+    monkeypatch.setattr("app.preparation.runner.get_provider", started)
+    await runner.run(ready_to_run, REF, "run-1", BRIEF)
+    after = store.load(ready_to_run, REF)
+    assert (after.run_id, after.status, after.steps) == ("newer", "pending", [])
+    assert provider.all_prompts() == []
 
 
 # ── errors that are not a step's ─────────────────────────────────────────────

@@ -23,7 +23,9 @@ so an intake removed meanwhile, or its number given to someone else, is
 left alone. The forms are asked for under the run's id, and the package code
 starts and publishes them only while the run is still the current one, with
 the same lock held (app.api.routes.packages.start_package): forms that are
-ready after a newer request are not published.
+ready after a newer request are not published. Nor does a run that is no
+longer the current one ask a model or the search for anything more: every
+call looks first (see _WhileCurrent), and the run ends at its next look.
 
 What the run does with files, and the forms, runs on worker threads of the
 run's own (see THREAD_NAME), not on those the model and search calls use.
@@ -313,6 +315,59 @@ async def _if_mine(run: _Run, fn: Callable[..., T], *args: object) -> T:
         return await _in_thread(store.if_current, run.output_dir, run.intake_id, run.run_id, partial(fn, *args))
     except store.NotCurrentError:
         raise _Superseded from None
+
+
+async def _still_mine(output_dir: Path, intake_id: str, run_id: str) -> None:
+    """Raise ``_Superseded`` unless the preparation, as it is stored now, is still this run's.
+
+    A look, with no lock held: for what the run only asks or works out. What
+    it writes is checked under the preparation's lock (see ``_if_mine``).
+    """
+    current = await _in_thread(store.load, output_dir, intake_id)
+    if current is None or current.run_id != run_id:
+        raise _Superseded
+
+
+class _WhileCurrent:
+    """The provider of a run, asked only while the run is still the preparation's own.
+
+    A run that was replaced, or whose intake was removed, would go on asking
+    a model and the search about the old request, for answers nobody will
+    read. Each call looks first (``_still_mine``): once the preparation has
+    moved on the call is not made, and ``_Superseded`` is raised in its
+    place. The steps take that for a call that failed, as they take any
+    error, and the run ends at its next look of its own. A call already on
+    its way when the preparation moves on is not called back.
+
+    Everything else is the provider's own. Calling ``search`` or
+    ``generate_json`` here calls the provider's at once, so that a provider
+    that cannot take an argument refuses it where the caller stands, as it
+    does unwrapped (see app.preparation.mandatory._search); what it gives
+    back is awaited only after the look.
+    """
+
+    def __init__(self, provider: LLMProvider, output_dir: Path, intake_id: str, run_id: str) -> None:
+        self._provider = provider
+        self._mine = (output_dir, intake_id, run_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._provider, name)
+
+    def search(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ask(self._provider.search(*args, **kwargs))
+
+    def generate_json(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ask(self._provider.generate_json(*args, **kwargs))
+
+    async def _ask(self, call: Any) -> Any:
+        try:
+            await _still_mine(*self._mine)
+        except BaseException:
+            # The call is not made: a coroutine never awaited is closed, not left to be complained of.
+            if inspect.iscoroutine(call):
+                call.close()
+            raise
+        return await call
 
 
 # ── Steps 1 and 2 ────────────────────────────────────────────────────────────
@@ -903,6 +958,9 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     finally:
         for search in searches:
             search.cancel()
+    # A run that was overtaken while it searched ends here: its searches were
+    # refused (see _WhileCurrent), and what is left of it is nobody's.
+    await _still_mine(run.output_dir, run.intake_id, run.run_id)
     _note_items(run, lines)
     for text in checked.notes:
         run.note(text)
@@ -1014,7 +1072,8 @@ async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> No
     except Exception as e:
         logger.error("Preparation for %s could not start: %s", intake_id, type(e).__name__)
         return
-    state = _Run(output_dir, intake_id, run_id, brief, provider, limit, began)
+    state = _Run(output_dir, intake_id, run_id, brief, _WhileCurrent(provider, output_dir, intake_id, run_id),
+                 limit, began)
     result: dict[str, Any] | None = None
     try:
         result = await asyncio.wait_for(_prepare(state), state.time_left())
