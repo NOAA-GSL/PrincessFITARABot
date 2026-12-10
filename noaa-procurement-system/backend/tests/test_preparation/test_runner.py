@@ -1926,6 +1926,26 @@ async def test_a_run_still_going_when_the_application_stops_begins_no_forms_and_
     assert [t for t in _run_threads() if "-forms" in t.name] == []
 
 
+async def test_forms_handed_to_threads_that_were_ended_that_moment_are_said_not_to_have_been_generated(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The application began to stop between the run's asking for the threads and its handing them the forms."""
+    answer_everything(preparing)
+    pool = runner._pool
+
+    def ended_that_moment(kind: str) -> object:
+        threads = pool(kind)
+        if kind == "forms":
+            threads.shutdown()
+        return threads
+
+    monkeypatch.setattr(runner, "_pool", ended_that_moment)
+    prep = await run(ready_to_run)
+    assert prep.status == "ready" and prep.result["answers"]["price_reasonable"]
+    assert outcomes(prep)["forms"] == "error:ApplicationStopping" and runner.FORMS_FAILED in notes(prep)
+    assert fake_filler.calls == [] and not (ready_to_run / "packages" / f"pkg-{REF}").exists()
+
+
 def test_the_application_lets_forms_be_begun_when_it_starts(temp_output_dir: Path) -> None:
     runner.shut_down()
     with pytest.raises(runner.ApplicationStopping):

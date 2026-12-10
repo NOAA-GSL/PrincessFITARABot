@@ -127,6 +127,31 @@ def test_a_wrong_or_missing_token_is_401_before_the_body_is_read(client: TestCli
     assert not list((temp_output_dir / "sessions").iterdir()) and not (temp_output_dir / "preparations").exists()
 
 
+@pytest.mark.parametrize(("token", "answer"), [({}, 401), ({"X-Service-Token": "no"}, 401), (TOKEN, 422)],
+                         ids=["no token", "a wrong token", "the token"])
+async def test_the_body_is_not_asked_for_until_the_token_has_been_accepted(on: None, temp_output_dir: Path,
+                                                                           token: dict, answer: int) -> None:
+    """Asked as a server asks the application: nothing of the body is taken from a caller who is refused."""
+    asked: list[str] = []
+    answered: list[int] = []
+
+    async def receive() -> dict:
+        asked.append("the body")
+        return {"type": "http.request", "body": b"{not json", "more_body": False}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            answered.append(message["status"])
+
+    headers = [(b"content-type", b"application/json"), (b"content-length", b"9"),
+               *((name.lower().encode(), value.encode()) for name, value in token.items())]
+    await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+               "path": URL, "raw_path": URL.encode(), "root_path": "", "query_string": b"", "headers": headers,
+               "client": ("testclient", 50000), "server": ("testserver", 80)}, receive, send)
+    assert answered == [answer]
+    assert bool(asked) is (answer != 401)
+
+
 def test_the_calls_are_not_in_the_published_schema(client: TestClient, on: None) -> None:
     assert not [path for path in client.get("/api/openapi.json").json()["paths"] if "preparations" in path]
 
@@ -192,6 +217,13 @@ def test_asking_makes_the_intake_when_there_is_none(live: TestClient, temp_outpu
     assert made["procurement_name"] == "A label printer for the mail room" and made["purpose"] == BODY["why"]
     assert made["estimated_value"] == "420.00" and made["is_it_purchase"] is None
     assert made["requisition_number"] == REF
+
+
+@pytest.mark.parametrize("settled", [True, False, None], ids=["IT", "not IT", "not settled"])
+def test_an_intake_made_by_asking_holds_what_a_person_settled_about_it(live: TestClient, temp_output_dir: Path,
+                                                                       settled: bool | None) -> None:
+    assert ask(live, is_it_purchase=settled).status_code == 202
+    assert stored_intake(temp_output_dir)["is_it_purchase"] is settled
 
 
 def test_an_intake_that_is_there_keeps_what_it_holds_and_gets_the_reason_only_when_it_has_none(
@@ -695,6 +727,16 @@ def test_a_reference_with_someone_else_s_package_left_under_it_is_refused(
     assert not list((temp_output_dir / "sessions").iterdir()) and store.load(temp_output_dir, REF) is None
 
 
+def test_a_return_link_that_is_not_the_workflow_app_s_is_refused_before_anything_of_an_intake_that_is_there_changes(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """Refused only as the intake is written, the earlier result would be gone and a stopped preparation left."""
+    assert ask(live).status_code == 202
+    result(live)
+    before, intake = store.load(temp_output_dir, REF), stored_intake(temp_output_dir)
+    assert ask(live, return_url="https://evil.example/procurement/7").status_code == 422
+    assert store.load(temp_output_dir, REF) == before and stored_intake(temp_output_dir) == intake
+
+
 # ── what cannot be read just now ────────────────────────────────────────────
 
 def _unreadable(*args: object) -> None:
@@ -833,6 +875,97 @@ def test_the_run_is_a_task_the_route_keeps_until_it_has_ended(live: TestClient,
     while preparations._runs and time.monotonic() < deadline:
         time.sleep(0.01)
     assert preparations._runs == {} and kept and list(kept[0].values()) == [whose]
+
+
+def test_a_run_that_raises_is_let_go_and_logged_by_its_type_only(live: TestClient, monkeypatch: pytest.MonkeyPatch,
+                                                                 caplog: pytest.LogCaptureFixture) -> None:
+    """A run stores its own failures: one that raises is a fault in the program, and is said to be."""
+    async def run(*args: object) -> None:
+        raise ValueError("private words from a prompt")
+
+    monkeypatch.setattr(runner, "run", run)
+    assert ask(live).status_code == 202
+    deadline = time.monotonic() + 5
+    while preparations._runs and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert preparations._runs == {}
+    assert "service: a preparation's run raised ValueError" in caplog.text
+    assert "private words" not in caplog.text and "never retrieved" not in caplog.text
+
+
+async def test_a_request_whose_caller_goes_away_while_it_is_taken_still_has_its_run(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Taking the request and beginning its run are one step: no preparation is left pending with no run."""
+    began: list[str] = []
+    held, go = threading.Event(), threading.Event()
+    mutate = store.mutate
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        began.append(run_id)
+        await asyncio.sleep(30)
+
+    def held_up(*args: object) -> Preparation:
+        held.set()
+        assert go.wait(10), "the test never let the request go"
+        return mutate(*args)
+
+    monkeypatch.setattr(runner, "run", run)
+    monkeypatch.setattr(store, "mutate", held_up)
+    request = asyncio.ensure_future(preparations.start_preparation(
+        preparations.PreparationRequest.model_validate(BODY), get_settings()))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        request.cancel()                                # the caller has gone away
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        go.set()
+        deadline = time.monotonic() + 10
+        while preparations._taking and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
+        kept = store.load(temp_output_dir, REF)
+        assert kept.status == "pending" and began == [kept.run_id]
+        assert [whose[2] for whose in preparations._runs.values()] == began
+    finally:
+        go.set()
+        await preparations.stop()
+    assert store.load(temp_output_dir, REF).message == STOPPED
+
+
+def test_a_request_being_taken_when_the_application_stops_is_taken_and_its_run_stopped_with_the_others(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not waited for, it would store its preparation as pending and begin its run after the threads were ended."""
+    order: list[str] = []
+    held, go = threading.Event(), threading.Event()
+    mutate, stop = store.mutate, runner.stop
+
+    async def run(*args: object) -> None:
+        order.append("the run began")
+        await asyncio.sleep(30)
+
+    def held_up(*args: object) -> Preparation:
+        if not held.is_set():
+            held.set()
+            assert go.wait(10), "the test never let the request go"
+        return mutate(*args)
+
+    async def stopped() -> None:
+        order.append("the threads were ended")
+        await stop()
+
+    monkeypatch.setattr(runner, "run", run)
+    monkeypatch.setattr(runner, "stop", stopped)
+    monkeypatch.setattr(store, "mutate", held_up)
+    answers: list[int] = []
+    with TestClient(app) as started:
+        asking = threading.Thread(target=lambda: answers.append(ask(started).status_code))
+        asking.start()
+        assert held.wait(10)
+        threading.Timer(0.3, go.set).start()            # the application is stopping by then, and waiting
+    asking.join(10)
+    assert order == ["the run began", "the threads were ended"] and answers == [202]
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message) == ("failed", STOPPED) and preparations._runs == {}
 
 
 def test_the_application_stops_its_runs_before_it_ends_their_threads_and_says_that_they_stopped(
