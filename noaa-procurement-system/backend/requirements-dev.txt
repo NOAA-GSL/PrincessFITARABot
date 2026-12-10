@@ -13,9 +13,9 @@ anyio==4.16.0
     #   watchfiles
 ast-serialize==0.13.1
     # via mypy
-boto3==1.44.18
+boto3==1.44.19
     # via noaa-procurement-backend (pyproject.toml)
-botocore==1.44.18
+botocore==1.44.19
     # via
     #   boto3
     #   s3transfer
@@ -46,7 +46,7 @@ email-validator==2.4.0
     # via noaa-procurement-backend (pyproject.toml)
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.165.1
+fastapi==0.165.2
     # via noaa-procurement-backend (pyproject.toml)
 fillpdf==0.7.3
     # via noaa-procurement-backend (pyproject.toml)
@@ -98,7 +98,7 @@ onnxruntime==1.32.0
     # via pymupdf
 openpyxl==3.1.5
     # via noaa-procurement-backend (pyproject.toml)
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via fastapi
 packaging==26.4
     # via
@@ -220,7 +220,7 @@ urllib3==2.8.0
     # via
     #   botocore
     #   requests
-uvicorn==0.55.0
+uvicorn==0.56.0
     # via noaa-procurement-backend (pyproject.toml)
 uvloop==0.23.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
     # via uvicorn
