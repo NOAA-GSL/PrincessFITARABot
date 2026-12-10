@@ -1,4 +1,4 @@
-"""Step 4: AbilityOne, UNICOR, GSA OS4 and CSP Enterprises, by web search."""
+"""Step 4: AbilityOne, UNICOR and GSA OS4, by web search; CSP Enterprises, which a web search cannot see, by a sentence."""
 import asyncio
 import re
 import time
@@ -43,7 +43,17 @@ def _reading(**flags: bool) -> Reading:
 
 # A purchase that was read, and is neither office supplies nor IT hardware.
 READ = _reading()
-NOT_READ = "GSA OS4 and CSP Enterprises were not checked: the purchase could not be read."
+PORTAL = "https://doc.csporders.com/"
+# What is said of CSP Enterprises for IT hardware: no search is made, and the requestor is told where its prices are.
+CSP_ON_ITS_PORTAL = (
+    "CSP Enterprises was not searched for: its prices are on its ordering portal behind a sign-in "
+    "(https://doc.csporders.com/), which a web search cannot see. Check the price there or use a CSP Enterprises "
+    "quote, and have CSP Enterprises confirm the price before ordering.")
+NOT_READ = (
+    "GSA OS4 was not checked, and whether CSP Enterprises applies was not decided: the purchase could not be read. "
+    "CSP Enterprises is the Department of Commerce enterprise source for IT hardware; if it applies, check the "
+    "price on its ordering portal behind a sign-in (https://doc.csporders.com/) or use a CSP Enterprises quote, "
+    "and have CSP Enterprises confirm the price before ordering.")
 # A rule with no site of its own: none is shipped, and the check must still say the truth of one.
 NO_SITE = mandatory.MandatoryRule("made_up", "Made-Up Source", "a source made up for the tests", (),
                                   lambda reading: True)
@@ -116,101 +126,201 @@ def test_a_site_whose_name_is_only_like_the_sources_is_not_the_source() -> None:
         assert not mandatory.is_source_site(rules[key], domain), domain
 
 
-def test_csp_enterprises_is_its_own_site_and_no_other() -> None:
-    # Its site is https://cspenterprises.com/ (from the budget office, 2026-12-10). A name is not a site:
-    # anyone can register one that holds it.
-    csp = mandatory.RULES_BY_KEY["csp"]
-    assert csp.sites == ("cspenterprises.com",)
-    for domain in ("cspenterprises.com", "www.cspenterprises.com", "shop.cspenterprises.com"):
-        assert mandatory.is_source_site(csp, domain), domain
-    for domain in ("csp-enterprises.com", "csp-enterprises.evil.example", "cspenterprises.evil.example",
-                   "cspenterprises.com.evil.example", "cspenterprises.org", "cspenterprises.gov", "csp.com",
-                   "enterprises.com", "notcspenterprises.com", ""):
-        assert not mandatory.is_source_site(csp, domain), domain
+def test_gsa_advantage_is_its_own_site_and_no_other() -> None:
+    # A name is not a site: anyone can register one that holds it.
+    gsa = mandatory.RULES_BY_KEY["gsa_os4"]
+    for domain in ("gsaadvantage.gov", "www.gsaadvantage.gov", "shop.gsaadvantage.gov"):
+        assert mandatory.is_source_site(gsa, domain), domain
+    for domain in ("gsa-advantage.gov", "gsa-advantage.evil.example", "gsaadvantage.evil.example",
+                   "gsaadvantage.gov.evil.example", "gsaadvantage.org", "gsaadvantage.com", "gsa.com",
+                   "advantage.gov", "notgsaadvantage.gov", ""):
+        assert not mandatory.is_source_site(gsa, domain), domain
 
 
-def test_every_rule_as_shipped_has_a_site_to_search() -> None:
-    assert [rule.key for rule in mandatory.RULES if not rule.sites] == []
+def test_every_rule_as_shipped_has_a_site_to_search_or_a_portal_where_it_is_checked() -> None:
+    assert [rule.key for rule in mandatory.RULES if not rule.sites] == ["csp"]
+    assert [rule.key for rule in mandatory.RULES if not rule.sites and not rule.portal] == []
+    # A rule is one or the other: a source that is searched has no portal sentence.
+    assert [rule.key for rule in mandatory.RULES if rule.sites and rule.portal] == []
 
 
-async def test_csp_enterprises_is_searched_like_the_others_when_the_purchase_is_it_hardware(agent_provider) -> None:
-    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE, LINE2])
+async def test_gsa_os4_is_searched_like_the_others_when_the_purchase_is_office_supplies(agent_provider) -> None:
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE, LINE2])
     assert sorted(agent_provider.prompts) == sorted(
         mandatory.build_prompt(mandatory.RULES_BY_KEY[key], line)
-        for key in ("csp", "abilityone", "unicor") for line in (LINE, LINE2))
-    assert sum("Mandatory source to check: CSP Enterprises, the Department of Commerce enterprise source for IT "
-               "hardware." in prompt for prompt in agent_provider.prompts) == 2
+        for key in ("gsa_os4", "abilityone", "unicor") for line in (LINE, LINE2))
+    assert sum("Mandatory source to check: GSA OS4, the GSA Office Supplies 4 blanket purchase agreements, sold "
+               "through GSA Advantage." in prompt for prompt in agent_provider.prompts) == 2
     assert result.findings == [] and result.outcome == NO_ANSWER
     # Each search named its source and answered that it found no price: that, and no more, is said.
-    assert result.sentences == [NONE_LISTED.format(name="CSP Enterprises"), NONE_LISTED.format(name="AbilityOne"),
+    assert result.sentences == [NONE_LISTED.format(name="GSA Advantage"), NONE_LISTED.format(name="AbilityOne"),
                                 NONE_LISTED.format(name="UNICOR")]
     assert result.notes == result.sentences
-    assert result.answered == {"csp": 2, "abilityone": 2, "unicor": 2}
-    assert result.unclear == {"csp": 0, "abilityone": 0, "unicor": 0}
+    assert result.answered == {"gsa_os4": 2, "abilityone": 2, "unicor": 2}
+    assert result.unclear == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
 
 
-async def test_csp_enterprises_is_searched_only_for_it_hardware(agent_provider) -> None:
-    for reading in (READ, None, _reading(is_office_supplies=True), _reading(is_it=True)):
+async def test_gsa_os4_is_searched_only_for_office_supplies(agent_provider) -> None:
+    for reading in (READ, None, _reading(is_it_hardware=True), _reading(is_it=True)):
         result = await mandatory.check(agent_provider, reading, [LINE])
-        assert "csp" not in result.answered
+        assert "gsa_os4" not in result.answered
         # Unread, it is among the rules that could not be decided; otherwise nothing is said of it.
-        assert [s for s in result.sentences if "CSP" in s] == ([NOT_READ] if reading is None else [])
-    assert not any("CSP" in prompt for prompt in agent_provider.prompts)
+        assert [s for s in result.sentences if "GSA" in s] == ([NOT_READ] if reading is None else [])
+    assert not any("GSA" in prompt for prompt in agent_provider.prompts)
 
 
-async def test_a_price_on_csp_enterprises_own_site_is_a_finding(agent_provider) -> None:
-    agent_provider.replies["Mandatory source to check: CSP Enterprises"] = grounded_reply(
-        ("CSP Enterprises", "www.cspenterprises.com", 899.0))
-    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE])
+async def test_a_price_on_gsa_advantage_s_own_site_is_a_finding(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = grounded_reply(
+        ("GSA Advantage", "www.gsaadvantage.gov", 899.0))
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
     assert [(f.rule_key, f.source, f.unit_price, f.reference) for f in result.findings] == [
-        ("csp", "CSP Enterprises", 899.0, "https://www.cspenterprises.com/")]
-    assert result.sentences[0] == "CSP Enterprises lists the item with a price (checked by web search)."
+        ("gsa_os4", "GSA Advantage", 899.0, "https://www.gsaadvantage.gov/")]
+    assert result.sentences[0] == "GSA Advantage lists the item with a price (checked by web search)."
     assert result.notes == [NOT_LISTED.format(name="AbilityOne"), NOT_LISTED.format(name="UNICOR")]
 
 
 @pytest.mark.parametrize("reply", [
     # A site that only holds the name, another seller on its site, and its name on another's site.
-    grounded_reply(("CSP Enterprises", "csp-enterprises.evil.example", 9.0)),
-    grounded_reply(("CSP Enterprises", "cspenterprises.com.evil.example", 9.0)),
-    grounded_reply(("CDW-G", "cspenterprises.com", 9.0)),
-    grounded_reply(("CSP Enterprises", "cdwg.com", 9.0)),
+    grounded_reply(("GSA Advantage", "gsa-advantage.evil.example", 9.0)),
+    grounded_reply(("GSA Advantage", "gsaadvantage.gov.evil.example", 9.0)),
+    grounded_reply(("CDW-G", "gsaadvantage.gov", 9.0)),
+    grounded_reply(("GSA Advantage", "cdwg.com", 9.0)),
     # Nothing found, with nothing from the search service to show a search that named it.
     SearchResult(text="No reliable price found."),
     SearchResult(text="No reliable price found.", search_queries=["thermal label printer price"]),
-    SearchResult(text="No reliable price found.", search_queries=["label printer csp-enterprises.evil.example"]),
-    SearchResult(text="No reliable price found.", search_queries=["label printer -\"CSP Enterprises\""]),
+    SearchResult(text="No reliable price found.", search_queries=["label printer gsa-advantage.evil.example"]),
+    SearchResult(text="No reliable price found.", search_queries=["label printer -\"GSA Advantage\""]),
     # Prose, and nothing at all.
-    SearchResult(text="CSP Enterprises may carry it; sign in to see prices."), SearchResult(text=""),
+    SearchResult(text="GSA Advantage may carry it; sign in to see prices."), SearchResult(text=""),
 ], ids=["a site that holds the name", "its site inside another's", "another seller on its site",
         "its name on another site", "no query", "a query about something else", "a query for another site",
         "a query that leaves it out", "prose", "empty"])
-async def test_a_reply_about_csp_enterprises_that_settles_nothing_is_said_as_unclear(agent_provider, reply) -> None:
-    agent_provider.replies["Mandatory source to check: CSP Enterprises"] = reply
-    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE])
-    assert [f for f in result.findings if f.rule_key == "csp"] == []
-    assert result.sentences[0] == UNCLEAR.format(name="CSP Enterprises") == result.notes[0]
-    assert (result.answered["csp"], result.unclear["csp"]) == (1, 1)
+async def test_a_reply_about_gsa_advantage_that_settles_nothing_is_said_as_unclear(agent_provider, reply) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = reply
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert [f for f in result.findings if f.rule_key == "gsa_os4"] == []
+    assert result.sentences[0] == UNCLEAR.format(name="GSA Advantage") == result.notes[0]
+    assert (result.answered["gsa_os4"], result.unclear["gsa_os4"]) == (1, 1)
     said = " ".join(result.sentences)
-    assert "named CSP Enterprises" not in said and "CSP Enterprises lists" not in said and "does not list" not in said
+    assert "named GSA Advantage" not in said and "GSA Advantage lists" not in said and "does not list" not in said
 
 
-@pytest.mark.parametrize("query", ["CSP Enterprises thermal label printer", "label printer site:cspenterprises.com",
-                                   "https://www.cspenterprises.com/ ZD421", "cspenterprises ZD421"])
-async def test_no_price_is_said_of_csp_enterprises_only_on_a_counted_nothing_found(agent_provider, query: str) -> None:
-    agent_provider.replies["Mandatory source to check: CSP Enterprises"] = SearchResult(
+@pytest.mark.parametrize("query", ["GSA Advantage thermal label printer", "label printer site:gsaadvantage.gov",
+                                   "https://www.gsaadvantage.gov/ ZD421", "gsaadvantage ZD421"])
+async def test_no_price_is_said_of_gsa_advantage_only_on_a_counted_nothing_found(agent_provider, query: str) -> None:
+    agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(
         text="No reliable price found.", search_queries=[query])
-    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE])
-    assert result.sentences[0] == NOT_LISTED.format(name="CSP Enterprises")
-    assert (result.answered["csp"], result.unclear["csp"]) == (1, 0)
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert result.sentences[0] == NOT_LISTED.format(name="GSA Advantage")
+    assert (result.answered["gsa_os4"], result.unclear["gsa_os4"]) == (1, 0)
 
 
-async def test_csp_enterprises_is_said_not_to_have_been_checked_when_its_search_fails(agent_provider) -> None:
+async def test_gsa_advantage_is_said_not_to_have_been_checked_when_its_search_fails(agent_provider) -> None:
+    agent_provider.replies[mandatory.MANDATORY_TASK] = RuntimeError("down")
+    result = await mandatory.check(agent_provider, _reading(is_office_supplies=True), [LINE])
+    assert result.outcome == "error:RuntimeError"
+    assert result.sentences == [FAILED.format(name="GSA Advantage"), FAILED.format(name="AbilityOne"),
+                                FAILED.format(name="UNICOR")]
+    assert result.answered == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
+
+
+# --- CSP Enterprises: checked on its ordering portal, which no web search can see ---
+
+CSP = mandatory.RULES_BY_KEY["csp"]
+
+
+def test_csp_enterprises_has_no_site_to_search_and_is_checked_on_its_ordering_portal() -> None:
+    # Its prices are on a signed-in portal that is not indexed (from the budget office, 2026-12-10);
+    # cspenterprises.com publishes none, and is no more its source of prices than any other website.
+    assert CSP.sites == () and CSP.portal == PORTAL
+    assert mandatory.not_searchable_sentence(CSP) == CSP_ON_ITS_PORTAL
+    for domain in ("cspenterprises.com", "www.cspenterprises.com", "doc.csporders.com", "csporders.com"):
+        assert not mandatory.is_source_site(CSP, domain), domain
+    assert mandatory._reference(CSP, "https://cspenterprises.com/p/1") is None
+    assert mandatory._reference(CSP, "https://doc.csporders.com/p/1") is None
+
+
+def test_no_name_and_no_query_shows_a_search_of_csp_enterprises() -> None:
+    for name in ("CSP Enterprises", "CSPEnterprises", "cspenterprises.com", "doc.csporders.com"):
+        assert not mandatory.names_source(CSP, name), name
+    for query in ("CSP Enterprises laptop", "laptop site:cspenterprises.com", "laptop site:doc.csporders.com"):
+        assert not mandatory.searched_for(CSP, SearchResult(text="x", search_queries=[query])), query
+
+
+def test_the_portal_address_is_said_once_in_each_sentence_and_only_where_the_rule_holds_it() -> None:
+    assert CSP_ON_ITS_PORTAL.count(PORTAL) == 1 and mandatory.not_read_sentence().count(PORTAL) == 1
+    assert mandatory.not_read_sentence() == NOT_READ
+    # The sentence is the rule's: another address in the rule is the one said.
+    elsewhere = mandatory.MandatoryRule("csp", "CSP Enterprises", "about", (), lambda reading: True,
+                                        portal="https://portal.example/")
+    said = mandatory.not_searchable_sentence(elsewhere)
+    assert "(https://portal.example/)" in said and PORTAL not in said
+    # A rule with neither a site nor a portal is said as before.
+    assert mandatory.not_searchable_sentence(NO_SITE) == NO_SITE_NOT_CHECKED
+
+
+def test_the_sentences_about_csp_enterprises_fit_a_flag_and_say_no_search_was_made_or_failed() -> None:
+    for said in (CSP_ON_ITS_PORTAL, NOT_READ):
+        assert len(said) <= 500
+        for wrong in ("found no price", "could not be confirmed", "the web search failed", "ran out of time",
+                      "lists", "could not be checked", "checked by web search"):
+            assert wrong not in said, wrong
+
+
+async def test_no_search_is_made_for_csp_enterprises_and_the_requestor_is_sent_to_its_portal(agent_provider) -> None:
+    # Whatever a search would say, there is none to say it.
+    agent_provider.replies["CSP Enterprises"] = grounded_reply(("CSP Enterprises", "cspenterprises.com", 405.0))
+    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE, LINE2])
+    assert sorted(agent_provider.prompts) == sorted(
+        mandatory.build_prompt(mandatory.RULES_BY_KEY[key], line)
+        for key in ("abilityone", "unicor") for line in (LINE, LINE2))
+    assert not any("CSP" in prompt or "csp" in prompt for prompt in agent_provider.prompts)
+    assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.sentences == [CSP_ON_ITS_PORTAL, NONE_LISTED.format(name="AbilityOne"),
+                                NONE_LISTED.format(name="UNICOR")]
+    assert result.notes == result.sentences
+    # It has no count of what came back, as nothing was asked.
+    assert result.answered == {"abilityone": 2, "unicor": 2} and result.unclear == {"abilityone": 0, "unicor": 0}
+
+
+async def test_the_portal_sentence_is_said_only_for_it_hardware(agent_provider) -> None:
+    for reading in (READ, None, _reading(is_office_supplies=True), _reading(is_it=True)):
+        result = await mandatory.check(agent_provider, reading, [LINE])
+        assert "csp" not in result.answered and "csp" not in result.unclear
+        # Unread, whether it applies was not decided, and that is said; otherwise nothing is said of it.
+        about_csp = [s for s in result.sentences if "CSP" in s or "csporders" in s]
+        assert about_csp == ([NOT_READ] if reading is None else [])
+        assert [s for s in result.notes if "CSP" in s or "csporders" in s] == about_csp
+    assert not any("CSP" in prompt for prompt in agent_provider.prompts)
+
+
+async def test_the_portal_sentence_stays_as_it_is_when_every_search_fails_or_runs_out_of_time(agent_provider) -> None:
     agent_provider.replies[mandatory.MANDATORY_TASK] = RuntimeError("down")
     result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE])
     assert result.outcome == "error:RuntimeError"
-    assert result.sentences == [FAILED.format(name="CSP Enterprises"), FAILED.format(name="AbilityOne"),
-                                FAILED.format(name="UNICOR")]
-    assert result.answered == {"csp": 0, "abilityone": 0, "unicor": 0}
+    assert result.sentences == [CSP_ON_ITS_PORTAL, FAILED.format(name="AbilityOne"), FAILED.format(name="UNICOR")]
+    assert result.answered == {"abilityone": 0, "unicor": 0}
+    result = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE], time_limit=0)
+    assert result.sentences == [CSP_ON_ITS_PORTAL, OUT_OF_TIME.format(names="AbilityOne and UNICOR were")]
+    assert result.notes == result.sentences and result.answered == {"abilityone": 0, "unicor": 0}
+
+
+def test_the_sentence_for_a_purchase_not_read_names_what_was_to_be_searched_apart_from_what_was_not(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    rule = mandatory.MandatoryRule
+    gsa = mandatory.RULES_BY_KEY["gsa_os4"]
+    # Only rules that are searched: as it was said before any rule had a portal.
+    other = rule("other", "Other Source", "another source", ("other.example",), lambda reading: False,
+                 needs_reading=True)
+    monkeypatch.setattr(mandatory, "RULES", (gsa, other))
+    assert mandatory.not_read_sentence() == "GSA OS4 and Other Source were not checked: the purchase could not be read."
+    monkeypatch.setattr(mandatory, "RULES", (gsa,))
+    assert mandatory.not_read_sentence() == "GSA OS4 was not checked: the purchase could not be read."
+    # Only a rule that is not searched, with no portal: nothing is said to have been left unchecked.
+    bare = rule("bare", "Bare Source", "a source", (), lambda reading: False, needs_reading=True)
+    monkeypatch.setattr(mandatory, "RULES", (bare,))
+    assert mandatory.not_read_sentence() == (
+        "Whether Bare Source applies was not decided: the purchase could not be read.")
 
 
 # --- a rule with no site to search ------------------------------------------------
@@ -527,8 +637,8 @@ def test_which_names_name_the_source() -> None:
         ("abilityone", "www.AbilityOne.gov"),
         ("gsa_os4", "GSA Advantage"), ("gsa_os4", "GSA Advantage!"), ("gsa_os4", "GSAAdvantage"),
         ("gsa_os4", "gsaadvantage.gov"), ("gsa_os4", "GSA OS4"),
-        ("csp", "CSP Enterprises"), ("csp", "CSP Enterprises, Inc."), ("csp", "CSPEnterprises"),
-        ("csp", "cspenterprises.com"), ("csp", "www.cspenterprises.com"),
+        ("gsa_os4", "GSA Advantage"), ("gsa_os4", "GSA Advantage, Inc."), ("gsa_os4", "GSA-Advantage"),
+        ("gsa_os4", "gsaadvantage.gov"), ("gsa_os4", "www.gsaadvantage.gov"),
     ):
         assert mandatory.names_source(rules[key], name), name
     for key, name in (
@@ -536,8 +646,8 @@ def test_which_names_name_the_source() -> None:
         ("unicor", "A reseller of UNICOR goods"), ("unicor", "unicor.gov.evil.example"), ("unicor", "The"),
         ("unicor", None), ("unicor", 5), ("unicor", "AbilityOne"), ("abilityone", "One"), ("abilityone", "Ability"),
         ("gsa_os4", "GSA"), ("gsa_os4", "Advantage"), ("gsa_os4", "gsa.gov"),
-        ("csp", "CSP"), ("csp", "Enterprises"), ("csp", "CSP Supplies"), ("csp", "csp-enterprises.com"),
-        ("csp", "cspenterprises.com.evil.example"), ("csp", "A reseller for CSP Enterprises"),
+        ("gsa_os4", "GSA"), ("gsa_os4", "Advantage"), ("gsa_os4", "GSA Supplies"), ("gsa_os4", "gsa-advantage.com"),
+        ("gsa_os4", "gsaadvantage.gov.evil.example"), ("gsa_os4", "A reseller for GSA Advantage"),
         # Not AbilityOne's sites: its site is abilityone.gov.
         ("abilityone", "abilityone.com"), ("abilityone", "abilityone.org"),
     ):
@@ -1013,7 +1123,7 @@ def test_a_query_names_a_source_by_its_name_its_rule_or_its_site() -> None:
         ("abilityone", "AbilityOne pens"), ("abilityone", "pens abilityone.gov"), ("unicor", "UNICOR desk"),
         ("gsa_os4", "\"GSA Advantage\" copy paper"), ("gsa_os4", "GSAAdvantage copy paper"),
         ("gsa_os4", "paper gsa-advantage"), ("abilityone", "pens site:www.abilityone.gov -amazon"),
-        ("csp", "CSP Enterprises laptop"), ("csp", "laptop site:cspenterprises.com"), ("csp", "cspenterprises laptop"),
+        ("gsa_os4", "GSA Advantage paper"), ("gsa_os4", "paper site:gsaadvantage.gov"), ("gsa_os4", "gsaadvantage paper"),
     ):
         assert mandatory.searched_for(rules[key], SearchResult(text="x", search_queries=[query])), query
     for key, query in (
@@ -1027,8 +1137,8 @@ def test_a_query_names_a_source_by_its_name_its_rule_or_its_site() -> None:
         ("abilityone", "abilityone.evil.com pens"), ("abilityone", "pens abilityone.com"),
         ("abilityone", "pens site:abilityone.org"), ("gsa_os4", "gsaadvantage.gov.evil.example paper"),
         ("gsa_os4", "gsa.advantage paper"),
-        ("csp", "CSP laptop"), ("csp", "enterprises laptop"), ("csp", "laptop csp-enterprises.evil.example"),
-        ("csp", "laptop cspenterprises.org"), ("csp", "laptop -\"csp enterprises\""), ("csp", "csp laptop enterprises"),
+        ("gsa_os4", "GSA paper"), ("gsa_os4", "advantage paper"), ("gsa_os4", "paper gsa-advantage.evil.example"),
+        ("gsa_os4", "paper gsaadvantage.org"), ("gsa_os4", "paper -\"gsa advantage\""), ("gsa_os4", "gsa paper advantage"),
     ):
         assert not mandatory.searched_for(rules[key], SearchResult(text="x", search_queries=[query])), query
 
@@ -1221,9 +1331,10 @@ async def test_a_check_with_nothing_finished_in_time_is_an_error_and_says_no_sou
                                    time_limit=0.05)
     assert result.findings == [] and result.outcome == "error:TimeoutError" and result.cut
     # The sources are named as the rules are: a source is not said to list or lack anything.
-    assert result.sentences == [OUT_OF_TIME.format(names="GSA OS4, CSP Enterprises, AbilityOne and UNICOR were")]
+    # CSP Enterprises was never to be searched: the time running out is not said of it.
+    assert result.sentences == [CSP_ON_ITS_PORTAL, OUT_OF_TIME.format(names="GSA OS4, AbilityOne and UNICOR were")]
     assert result.notes == result.sentences
-    assert result.answered == {"gsa_os4": 0, "csp": 0, "abilityone": 0, "unicor": 0}
+    assert result.answered == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
     # The purchase not read is still said first.
     result = await mandatory.check(provider, None, [LINE], time_limit=0.05)
     assert result.sentences == [NOT_READ, OUT_OF_TIME.format(names="AbilityOne and UNICOR were")]
@@ -1309,31 +1420,30 @@ async def test_the_replies_that_settled_nothing_are_counted_for_each_rule_search
     agent_provider.replies["Mandatory source to check: GSA OS4"] = SearchResult(
         text="No reliable price found.", search_queries=["gsa advantage label printer"])
     result = await mandatory.check(agent_provider, reading, [LINE, LINE2])
-    assert result.unclear == {"gsa_os4": 0, "csp": 0, "abilityone": 2, "unicor": 0}
-    assert result.answered == {"gsa_os4": 2, "csp": 2, "abilityone": 2, "unicor": 2}
+    assert result.unclear == {"gsa_os4": 0, "abilityone": 2, "unicor": 0}
+    assert result.answered == {"gsa_os4": 2, "abilityone": 2, "unicor": 2}
     # A search that failed or did not finish is not an unclear reply: it did not come back.
     agent_provider.replies["Mandatory source to check: AbilityOne"] = RuntimeError("down")
     result = await mandatory.check(agent_provider, reading, [LINE, LINE2])
     assert (result.unclear["abilityone"], result.answered["abilityone"]) == (0, 0)
     result = await mandatory.check(agent_provider, reading, [LINE], time_limit=0)
-    assert result.unclear == {"gsa_os4": 0, "csp": 0, "abilityone": 0, "unicor": 0}
+    assert result.unclear == {"gsa_os4": 0, "abilityone": 0, "unicor": 0}
     assert (await mandatory.check(agent_provider, reading, [])).unclear == {}
 
 
 # ── a name is its words side by side, not across a full stop, a slash or a bracket ──
 
-CSP = mandatory.RULES_BY_KEY["csp"]
 GSA_OS4 = mandatory.RULES_BY_KEY["gsa_os4"]
 
 
 @pytest.mark.parametrize(("rule", "query"), [
-    # "Enterprises" as a common noun after the acronym, in the next sentence or beyond a bracket or a slash.
-    (CSP, "is a CSP. Enterprises buying laptops"),
-    (CSP, "content security policy (CSP) enterprises laptop price"),
-    (CSP, "cloud CSP/enterprises pricing"),
-    (CSP, "which CSP? Enterprises compared"), (CSP, "CSP: enterprises and laptops"),
-    (CSP, "csp, enterprises, laptops"), (CSP, "csp; enterprises"), (CSP, "csp [enterprises] laptop"),
-    (CSP, "csp (enterprises laptop)"), (CSP, "csp\\enterprises"), (CSP, "csp | enterprises"),
+    # "Advantage" as a common noun after the acronym, in the next sentence or beyond a bracket or a slash.
+    (GSA_OS4, "is a GSA. Advantage buying paper"),
+    (GSA_OS4, "general services administration (GSA) advantage paper price"),
+    (GSA_OS4, "cloud GSA/advantage pricing"),
+    (GSA_OS4, "which GSA? Advantage compared"), (GSA_OS4, "GSA: advantage and paper"),
+    (GSA_OS4, "gsa, advantage, paper"), (GSA_OS4, "gsa; advantage"), (GSA_OS4, "gsa [advantage] paper"),
+    (GSA_OS4, "gsa (advantage paper)"), (GSA_OS4, "gsa\\advantage"), (GSA_OS4, "gsa | advantage"),
     (GSA_OS4, "paper from GSA. Advantage of buying in bulk"), (GSA_OS4, "the GSA (advantage card) paper"),
 ])
 def test_words_parted_by_the_end_of_a_sentence_a_slash_or_a_bracket_are_not_a_source_s_name(
@@ -1342,10 +1452,10 @@ def test_words_parted_by_the_end_of_a_sentence_a_slash_or_a_bracket_are_not_a_so
 
 
 @pytest.mark.parametrize(("rule", "query"), [
-    (CSP, "CSP Enterprises Dell laptop"), (CSP, "csp-enterprises laptop"), (CSP, '"CSP Enterprises" laptop'),
-    (CSP, "(CSP Enterprises) laptop"), (CSP, "laptop, CSP Enterprises."), (CSP, "laptop/CSP Enterprises"),
-    (CSP, "laptop. CSP Enterprises: price"), (CSP, "cspenterprises laptop"), (CSP, "shop.cspenterprises.com"),
-    (CSP, "cspenterprises.com."), (CSP, "cspenterprises.com:8443/x"), (CSP, "https://www.cspenterprises.com/shop"),
+    (GSA_OS4, "GSA Advantage copy paper"), (GSA_OS4, "gsa-advantage paper"), (GSA_OS4, '"GSA Advantage" paper'),
+    (GSA_OS4, "(GSA Advantage) paper"), (GSA_OS4, "paper, GSA Advantage."), (GSA_OS4, "paper/GSA Advantage"),
+    (GSA_OS4, "paper. GSA Advantage: price"), (GSA_OS4, "gsaadvantage paper"), (GSA_OS4, "shop.gsaadvantage.gov"),
+    (GSA_OS4, "gsaadvantage.gov."), (GSA_OS4, "gsaadvantage.gov:8443/x"), (GSA_OS4, "https://www.gsaadvantage.gov/shop"),
     (GSA_OS4, "GSA Advantage! copy paper"), (GSA_OS4, "paper gsa-advantage"), (GSA_OS4, "paper (GSA OS4)"),
 ])
 def test_a_name_written_whole_still_names_its_source_whatever_stands_around_it(
@@ -1354,29 +1464,29 @@ def test_a_name_written_whole_still_names_its_source_whatever_stands_around_it(
 
 
 @pytest.mark.parametrize("query", [
-    "CSP laptop price", "csp", "cloud service provider CSP price", "content security policy csp",
-    "cspenterprises.com.evil.com dell", "cspenterprises.co laptop", "evil.com/cspenterprises.com",
-    "cspenterprises.com@evil.com", "xn--cspenterprises-abc.com", "-cspenterprises.com laptop",
-    "NOT CSP Enterprises laptop", "cspenterprises.com-evil.net", "cspenterprises.com_evil.com",
-    "csp enterprise laptop", "cspenterprises.com%2eevil.com",
+    "GSA paper price", "gsa", "general services GSA price", "general services administration gsa",
+    "gsaadvantage.gov.evil.com dell", "gsaadvantage.com paper", "evil.com/gsaadvantage.gov",
+    "gsaadvantage.gov@evil.com", "xn--gsaadvantage-abc.com", "-gsaadvantage.gov paper",
+    "NOT GSA Advantage paper", "gsaadvantage.gov-evil.net", "gsaadvantage.gov_evil.com",
+    "gsa advantages paper", "gsaadvantage.gov%2eevil.com",
 ])
-def test_the_acronym_alone_or_a_site_that_only_looks_like_it_does_not_name_csp_enterprises(query: str) -> None:
-    assert mandatory._query_names(CSP, query) is False
+def test_the_acronym_alone_or_a_site_that_only_looks_like_it_does_not_name_gsa_advantage(query: str) -> None:
+    assert mandatory._query_names(GSA_OS4, query) is False
 
 
 @pytest.mark.parametrize(("link", "kept"), [
-    ("https://cspenterprises.com/p/1", True), ("https://www.cspenterprises.com/p/1", True),
-    ("https://shop.cspenterprises.com./p", True), ("https://cspenterprises.com:8443/p", True),
-    ("https://cspenterprises.com.evil.com/p", False), ("https://cspenterprises.com@evil.com/p", False),
-    ("https://evilcspenterprises.com/p", False), ("https://cspenterprises.co/p", False),
-    ("https://xn--cspenterprises-9za.com/p", False), ("https://cspenterprises.com:x/p", False),
-    ("https://cspenterprises.com../p", False),
+    ("https://gsaadvantage.gov/p/1", True), ("https://www.gsaadvantage.gov/p/1", True),
+    ("https://shop.gsaadvantage.gov./p", True), ("https://gsaadvantage.gov:8443/p", True),
+    ("https://gsaadvantage.gov.evil.com/p", False), ("https://gsaadvantage.gov@evil.com/p", False),
+    ("https://evilgsaadvantage.gov/p", False), ("https://gsaadvantage.com/p", False),
+    ("https://xn--gsaadvantage-9za.com/p", False), ("https://gsaadvantage.gov:x/p", False),
+    ("https://gsaadvantage.gov../p", False),
     # An address with a name before an "@", or a "\" that a browser reads as "/", is nobody's.
-    ("https://evil.com\\@cspenterprises.com/p", False), ("https://user:pw@cspenterprises.com/p", False),
-    ("https://evil.com%2F@cspenterprises.com/p", False),
+    ("https://evil.com\\@gsaadvantage.gov/p", False), ("https://user:pw@gsaadvantage.gov/p", False),
+    ("https://evil.com%2F@gsaadvantage.gov/p", False),
 ])
-def test_a_price_counts_for_csp_enterprises_only_at_an_address_on_its_own_site(link: str, kept: bool) -> None:
-    assert (mandatory._reference(CSP, link) is not None) is kept
+def test_a_price_counts_for_gsa_advantage_only_at_an_address_on_its_own_site(link: str, kept: bool) -> None:
+    assert (mandatory._reference(GSA_OS4, link) is not None) is kept
 
 
 # ── the prompt says which site is the source's ──────────────────────────────

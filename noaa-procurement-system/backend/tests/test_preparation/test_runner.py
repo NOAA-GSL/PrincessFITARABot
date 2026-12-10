@@ -60,7 +60,8 @@ CARD_FORMS_IT = sorted([*CARD_FORMS, "fill_section_508"])
 ABILITYONE, UNICOR, CSP = (mandatory.RULES_BY_KEY[key] for key in ("abilityone", "unicor", "csp"))
 NO_PRICE_ON_UNICOR = mandatory.outcome_sentence("UNICOR", 1, 0)
 NO_PRICE_ON_ABILITYONE = mandatory.outcome_sentence("AbilityOne", 1, 0)
-NO_PRICE_ON_CSP = mandatory.outcome_sentence("CSP Enterprises", 1, 0)
+# CSP Enterprises is not searched for: for IT hardware the requestor is sent to its ordering portal.
+CSP_ON_ITS_PORTAL = mandatory.not_searchable_sentence(CSP)
 
 
 def searched_and_found_nothing(name: str) -> SearchResult:
@@ -69,13 +70,13 @@ def searched_and_found_nothing(name: str) -> SearchResult:
 
 
 def mandatory_replies(provider: FakeAgentProvider, **found: SearchResult | Exception) -> None:
-    """Script the four mandatory sources: nothing found, unless ``found`` gives a reply.
+    """Script the mandatory sources that are searched for: nothing found, unless ``found`` gives a reply.
 
     Set before any item's needle: a mandatory-source prompt holds the item
     too, and the first needle that matches a prompt answers it.
     """
-    for key, name in (("gsa_os4", "GSA OS4"), ("csp", "CSP Enterprises"), ("abilityone", "AbilityOne"),
-                      ("unicor", "UNICOR")):
+    assert set(found) <= {"gsa_os4", "abilityone", "unicor"}, "CSP Enterprises is not searched for"
+    for key, name in (("gsa_os4", "GSA OS4"), ("abilityone", "AbilityOne"), ("unicor", "UNICOR")):
         said = mandatory.RULES_BY_KEY[key].said
         provider.replies[f"Mandatory source to check: {name}"] = found.get(key, searched_and_found_nothing(said))
 
@@ -247,7 +248,7 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     statement = (
         "3 sources with a website priced the item, from $389.00 to $412.50. "
         "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
-        f"{NO_PRICE_ON_CSP} AbilityOne lists the item with a price (checked by web search). {unicor_sentence}"
+        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). {unicor_sentence}"
     )
     assert result["answers"] == {
         "purchase_kind": "Supplies", "is_it": "Yes", "sec508": "Yes", "is_property": "No", "extra_approvals": [],
@@ -273,10 +274,17 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
         {"title": "CDW-G (cdwg.com)", "url": "https://cdwg.com/"},
         {"title": "AbilityOne (abilityone.gov)", "url": "https://abilityone.gov/"},
     ]
-    # The purchase is IT hardware, so CSP Enterprises was searched for too. Its search and the one for
-    # UNICOR found no price: both are said.
-    assert result["flags"] == [{"kind": "note", "text": NO_PRICE_ON_CSP}, {"kind": "note", "text": unicor_sentence}]
-    assert sum("Mandatory source to check: CSP Enterprises" in prompt for prompt in preparing.prompts) == 1
+    # The purchase is IT hardware, so CSP Enterprises applies. It is not searched for: the requestor is sent
+    # to its ordering portal, as the workflow app shows it, a note among the flags. The search for UNICOR
+    # found no price, and that is said.
+    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence}]
+    assert CSP_ON_ITS_PORTAL == (
+        "CSP Enterprises was not searched for: its prices are on its ordering portal behind a sign-in "
+        "(https://doc.csporders.com/), which a web search cannot see. Check the price there or use a CSP "
+        "Enterprises quote, and have CSP Enterprises confirm the price before ordering.")
+    assert len(CSP_ON_ITS_PORTAL) <= runner.MAX_FLAG_TEXT
+    assert not any("CSP" in prompt or "csp" in prompt for prompt in preparing.prompts)
+    assert "cspenterprises" not in json.dumps(result)
     assert [(s.step, s.outcome) for s in prep.steps] == [
         ("itemise", "ok"), ("read", "ok"), ("research", "ok"), ("mandatory", "ok"),
         ("vendor", "ok"), ("reasonable", "ok"), ("forms", "ok")]
@@ -438,7 +446,7 @@ async def test_nothing_found(ready_to_run: Path, preparing: FakeAgentProvider, f
     assert prep.result["sources"] == []
     assert notes(prep) == [
         runner.NO_PRICE.format(item="Thermal label printer"),
-        "CSP Enterprises could not be confirmed either way by web search; check CSP Enterprises directly.",
+        CSP_ON_ITS_PORTAL,
         "AbilityOne could not be confirmed either way by web search; check AbilityOne directly.",
         "UNICOR could not be confirmed either way by web search; check UNICOR directly.",
         runner.NO_STATEMENT, runner.NO_PACKAGE,
@@ -617,62 +625,96 @@ async def test_a_research_price_on_a_mandatory_sources_site_is_reconciled_with_w
         "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced the item. "
         "The price research found a price on unicor.gov; the mandatory-source check of UNICOR did not find it, "
         "so unicor.gov is not treated as a mandatory source here. Check UNICOR directly. "
-        f"{NO_PRICE_ON_CSP} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
+        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
 
 
-async def test_csp_enterprises_found_with_a_price_is_a_mandatory_source_like_the_others(
+async def test_unicor_found_with_a_price_is_a_mandatory_source_like_the_others(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
     preparing.json_replies[itemise.ITEMISE_TASK] = ITEMS_REPLY
     preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
-    mandatory_replies(preparing, csp=grounded_reply(("CSP Enterprises", "cspenterprises.com", 405.0)))
+    mandatory_replies(preparing, unicor=grounded_reply(("UNICOR", "unicor.gov", 405.0)))
     preparing.replies["Thermal label printer"] = grounded_reply(("CDW-G", "cdwg.com", 412.5))
     prep = await run(ready_to_run)
     answers = prep.result["answers"]
     assert answers["price_sources"] == [
         {"source": "CDW-G (cdwg.com)", "type": "Open market", "price": "412.50",
          "link": "https://cdwg.com/", "chosen": ""},
-        {"source": "CSP Enterprises (cspenterprises.com)", "type": "Mandatory source", "price": "405.00",
-         "link": "https://cspenterprises.com/", "chosen": "Yes"},
+        {"source": "UNICOR (unicor.gov)", "type": "Mandatory source", "price": "405.00",
+         "link": "https://unicor.gov/", "chosen": "Yes"},
     ]
-    assert answers["vendor_website"] == "https://cspenterprises.com/"
+    assert answers["vendor_website"] == "https://unicor.gov/"
     assert answers["price_reasonable"] == (
         "2 sources with a website priced the item, from $405.00 to $412.50. "
-        "CSP Enterprises (cspenterprises.com) at $405.00 is suggested because it is a mandatory source. "
-        "CSP Enterprises lists the item with a price (checked by web search). "
-        f"{NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
-    assert notes(prep) == [NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
-    assert {"title": "CSP Enterprises (cspenterprises.com)", "url": "https://cspenterprises.com/"} in prep.result["sources"]
+        "UNICOR (unicor.gov) at $405.00 is suggested because it is a mandatory source. "
+        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} "
+        "UNICOR lists the item with a price (checked by web search).")
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE]
+    assert {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/"} in prep.result["sources"]
 
 
-async def test_a_research_price_on_csp_enterprises_site_is_not_its_check_finding_it(
+async def test_a_research_price_on_abilityone_s_site_is_not_its_check_finding_it(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
     preparing.json_replies[itemise.ITEMISE_TASK] = ITEMS_REPLY
     preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
-    # The check's reply for CSP Enterprises settled nothing; the research found a price on its site.
-    mandatory_replies(preparing, csp=SearchResult(text="It may be sold there."))
-    preparing.replies["Thermal label printer"] = grounded_reply(("CSP Enterprises", "cspenterprises.com", 250.0))
+    # The check's reply for AbilityOne settled nothing; the research found a price on its site.
+    mandatory_replies(preparing, abilityone=SearchResult(text="It may be sold there."))
+    preparing.replies["Thermal label printer"] = grounded_reply(("AbilityOne", "abilityone.gov", 250.0))
+    prep = await run(ready_to_run)
+    answers = prep.result["answers"]
+    assert answers["price_sources"] == [
+        {"source": "AbilityOne (abilityone.gov)", "type": "Open market", "price": "250.00",
+         "link": "https://abilityone.gov/", "chosen": "Yes"}]
+    unclear = "AbilityOne could not be confirmed either way by web search; check AbilityOne directly."
+    assert answers["price_reasonable"] == (
+        "One source with a website priced the item: AbilityOne (abilityone.gov), $250.00. "
+        "AbilityOne (abilityone.gov) is suggested because it is the only source with a website that "
+        "priced the item. The price research found a price on abilityone.gov; the mandatory-source check of "
+        "AbilityOne did not confirm it, so abilityone.gov is not treated as a mandatory source here. "
+        f"Check AbilityOne directly. {CSP_ON_ITS_PORTAL} {unclear} {NO_PRICE_ON_UNICOR}")
+    assert "does not list" not in answers["price_reasonable"]
+    assert "named AbilityOne" not in answers["price_reasonable"]
+
+
+async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_like_any_other(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    """CSP Enterprises' prices are on its ordering portal; cspenterprises.com is not where it is checked.
+
+    So nothing is said of a check of CSP Enterprises that found, did not
+    find or did not confirm that price: there was no such check. The row is
+    an open-market one, suggested or not as any other is, and the statement
+    still sends the requestor to the portal and to CSP for the price.
+    """
+    preparing.json_replies[itemise.ITEMISE_TASK] = ITEMS_REPLY
+    preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = grounded_reply(
+        ("CSP Enterprises", "cspenterprises.com", 250.0), ("CDW-G", "cdwg.com", 412.5))
     prep = await run(ready_to_run)
     answers = prep.result["answers"]
     assert answers["price_sources"] == [
         {"source": "CSP Enterprises (cspenterprises.com)", "type": "Open market", "price": "250.00",
-         "link": "https://cspenterprises.com/", "chosen": "Yes"}]
-    unclear = "CSP Enterprises could not be confirmed either way by web search; check CSP Enterprises directly."
+         "link": "https://cspenterprises.com/", "chosen": "Yes"},
+        {"source": "CDW-G (cdwg.com)", "type": "Open market", "price": "412.50",
+         "link": "https://cdwg.com/", "chosen": ""}]
     assert answers["price_reasonable"] == (
-        "One source with a website priced the item: CSP Enterprises (cspenterprises.com), $250.00. "
-        "CSP Enterprises (cspenterprises.com) is suggested because it is the only source with a website that "
-        "priced the item. The price research found a price on cspenterprises.com; the mandatory-source check of "
-        "CSP Enterprises did not confirm it, so cspenterprises.com is not treated as a mandatory source here. "
-        f"Check CSP Enterprises directly. {unclear} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
-    assert "does not list" not in answers["price_reasonable"]
-    assert "named CSP Enterprises" not in answers["price_reasonable"]
+        "2 sources with a website priced the item, from $250.00 to $412.50. "
+        "CSP Enterprises (cspenterprises.com) at $250.00 is suggested because it is the lowest price among the "
+        "sources with a website that priced the item. "
+        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
+    said = json.dumps(prep.result)
+    for wrong in ("mandatory-source check of CSP", "is not treated as a mandatory source", "named CSP Enterprises",
+                  "CSP Enterprises lists", "CSP Enterprises could not be", "it is a mandatory source"):
+        assert wrong not in said, wrong
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
+    assert not any("CSP" in prompt for prompt in preparing.prompts if mandatory.MANDATORY_TASK in prompt)
 
 
-async def test_csp_enterprises_is_not_searched_for_a_purchase_that_is_not_it_hardware(
+async def test_nothing_is_said_of_csp_enterprises_for_a_purchase_that_is_not_it_hardware(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
     answer_everything(preparing, NOT_IT)
     prep = await run(ready_to_run)
     assert not any("CSP" in prompt for prompt in preparing.prompts)
-    assert "CSP" not in json.dumps(prep.result)
+    assert "CSP" not in json.dumps(prep.result) and "csporders" not in json.dumps(prep.result)
 
 
 async def test_the_vendor_s_website_is_the_site_of_the_row_not_of_its_link(
@@ -796,13 +838,13 @@ async def test_a_mandatory_check_out_of_time_keeps_what_it_found_and_says_what_i
     not_checked = "UNICOR was not checked: the check ran out of time."
     # What the check had found for AbilityOne is kept, and the findings and the sentences are of one result:
     # AbilityOne is the mandatory source its sentence says it is, and UNICOR is said not to have been checked.
-    assert notes(prep) == [NO_PRICE_ON_CSP, not_checked]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market", "Mandatory source"]
     assert answers["price_reasonable"] == (
         "3 sources with a website priced the item, from $389.00 to $412.50. "
         "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
-        f"{NO_PRICE_ON_CSP} AbilityOne lists the item with a price (checked by web search). {not_checked}")
+        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). {not_checked}")
     assert "abilityone.gov" in json.dumps(prep.result["sources"])
     assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "ok")
     assert outcomes(prep)["forms"] == "ok"
@@ -828,15 +870,16 @@ async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said
     # The check was given its share of the time limit to end in by itself.
     assert len(given) == 1 and 0 < given[0] <= 4 * 0.15
     assert prep.status == "ready"
-    not_checked = "CSP Enterprises, AbilityOne and UNICOR were not checked: the check ran out of time."
-    # Whatever it had found went with it: no finding, no mandatory row, no such reason.
-    assert notes(prep) == [not_checked]
+    not_checked = "AbilityOne and UNICOR were not checked: the check ran out of time."
+    # Whatever it had found went with it: no finding, no mandatory row, no such reason. CSP Enterprises was
+    # never to be searched for: the time running out is not said of it, and its sentence is as ever.
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market"]
     assert answers["price_reasonable"] == (
         "2 sources with a website priced the item, from $389.00 to $412.50. "
         "GSA Advantage (gsaadvantage.gov) at $389.00 is suggested because it is a GSA source. "
-        f"{not_checked}")
+        f"{CSP_ON_ITS_PORTAL} {not_checked}")
     assert "abilityone" not in json.dumps(prep.result["sources"])
     assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "error:TimeoutError")
 
@@ -1386,12 +1429,17 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
     read = reading.Reading(kind="Supplies", kind_reason="r", is_it=True, is_it_reason="r", is_property=False,
                            is_property_reason="r", is_office_supplies=False, is_it_hardware=True,
                            prohibited=[], extra_approvals=[])
-    assert mandatory.not_read_sentence() not in runner._not_checked(read, "error:TimeoutError").sentences
+    stopped = runner._not_checked(read, "error:TimeoutError")
+    assert mandatory.not_read_sentence() not in stopped.sentences
+    # IT hardware: CSP Enterprises was never to be searched for, so it is not among what the time ran out on.
+    assert stopped.sentences == [CSP_ON_ITS_PORTAL,
+                                 "AbilityOne and UNICOR were not checked: the check ran out of time."]
+    assert stopped.notes == stopped.sentences and stopped.answered == {"abilityone": 0, "unicor": 0}
 
 
 def test_a_check_the_run_stopped_says_of_a_rule_with_no_site_that_it_cannot_be_searched_not_that_time_ran_out(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """No rule as shipped is without a site; one added before its site is confirmed is still said truly."""
+    """A rule with neither a site nor a portal: none is shipped, and one added before its site is confirmed is still said truly."""
     no_site = mandatory.MandatoryRule("made_up", "Made-Up Source", "a source made up for the tests", (),
                                       lambda found: True)
     monkeypatch.setattr(mandatory, "RULES", (no_site, *mandatory.RULES))

@@ -272,8 +272,10 @@ def test_a_name_a_model_wrote_cannot_add_a_claim() -> None:
 
 @pytest.mark.parametrize("sentence", [
     "UNICOR could not be confirmed either way by web search; check UNICOR directly.",
-    "CSP Enterprises could not be checked by web search; check it directly.",
-    "GSA OS4 and CSP Enterprises were not checked: the purchase could not be read.",
+    "Made-Up Source could not be checked by web search; check it directly.",
+    # CSP Enterprises on its portal, and the purchase that was not read: both hold an address, and more than one sentence.
+    mandatory.not_searchable_sentence(mandatory.RULES_BY_KEY["csp"]),
+    mandatory.not_read_sentence(),
     mandatory.outcome_sentence("GSA Advantage", 99, 31, 23, 17),
     "A sentence of some length. " * 20,
 ])

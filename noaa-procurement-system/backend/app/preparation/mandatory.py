@@ -5,6 +5,12 @@ indexed, can be found this way; a listing behind a sign-in is missed, and
 every outcome sentence says how the check was made. A price counts only when the search cites it to the source's own site.
 These prices are shown as price sources; they do not enter the estimate.
 
+A source whose prices are only behind a sign-in is not searched for at all:
+a search could only ever end "found no price". CSP Enterprises is one (its
+ordering portal, from the budget office, 2026-12-10). For such a source the
+requestor is told where its prices are and what to do, and nothing says or
+implies that a search of it was made, or failed.
+
 The sentences go into a purchase file. A search that finds no price shows
 only that the search engine gave none: the source is never said not to list
 an item. "A web search that named the source found no price for the item" is
@@ -93,8 +99,8 @@ class MandatoryRule:
     # The sites that are this source, and nothing else is: a site is never
     # taken for the source by its name. With none, the source cannot be
     # checked by web search and is not searched for: the requestor is told
-    # to check it directly. Every rule below has one; a rule added before
-    # its site is confirmed is given none.
+    # to check it directly (see ``portal``). A rule added before its site is
+    # confirmed is given none.
     sites: tuple[str, ...]
     applies: Callable[[Reading | None], bool]
     # Whether ``applies`` needs the purchase to have been read (step 2).
@@ -102,6 +108,11 @@ class MandatoryRule:
     # What the outcome sentences call what was looked at, when that is not
     # the rule's own name.
     site_name: str | None = None
+    # For a source with no site to search: the address of its ordering
+    # portal, where its prices are behind a sign-in that a web search cannot
+    # see. The requestor is sent there (not_searchable_sentence). The address
+    # is said here and nowhere else.
+    portal: str | None = None
 
     @property
     def said(self) -> str:
@@ -115,12 +126,17 @@ RULES: tuple[MandatoryRule, ...] = (
     MandatoryRule("gsa_os4", "GSA OS4",
                   "the GSA Office Supplies 4 blanket purchase agreements, sold through GSA Advantage",
                   ("gsaadvantage.gov",), _office_supplies, needs_reading=True, site_name="GSA Advantage"),
-    # The DOC enterprise source for IT hardware. Its site is
-    # https://cspenterprises.com/ and no other (from the budget office,
-    # 2026-12-10): a site that merely holds the name could be anyone's.
+    # The DOC enterprise source for IT hardware. Not searched for: its prices
+    # are on its ordering portal, behind a sign-in and not indexed, so no web
+    # search can see them (from the budget office, 2026-12-10). The portal
+    # shows a base price for monitors and peripherals, can show $0.00 for a
+    # computer that is priced by quote, and tells buyers to have CSP confirm
+    # the final price before ordering. https://cspenterprises.com/ publishes
+    # no prices and is not a site of this rule: a price the research finds
+    # there is a price on a website like any other.
     MandatoryRule("csp", "CSP Enterprises",
                   "the Department of Commerce enterprise source for IT hardware",
-                  ("cspenterprises.com",), _it_hardware, needs_reading=True),
+                  (), _it_hardware, needs_reading=True, portal="https://doc.csporders.com/"),
     # Its site is https://www.abilityone.gov/ and no other (confirmed
     # 2026-12-09): abilityone.com and abilityone.org are not taken for it.
     MandatoryRule("abilityone", "AbilityOne",
@@ -229,8 +245,20 @@ def plain_site(link: object) -> str | None:
     return site
 
 
+def _by_quote(rule: MandatoryRule) -> str:
+    """The end of both sentences that send the requestor to a source's portal."""
+    return f"use a {rule.said} quote, and have {rule.said} confirm the price before ordering."
+
+
 def not_searchable_sentence(rule: MandatoryRule) -> str:
-    """For a rule that applies and has no confirmed site to search."""
+    """For a rule that applies and has no site to search: no search was made, and what the requestor is to do.
+
+    With a portal, where the source's prices are and how to get one. It
+    says no search was made, never that one found nothing or failed.
+    """
+    if rule.portal:
+        return (f"{rule.said} was not searched for: its prices are on its ordering portal behind a sign-in "
+                f"({rule.portal}), which a web search cannot see. Check the price there or {_by_quote(rule)}")
     return f"{rule.said} could not be checked by web search; check it directly."
 
 
@@ -245,9 +273,29 @@ def out_of_time_sentence(rules: list[MandatoryRule]) -> str:
 
 
 def not_read_sentence() -> str:
-    """For the rules that could not be decided because the purchase was not read."""
-    names = [rule.name for rule in RULES if rule.needs_reading]
-    return f"{' and '.join(names)} were not checked: the purchase could not be read."
+    """For the rules that could not be decided because the purchase was not read.
+
+    A rule that would have been searched for "was not checked". One that is
+    never searched for is not said to be that, as if a reading would have had
+    it checked: whether it applies "was not decided", and when it has a
+    portal the requestor is told what to do if it does apply.
+    """
+    undecided = [rule for rule in RULES if rule.needs_reading]
+    searched = [rule.name for rule in undecided if rule.sites]
+    others = [rule for rule in undecided if not rule.sites]
+    said = []
+    if searched:
+        said.append(f"{_listed(searched)} {'was' if len(searched) == 1 else 'were'} not checked")
+    if others:
+        said.append(f"whether {_listed([rule.name for rule in others])} "
+                    f"{'applies' if len(others) == 1 else 'apply'} was not decided")
+    sentence = ", and ".join(said) + ": the purchase could not be read."
+    sentence = sentence[0].upper() + sentence[1:]
+    for rule in others:
+        if rule.portal:
+            sentence += (f" {rule.name} is {rule.about}; if it applies, check the price on its ordering portal "
+                         f"behind a sign-in ({rule.portal}) or {_by_quote(rule)}")
+    return sentence
 
 
 def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
@@ -297,8 +345,8 @@ _LEFT_OUT_AFTER = frozenset({"not", "without", "except", "excluding", "minus"})
 _AROUND_A_WORD = "\"().,;!"
 # One word of a query as its words (see _words) and what stands between and around them.
 _PIECES = re.compile(r"[a-z0-9]+|[^a-z0-9]+")
-# What parts the words on either side of it, so that they are not one name: "a CSP.
-# Enterprises buying", "(CSP) enterprises", "CSP/enterprises". A hyphen or a quote
+# What parts the words on either side of it, so that they are not one name: "from GSA.
+# Advantage of buying", "(GSA) advantage", "GSA/advantage". A hyphen or a quote
 # does not: "gsa-advantage", '"GSA Advantage"'.
 _PARTS_WORDS = frozenset(".,;:!?/\\|()[]{}<>")
 
@@ -344,8 +392,8 @@ def _query_names(rule: MandatoryRule, query: str) -> bool:
     cor", "ability one touch"). What is left out is one word, or all that
     its quotes or brackets hold; the words on either side of it are not a
     name together. Nor are words with the end of a sentence, a slash or a
-    bracket between them ("is a CSP. Enterprises buying", "(CSP)
-    enterprises", "CSP/enterprises"): a hyphen or a quote joins, those part.
+    bracket between them ("from GSA. Advantage of buying", "(GSA)
+    advantage", "GSA/advantage"): a hyphen or a quote joins, those part.
     """
     forms = _written_forms(rule)
     run: list[str] = []
