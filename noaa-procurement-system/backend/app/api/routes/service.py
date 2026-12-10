@@ -42,7 +42,7 @@ from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
 from app.models import IntakeData
 from app.models.package import PackageStatus
-from app.models.text import TextBody
+from app.models.text import TextBody, pasted
 from app.preparation import store as preparation_store
 from app.sourcing import store as sourcing_store
 
@@ -56,7 +56,7 @@ EMAIL = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
 # An owner's address is compared with what the sign-in proxy sends and is shown on
 # pages: visible ASCII only (no look-alike letters, no invisible characters), no quote.
 EMAIL_TEXT = re.compile(r"[!#-~]+")
-# Tab and line feed are ordinary in typed text; no other control character is.
+# What a name may not hold once it has been cleaned (``pasted``): of these, only a carriage return is left by then.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 MAX_BODY = 64 * 1024
 # Visible ASCII without the backslash: no spaces, line breaks or other control characters.
@@ -195,6 +195,16 @@ class ServiceIntake(TextBody):
     @field_validator("procurement_name")
     @classmethod
     def _name(cls, value: str) -> str:
+        """The name as it is kept: as typed, and not trimmed.
+
+        The workflow app posts a request's title here before it asks for a
+        preparation, and a title may be pasted: a control character nobody
+        typed is taken as one space, by the rule for the title and the
+        reason of a preparation (``pasted``), so a name of nothing else is
+        refused as empty. A tab and a line feed stay; a carriage return is
+        refused, as it always was here.
+        """
+        value = pasted(value)
         if not value.strip():
             raise ValueError("A name is needed.")
         if CONTROL.search(value):

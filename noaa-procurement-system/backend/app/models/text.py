@@ -5,11 +5,26 @@ string that cannot be encoded: it could be stored (the JSON written to disk
 escapes it again) but never sent back, so every answer that included it
 would fail. Bodies are refused before anything is stored instead.
 """
+import unicodedata
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, model_validator
 
 CANNOT_BE_STORED = "Text that is not valid Unicode cannot be used."
+# Line breaks and tabs are ordinary in typed text; no other control character is: see ``pasted``.
+TYPED = frozenset("\t\n\r")
+
+
+def pasted(value: str) -> str:
+    """Text a person typed or pasted, with each control character nobody types taken as one space.
+
+    Text pasted from a document can hold one (a vertical tab, a form feed,
+    U+0085): the person meant a gap. Every character of the Unicode
+    category Cc but the tab, the line feed and the carriage return. Nothing
+    is trimmed or run together here, and the text keeps its length: whoever
+    takes the text does this first, then looks whether it is empty or too long.
+    """
+    return "".join(" " if unicodedata.category(char) == "Cc" and char not in TYPED else char for char in value)
 
 
 def storable(value: object) -> bool:

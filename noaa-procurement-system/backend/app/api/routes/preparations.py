@@ -22,7 +22,6 @@ import asyncio
 import logging
 import math
 import re
-import unicodedata
 from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -50,7 +49,7 @@ from app.api.routes.service import (
     require_service,
 )
 from app.config import Settings, get_settings
-from app.models.text import TextBody
+from app.models.text import TextBody, pasted
 from app.preparation import runner, store
 from app.preparation.models import MAX_TEXT_LENGTH, Brief, Preparation, money, now_iso
 
@@ -70,8 +69,6 @@ NOT_AN_AMOUNT = "An amount in US dollars that is not negative, for example 420 o
 # An amount as the workflow app takes one typed: an optional "$", digits (thousands may
 # be marked with commas) and an optional decimal part. ".50" and "3200." are amounts too.
 AMOUNT = re.compile(r"\s*(?:\$\s*)?(?:([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]*))?|\.([0-9]+))\s*")
-# Line breaks and tabs are ordinary in typed text; no other control character is: see ``_typed``.
-TYPED = frozenset("\t\n\r")
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_LABEL_LENGTH)]
 
@@ -110,11 +107,11 @@ class PreparationRequest(TextBody):
 
         Text pasted from a document can hold a control character that
         nobody typed (a vertical tab, a form feed, U+0085): each is taken
-        as one space, before the text is trimmed and counted, so that
-        text of nothing else is still refused as empty.
+        as one space (``pasted``, as in an intake's name), before the text
+        is trimmed and counted, so that text of nothing else is still
+        refused as empty.
         """
-        value = "".join(" " if unicodedata.category(char) == "Cc" and char not in TYPED else char for char in value)
-        value = value.strip()
+        value = pasted(value).strip()
         if not value:
             raise ValueError("Required.")
         if len(value) > MAX_TEXT_LENGTH:

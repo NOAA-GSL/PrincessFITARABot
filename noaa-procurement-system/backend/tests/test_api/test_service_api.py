@@ -1031,9 +1031,52 @@ def test_ordinary_owner_addresses_are_still_accepted(client: TestClient, on: Non
     assert json.loads((temp_output_dir / INTAKE_FILE).read_text())["owner_email"] == owner.strip().lower()
 
 
-@pytest.mark.parametrize("name", ["Lap\x00tops", "\x1b[31mLaptops", "Laptops\x7f", "Lap\rtops", "Lap\r\ntops", "\x08Laptops",
-                                  "Lap\x0btops", "Lap\x0ctops", "Lap\x1ftops", "Lap\x01tops"])
-def test_a_name_with_control_characters_is_422(client: TestClient, on: None, temp_output_dir: Path, name: str) -> None:
+# Every control character but the three that are ordinary in typed text: tab, line feed, carriage return.
+STRAY = [chr(code) for code in (*range(0x00, 0x09), 0x0b, 0x0c, *range(0x0e, 0x20), *range(0x7f, 0xa0))]
+
+
+@pytest.mark.parametrize("stray", STRAY, ids=[f"U+{ord(stray):04X}" for stray in STRAY])
+def test_a_stray_control_character_in_a_pasted_name_is_taken_as_one_space(
+        client: TestClient, on: None, temp_output_dir: Path, stray: str) -> None:
+    """The workflow app posts the intake before it asks for a preparation: a pasted title is not refused here either."""
+    r = client.post("/api/service/intakes", json={**NEW, "procurement_name": f"Lap{stray}tops{stray}{stray}x"},
+                    headers=TOKEN)
+    assert r.status_code == 200
+    stored = json.loads((temp_output_dir / INTAKE_FILE).read_text())
+    assert stored["procurement_name"] == "Lap tops  x"
+
+
+def test_the_stray_control_characters_of_a_name_are_those_of_a_title_and_a_reason() -> None:
+    import unicodedata
+
+    from app.api.routes.preparations import PreparationRequest
+    from app.api.routes.service import ServiceIntake
+    from app.models.text import pasted
+
+    assert STRAY == [chr(code) for code in range(0x110000)
+                     if unicodedata.category(chr(code)) == "Cc" and chr(code) not in "\t\n\r"]
+    text = "".join(map(chr, range(0x3000)))
+    assert pasted(text) == "".join(" " if char in STRAY else char for char in text)
+    # One rule, said once: the name and the title and reason of a preparation are cleaned by it.
+    body = {"external_ref": "PROC-2026-0001", "owner_email": "ann@noaa.gov", "what": "a\x0bb", "why": "c\x85d",
+            "estimated_cost": 1, "purchase_path": "micropurchase"}
+    taken = PreparationRequest.model_validate(body)
+    assert (taken.what, taken.why) == ("a b", "c d")
+    assert ServiceIntake.model_validate({**NEW, "procurement_name": "a\x0bb\x85"}).procurement_name == "a b "
+
+
+@pytest.mark.parametrize("name", ["\x0b", "\x00\x1b\x7f", " \x85 ", "\x0c\t\n"])
+def test_a_name_of_nothing_but_stray_control_characters_is_still_refused_as_empty(
+        client: TestClient, on: None, temp_output_dir: Path, name: str) -> None:
+    r = client.post("/api/service/intakes", json={**NEW, "procurement_name": name}, headers=TOKEN)
+    assert r.status_code == 422 and "A name is needed." in r.text
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+@pytest.mark.parametrize("name", ["Lap\rtops", "Lap\r\ntops", "Lap\x0btops\r", "x" * 2000 + "\x0b"])
+def test_a_name_with_a_carriage_return_or_over_its_length_is_422_as_before(
+        client: TestClient, on: None, temp_output_dir: Path, name: str) -> None:
+    """A stray character is a character of the name still: it is counted, and the name is not trimmed."""
     r = client.post("/api/service/intakes", json={**NEW, "procurement_name": name}, headers=TOKEN)
     assert r.status_code == 422
     assert not list((temp_output_dir / "sessions").iterdir())
