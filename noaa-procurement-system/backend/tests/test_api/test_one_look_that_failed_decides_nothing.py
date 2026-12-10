@@ -147,6 +147,25 @@ def test_a_folder_that_went_while_its_age_was_told_is_gone_not_one_that_cannot_b
     assert packages.sweep_building(out) == 1 and not left.exists()
 
 
+def test_a_dot_name_that_went_since_it_was_listed_is_not_published_and_one_that_cannot_be_looked_at_stops_it(
+    out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A PDF conversion removes its own folder as it ends, perhaps between the listing and the look at it."""
+    staging = out / "packages" / ".building" / "pkg-PROC-1-now"
+    (staging / ".pdf-left").mkdir(parents=True)
+    (staging / ".pdf-going").mkdir()
+    for name in ("IGCE.xlsx", ".hidden.pdf", "package.json"):
+        (staging / name).write_bytes(b"built")
+    for gone in (FileNotFoundError(2, "gone"), NotADirectoryError(20, "a file now")):
+        fault = faults.fail(monkeypatch, "lstat", lambda p: p == staging / ".pdf-going", error=lambda gone=gone: gone)
+        assert sorted(entry.name for entry in packages._to_publish(staging)) == [".hidden.pdf", "IGCE.xlsx"]
+        assert fault.calls == 1
+        fault.over()
+    faults.fail(monkeypatch, "lstat", lambda p: p == staging / ".pdf-going")
+    with pytest.raises(OSError, match="Input/output error"):
+        packages._to_publish(staging)
+
+
 # ── B-R7: where a document's address really leads ───────────────────────────
 
 @pytest.fixture
