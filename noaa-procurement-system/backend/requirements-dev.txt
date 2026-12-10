@@ -34,7 +34,7 @@ click==8.5.1
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-coverage==7.17.2
+coverage==7.18.0
     # via pytest-cov
 cryptography==50.0.2
     # via google-auth
@@ -80,7 +80,7 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-librt==0.16.0 ; platform_python_implementation != 'PyPy'
+librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 lxml==6.2.1
     # via python-docx
@@ -161,7 +161,7 @@ pytest==9.2.0
     #   noaa-procurement-backend (pyproject.toml)
     #   pytest-asyncio
     #   pytest-cov
-pytest-asyncio==1.4.1.post1
+pytest-asyncio==1.5.0
     # via noaa-procurement-backend (pyproject.toml)
 pytest-cov==7.1.0
     # via noaa-procurement-backend (pyproject.toml)
@@ -185,7 +185,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.17.4
+ruff==0.17.6
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.3
     # via boto3
