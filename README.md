@@ -282,10 +282,15 @@ in them:
 - `.replaced` holds packages that were moved aside: when a requisition number
   comes to belong to someone else and they generate a package, the earlier
   owner's package is moved here (`pkg-<number>-<time>`) instead of being
-  deleted, since it may be their only copy. Of each package only the copy
-  moved here last is kept: earlier copies of the same package are removed at
-  the next move and at startup. An administrator reviews what remains and
-  cleans it by hand.
+  deleted, since it may be their only copy. Only one copy is kept for each
+  requisition number: the one moved here last, whoever it was made for. So
+  when a number changes hands more than once, an earlier owner's copy is
+  removed when a later one is moved aside: after Ann, Bob and Carol have
+  each generated a package under the same number, Bob's is the copy kept
+  here and Ann's is gone. Start-up removes older copies too: of each number
+  it leaves the copy whose name gives the latest time. An administrator
+  reviews what remains and cleans it by hand; a copy that must outlast the
+  next one has to be taken out of `.replaced` before then.
 
 A package that is ready stays the package while it is generated again. Its
 record (`package.json`) and documents are not touched until the new ones are
@@ -377,6 +382,19 @@ error of the disk or the share is an error, on every version of Python: the
 wizard's package, ZIP and file addresses answer HTTP 503 instead of "not
 found", start-up leaves the package's record as it is, and a generation that
 fails while the earlier record cannot be read does not write `failed` over it.
+The same holds for an intake, its estimate, its sourcing checks and a quote:
+whether one is there, and whether a number or a name is free, is asked of the
+filesystem, and when that look or the reading of the intake or the quote
+fails, the request ends with HTTP 503 and can be sent again as it is.
+Creating, changing and removing an intake or a quote look first: nothing has
+been written or removed then. (A stored estimate or sourcing file that is
+there and cannot be read, and an intake or a quote met while listing them,
+end the request as a server error, HTTP 500: an error too, never "none".)
+Two things are deliberately not errors: the package list passes over a
+package it cannot read, and what is only shown or used beside something
+else is left out when it cannot be read (the intake shown with a package; a
+linked quote's vendor and prices, so that such a quote counts as not
+analysed yet).
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to
