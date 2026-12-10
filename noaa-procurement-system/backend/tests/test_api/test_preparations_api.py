@@ -780,6 +780,27 @@ def test_a_request_whose_intake_cannot_be_brought_up_to_date_leaves_no_preparati
     assert ask(live).status_code == 202 and len(ran) == 1
 
 
+@pytest.mark.parametrize("there", [False, True], ids=["no intake yet", "an intake that is there"])
+def test_an_intake_that_cannot_be_written_just_now_is_503_and_leaves_no_preparation_waiting(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, there: bool) -> None:
+    """An error of the disk or the share, as for the preparation beside it: to be asked again, not a fault."""
+    if there:
+        assert live.post("/api/service/intakes", json=INTAKE, headers=TOKEN).status_code == 200
+    ran: list[str] = []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        ran.append(run_id)
+
+    monkeypatch.setattr(runner, "run", run)
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.routes.service.save_intake", _unreadable)
+        cannot = ask(live)
+        assert cannot.status_code == 503 and "Input/output" not in cannot.text and ran == []
+    kept = store.load(temp_output_dir, REF)
+    assert kept is None if not there else (kept.status, kept.message) == ("failed", STOPPED)
+    assert ask(live).status_code == 202 and len(ran) == 1
+
+
 def test_a_request_whose_preparation_cannot_be_written_is_503_and_the_intake_is_as_it_was(
         live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)

@@ -196,8 +196,11 @@ class _UnderWay(Exception):
 
 
 def _cannot_look(intake_id: str, error: OSError) -> HTTPException:
-    """The answer when the preparation cannot be read or written just now. By type: an error's text is not logged."""
-    logger.warning("service: the preparation of %s could not be read or written (%s)", intake_id, type(error).__name__)
+    """The answer when the preparation, or its intake, cannot be read or written just now.
+
+    By type: an error's text is not logged.
+    """
+    logger.warning("service: what is stored for %s could not be read or written (%s)", intake_id, type(error).__name__)
     return HTTPException(status_code=503, detail=CANNOT_LOOK)
 
 
@@ -239,6 +242,18 @@ def _store_pending(body: PreparationRequest, settings: Settings) -> tuple[str, A
 
     store.mutate(Path(settings.OUTPUT_DIR), body.external_ref, ask)
     return run_id, _asked_before(replaced[0])
+
+
+def _put_intake(body: PreparationRequest, settings: Settings, asked_before: AskedBefore | None = None) -> None:
+    """Make the request's intake, or bring it up to date. One that cannot be written just now is a 503.
+
+    As is whatever else of the reference cannot be removed or written on
+    the way: an error of the disk or the share, to be asked again.
+    """
+    try:
+        put_intake(body.intake(), settings, purpose=body.why, asked_before=asked_before)
+    except OSError as e:
+        raise _cannot_look(body.external_ref, e) from None
 
 
 def _accept(body: PreparationRequest, settings: Settings) -> str:
@@ -288,7 +303,7 @@ def _accept_alone(body: PreparationRequest, settings: Settings) -> str:
         if under_way:
             raise _UnderWay
         if not exists:
-            put_intake(body.intake(), settings, purpose=body.why)
+            _put_intake(body, settings)
         try:
             run_id, asked_before = _store_pending(body, settings)
         except OSError as e:
@@ -299,7 +314,7 @@ def _accept_alone(body: PreparationRequest, settings: Settings) -> str:
         raise _refused(refused) from None
     if exists:
         try:
-            put_intake(body.intake(), settings, purpose=body.why, asked_before=asked_before)
+            _put_intake(body, settings, asked_before)
         except BaseException as e:
             # No run was begun under the new id, and none will be: said at once, so that the
             # request is not left waiting for it and may be asked again.
