@@ -1,7 +1,7 @@
 """Application configuration using Pydantic Settings."""
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.models.estimate import MAX_UNIT_PRICE
@@ -77,13 +77,22 @@ class Settings(BaseSettings):
     PREPARATION_MAX_ITEMS: int = Field(default=10, ge=1)
     # The micropurchase threshold, in dollars: the most one unit may cost in a price taken from
     # a mandatory source (a larger one is not kept). The workflow app has a threshold of its own.
-    # An amount a price can be: from a cent to the most the estimate takes for one unit.
+    # An amount a price can be: from a cent to the most the estimate takes for one unit,
+    # in dollars and cents and no finer.
     MICROPURCHASE_THRESHOLD: float = Field(default=10_000, ge=0.01, le=MAX_UNIT_PRICE, allow_inf_nan=False)
 
     # File paths
     TEMPLATES_DIR: str = "/app/templates"
     UPLOAD_DIR: str = "/app/uploads"
     OUTPUT_DIR: str = "/app/output"
+
+    @field_validator("MICROPURCHASE_THRESHOLD")
+    @classmethod
+    def _in_dollars_and_cents(cls, value: float) -> float:
+        # A price is held against the threshold to the cent: a part of a cent in it is a mistake.
+        if round(value, 2) != value:
+            raise ValueError("must be an amount in dollars and cents, with no more than two decimals")
+        return value
 
     @property
     def is_production(self) -> bool:

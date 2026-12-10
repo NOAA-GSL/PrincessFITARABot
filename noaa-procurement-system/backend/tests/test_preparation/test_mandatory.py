@@ -467,6 +467,17 @@ def test_the_threshold_is_an_amount_a_price_can_be(monkeypatch) -> None:
             Settings(_env_file=None, MICROPURCHASE_THRESHOLD=no_threshold)
 
 
+def test_the_threshold_is_given_in_dollars_and_cents_and_no_finer(monkeypatch) -> None:
+    """A price is held against it to the cent: a part of a cent in it would say nothing, or be a mistake in typing."""
+    monkeypatch.delenv("MICROPURCHASE_THRESHOLD", raising=False)
+    for threshold in (10_000.5, 3_499.99, "3499.99", "10000.10", 0.1):
+        assert Settings(_env_file=None, MICROPURCHASE_THRESHOLD=threshold).MICROPURCHASE_THRESHOLD == float(threshold)
+    for no_threshold in (9_999.999, 10_000.001, 0.015, "3499.995", "10000.0001"):
+        with pytest.raises(ValidationError) as refused:
+            Settings(_env_file=None, MICROPURCHASE_THRESHOLD=no_threshold)
+        assert "dollars and cents" in str(refused.value)
+
+
 @pytest.mark.parametrize(("seen", "kept"), [
     (10_000.004, [10_000.0]),       # to the cent it is the threshold itself
     (10_000.005, []),               # ...and this is a cent over it
