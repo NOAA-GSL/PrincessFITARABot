@@ -275,7 +275,11 @@ def check_return_url(url: str | None, settings: Settings) -> None:
 
 @router.post("/intakes")
 def create_or_update(body: ServiceIntake = Depends(_body), settings: Settings = Depends(get_settings)) -> dict:
-    """Create the intake for a request, or bring an existing one's path and return link up to date."""
+    """Create the intake for a request, or bring an existing one's path and return link up to date.
+
+    And its name, while that is still the one this API wrote and the
+    title posted is a new one (see ``put_intake``).
+    """
     return put_intake(body, settings)
 
 
