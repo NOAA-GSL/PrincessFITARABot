@@ -17,6 +17,7 @@ import re
 import shutil
 import stat
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -298,11 +299,28 @@ def reference_is_an_intake(intake_id: str, owner: str, settings: Settings) -> bo
     return taken
 
 
-def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None = None) -> dict:
+@dataclass(frozen=True)
+class AskedBefore:
+    """What the preparation request before this one set in the intake. None for what cannot be known."""
+    procurement_name: str | None = None
+    purpose: str | None = None
+
+
+def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None = None,
+               asked_before: AskedBefore | None = None) -> dict:
     """What ``create_or_update`` does, for it and for a preparation (app.api.routes.preparations).
 
     ``purpose`` is what the purchase is for, as the requestor gave it for a
     preparation: it becomes the intake's when the intake has none.
+
+    ``asked_before`` is for a preparation asked for again: what the request
+    before it set. The name and the purpose of an intake that is there are
+    each judged on their own: the one that the intake still holds exactly
+    as that request set it becomes this request's, so that the forms carry
+    the title and the reason of the items they are made for. One that
+    differs in anything was changed by hand since, in the wizard, and
+    stays. So does one that request is not known to have set: without
+    ``asked_before`` nothing held is replaced.
     """
     check_return_url(body.return_url, settings)
     output_dir = Path(settings.OUTPUT_DIR)
@@ -333,6 +351,11 @@ def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None =
         held = data.get("purpose")
         if purpose and not (isinstance(held, str) and held.strip()):
             data["purpose"] = purpose
+        if asked_before is not None:
+            if asked_before.procurement_name and data.get("procurement_name") == asked_before.procurement_name:
+                data["procurement_name"] = body.procurement_name
+            if purpose and asked_before.purpose and held == asked_before.purpose:
+                data["purpose"] = purpose
 
     data["purchase_path"] = body.purchase_path
     data["return_url"] = body.return_url

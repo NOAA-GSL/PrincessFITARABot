@@ -36,6 +36,7 @@ from app.api.routes.service import (
     CANNOT_LOOK,
     NOT_FOUND,
     REF,
+    AskedBefore,
     ServiceIntake,
     _own_intake,
     a_reference,
@@ -153,13 +154,31 @@ class PreparationRequest(TextBody):
         """The intake this request is for, as ``POST /service/intakes`` takes one."""
         return ServiceIntake(
             external_ref=self.external_ref, owner_email=self.owner_email,
-            # A name is one line.
-            procurement_name=" ".join(self.what.split()),
+            procurement_name=_as_a_name(self.what),
             is_it_purchase=self.is_it_purchase, purchase_path=self.purchase_path,
             # No figure yet is no estimated value, not one of nothing.
             estimated_value=self.estimated_cost if Decimal(self.estimated_cost) else None,
             return_url=self.return_url,
         )
+
+
+def _as_a_name(what: str) -> str:
+    """What is to be bought, as an intake's name: a name is one line."""
+    return " ".join(what.split())
+
+
+def _asked_before(request: dict | None) -> AskedBefore | None:
+    """What an earlier request, as it was stored, set in the intake: its name and its purpose. Never raises.
+
+    None when there was no such request, or nothing of one was stored; a
+    part of it that is not text is not known. What is not known is not
+    judged: the intake keeps what it holds.
+    """
+    if not isinstance(request, dict):
+        return None
+    what, why = request.get("what"), request.get("why")
+    return AskedBefore(procurement_name=_as_a_name(what) if isinstance(what, str) else None,
+                       purpose=why if isinstance(why, str) else None)
 
 
 async def _body(request: Request) -> PreparationRequest:
@@ -191,23 +210,29 @@ def _is_under_way(preparation: Preparation | None, settings: Settings) -> bool:
             and not preparation.is_stale(settings.PREPARATION_TIMEOUT_SECONDS))
 
 
-def _store_pending(body: PreparationRequest, settings: Settings) -> str:
-    """Store the request as a pending preparation under a new run, and give that run's id.
+def _store_pending(body: PreparationRequest, settings: Settings) -> tuple[str, AskedBefore | None]:
+    """Store the request as a pending preparation under a new run. Gives that run's id, and what the request it replaces set.
 
     Whatever was stored is replaced: from here on an earlier run is no
     longer the preparation's own, and writes and publishes nothing more.
     Refused (``_UnderWay``) while one is under way.
+
+    The request that is replaced is read here, under the same lock and
+    before it is written over: afterwards the stored request is this one.
+    None when none was stored, or what was stored could not be read.
     """
     run_id = uuid4().hex[:12]
+    replaced: list[dict | None] = [None]
 
     def ask(current: Preparation | None) -> Preparation:
         if _is_under_way(current, settings):
             raise _UnderWay
+        replaced[0] = current.request if current is not None else None
         return Preparation(intake_id=body.external_ref, run_id=run_id, status="pending", started_at=now_iso(),
                            request=body.model_dump(mode="json"))
 
     store.mutate(Path(settings.OUTPUT_DIR), body.external_ref, ask)
-    return run_id
+    return run_id, _asked_before(replaced[0])
 
 
 def _accept(body: PreparationRequest, settings: Settings) -> str:
@@ -223,6 +248,11 @@ def _accept(body: PreparationRequest, settings: Settings) -> str:
     then works on nothing that this request changed. For a reference with
     no intake, the intake is made first: making it removes whatever
     preparation was left under the reference.
+
+    Asked again, the intake's name and its purpose become this request's
+    title and reason, each when the intake still holds exactly what the
+    request before this one set (``put_intake``): one changed by hand
+    since stays. The first request for an intake replaces neither.
     """
     output_dir, intake_id = Path(settings.OUTPUT_DIR), body.external_ref
     check_return_url(body.return_url, settings)
@@ -238,7 +268,7 @@ def _accept(body: PreparationRequest, settings: Settings) -> str:
         if not exists:
             put_intake(body.intake(), settings, purpose=body.why)
         try:
-            run_id = _store_pending(body, settings)
+            run_id, asked_before = _store_pending(body, settings)
         except OSError as e:
             raise _cannot_look(intake_id, e) from None
     except _UnderWay:
@@ -247,7 +277,7 @@ def _accept(body: PreparationRequest, settings: Settings) -> str:
         raise _refused(refused) from None
     if exists:
         try:
-            put_intake(body.intake(), settings, purpose=body.why)
+            put_intake(body.intake(), settings, purpose=body.why, asked_before=asked_before)
         except BaseException as e:
             # No run was begun under the new id, and none will be: said at once, so that the
             # request is not left waiting for it and may be asked again.
