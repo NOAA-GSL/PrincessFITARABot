@@ -70,7 +70,8 @@ router = APIRouter()
 BUILDING = ".building"
 REPLACED = ".replaced"
 # How _move_aside names a package's copy: its id, the time, and a count when that name was taken.
-ASIDE_NAME = re.compile(r"(?P<id>.+)-(?P<time>\d{8}T\d{12}Z)(?:-(?P<count>\d+))?", re.DOTALL)
+# The digits are the ten a time is written in here: no other name is a copy's, whatever else counts as a digit.
+ASIDE_NAME = re.compile(r"(?P<id>.+)-(?P<time>[0-9]{8}T[0-9]{12}Z)(?:-(?P<count>[0-9]+))?", re.DOTALL)
 # Kept in a package's folder, beside its record, from the moment a generation
 # is asked for until it has ended: which generation the package is waiting for
 # (a token), for whom, and since when. The record itself is not touched while
@@ -287,18 +288,24 @@ def _move_aside(base: Path, package_id: str) -> None:
     """Move a package out of the way to packages/.replaced/{id}-{time}, whole and unread.
 
     Called holding the package's lock. The copies of this package moved
-    there before are then removed: only the latest is kept.
+    there before are then removed: only the one moved now is kept, whatever
+    time the names of the others give (a clock that was ahead once, or
+    another replica's, names an earlier copy for a later time).
+
+    A name that cannot be looked at just now raises
+    ``identity.CannotReadError``, before anything has been moved: it is
+    not taken to be free.
     """
     aside = base / "packages" / REPLACED
     aside.mkdir(parents=True, exist_ok=True)
     stamp = _stamp()
     for attempt in itertools.count():
         target = aside / (f"{package_id}-{stamp}" + (f"-{attempt}" if attempt else ""))
-        if not os.path.lexists(target):       # never onto a copy moved here before
+        if not identity.is_taken(target):     # never onto a copy moved here before
             break
     os.rename(base / "packages" / package_id, target)
     logger.info("Package %s was made for another owner; moved aside before generating", package_id)
-    prune_replaced(base, package_id)
+    prune_replaced(base, package_id, keep=target.name)
 
 
 def _copies_aside(aside: Path, package_id: str | None = None) -> dict[str, list[str]]:
@@ -321,8 +328,14 @@ def _copies_aside(aside: Path, package_id: str | None = None) -> dict[str, list[
     return {of: [name for _, _, name in sorted(copies)] for of, copies in found.items()}
 
 
-def prune_replaced(base: Path, package_id: str) -> int:
+def prune_replaced(base: Path, package_id: str, *, keep: str | None = None) -> int:
     """Remove every copy of the package kept under packages/.replaced but the latest. Returns how many went.
+
+    ``keep`` names the copy that was moved there just now: that one is the
+    latest, and is never removed, whatever the other names say. (Should it
+    not be among the copies, nothing shows which is the latest, and
+    nothing is removed.) Without it, the latest is the one whose name
+    gives the latest time.
 
     Call holding the package's lock: nothing is then being moved there for
     this package. Only real folders directly inside a real ``.replaced``
@@ -343,7 +356,11 @@ def prune_replaced(base: Path, package_id: str) -> int:
     except OSError as e:
         logger.warning("The copies kept under %s could not be listed (%s)", REPLACED, type(e).__name__)
         return 0
-    for name in copies[:-1]:
+    if keep is None:
+        earlier = copies[:-1]
+    else:
+        earlier = [name for name in copies if name != keep] if keep in copies else []
+    for name in earlier:
         try:
             if not stat.S_ISDIR(os.lstat(aside / name).st_mode):
                 logger.warning("Under %s, an earlier copy of %s is no folder; it is left", REPLACED, package_id)

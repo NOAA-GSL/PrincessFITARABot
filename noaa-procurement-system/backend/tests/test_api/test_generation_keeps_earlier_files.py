@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from app import identity
 from app.config import get_settings
+from tests import faults
 
 ANN, BOB, ADMIN = {"X-User": "ann@noaa.gov"}, {"X-User": "bob@noaa.gov"}, {"X-User": "admin@noaa.gov"}
 SOURCE = {"source_type": "gsa_advantage", "name": "GSA Advantage",
@@ -163,6 +164,61 @@ def test_generating_twice_over_keeps_only_the_copy_moved_aside_last(
     kept = list((out / "packages" / ".replaced").iterdir())
     assert len(kept) == 1 and kept[0].name != first[0].name
     assert _record(kept[0])["owner_email"] == "bob@noaa.gov"
+
+
+def _hand_to(out: Path, owner: str) -> None:
+    """The number comes to be that person's: the intake says so from now on."""
+    path = out / "sessions" / "intake-PR-9.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "owner_email": owner}))
+
+
+def test_a_number_that_changes_hands_twice_leaves_one_copy_the_latest(
+    client: TestClient, out: Path, works: None
+) -> None:
+    """Ann, then Bob, then Carol, each with a package made for real: Ann's copy goes when Bob's is moved aside."""
+    carol = {"X-User": "carol@noaa.gov"}
+    _intake(client, out, "ann@noaa.gov", ADMIN)
+    assert _generate(client, ANN).status_code == 200
+    pkg = out / "packages" / "pkg-PR-9"
+    assert _record(pkg)["status"] == "completed" and _record(pkg)["owner_email"] == "ann@noaa.gov"
+    assert not (out / "packages" / ".replaced").exists()
+
+    _hand_to(out, "bob@noaa.gov")
+    assert _generate(client, BOB).status_code == 200
+    first = list((out / "packages" / ".replaced").iterdir())
+    assert len(first) == 1 and _record(first[0])["owner_email"] == "ann@noaa.gov"
+    assert (first[0] / "IGCE-PR-9.xlsx").read_bytes() == NEW_IGCE       # whole, with its documents
+    assert _record(pkg)["status"] == "completed" and _record(pkg)["owner_email"] == "bob@noaa.gov"
+
+    _hand_to(out, "carol@noaa.gov")
+    assert _generate(client, carol).status_code == 200
+    kept = list((out / "packages" / ".replaced").iterdir())
+    assert len(kept) == 1 and kept[0].name != first[0].name
+    assert _record(kept[0])["owner_email"] == "bob@noaa.gov" and _record(kept[0])["status"] == "completed"
+    assert (kept[0] / "IGCE-PR-9.xlsx").read_bytes() == NEW_IGCE
+    assert not first[0].exists()                                        # Ann's only copy has gone
+    assert _record(pkg)["status"] == "completed" and _record(pkg)["owner_email"] == "carol@noaa.gov"
+    assert _nothing_half_built(out)
+
+
+def test_a_place_aside_that_cannot_be_looked_at_is_not_taken_to_be_free(
+    client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The move would land on whatever is there. 503, with the earlier package where it was and nothing started."""
+    monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: None)
+    monkeypatch.setattr("app.api.routes.packages._stamp", lambda: "20261208T000000000000Z")
+    pkg = _earlier(out, owner_email="ann@noaa.gov")
+    _intake(client, out, "bob@noaa.gov", ADMIN)
+    fault = faults.fail(monkeypatch, "lstat", faults.named("pkg-PR-9-20261208T000000000000Z"))
+    answer = _generate(client, BOB)
+    assert answer.status_code == 503 and fault.calls == 1
+    fault.over()
+    assert _record(pkg)["owner_email"] == "ann@noaa.gov" and (pkg / "doc.pdf").read_bytes() == OLD_DOC
+    assert not (pkg / ".pending.json").exists()
+    assert list((out / "packages" / ".replaced").iterdir()) == []
+    # The lock was let go: the same request then goes through.
+    assert _generate(client, BOB).status_code == 200
+    assert len(list((out / "packages" / ".replaced").iterdir())) == 1
 
 
 @pytest.mark.parametrize("name", [".replaced", ".building"])

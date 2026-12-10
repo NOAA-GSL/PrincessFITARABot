@@ -114,3 +114,57 @@ def test_startup_leaves_each_package_its_latest_copy(out: Path) -> None:
     assert packages.sweep_replaced(out) == 3
     assert _names(out) == ["pkg-PR-5-20261101T000000000000Z", "pkg-PR-7-20261103T000000000000Z",
                            "pkg-PR-9-20261208T000000000000Z"]
+
+
+# ── the copy just moved aside is the latest, whatever the names already there say ──
+
+def _live(out: Path) -> Path:
+    live = out / "packages" / "pkg-PR-9"
+    live.mkdir()
+    (live / "doc.pdf").write_bytes(b"%PDF-1.4 the package that was live a moment ago")
+    return live
+
+
+def test_the_copy_just_moved_aside_is_never_the_one_removed(out: Path) -> None:
+    """A copy named for a later time was there already: the clock was ahead once, or another replica's is."""
+    live = _live(out)
+    _copy(out, "pkg-PR-9-20991231T000000000000Z")
+    _copy(out, "pkg-PR-9-20261201T000000000000Z")
+    with packages.package_lock(out, "pkg-PR-9"):
+        packages._move_aside(out, "pkg-PR-9")
+    assert not live.exists()
+    kept = _names(out)
+    assert len(kept) == 1 and kept[0] not in ("pkg-PR-9-20991231T000000000000Z", "pkg-PR-9-20261201T000000000000Z")
+    moved = out / "packages" / ".replaced" / kept[0]
+    assert (moved / "doc.pdf").read_bytes() == b"%PDF-1.4 the package that was live a moment ago"
+
+
+def test_the_copy_to_keep_stays_and_every_other_copy_of_the_package_goes(out: Path) -> None:
+    kept = _copy(out, "pkg-PR-9-20261202T000000000000Z")
+    _copy(out, "pkg-PR-9-20261201T000000000000Z")
+    _copy(out, "pkg-PR-9-20261208T000000000000Z")
+    other = _copy(out, "pkg-PR-7-20261208T000000000000Z")
+    with packages.package_lock(out, "pkg-PR-9"):
+        assert packages.prune_replaced(out, "pkg-PR-9", keep=kept.name) == 2
+    assert _names(out) == [other.name, kept.name]
+
+
+def test_a_copy_to_keep_that_is_not_there_removes_nothing(out: Path) -> None:
+    """Nothing says then which copy is the latest moved: none goes on the word of a name that is no copy's."""
+    _copy(out, "pkg-PR-9-20261201T000000000000Z")
+    _copy(out, "pkg-PR-9-20261208T000000000000Z")
+    assert packages.prune_replaced(out, "pkg-PR-9", keep="pkg-PR-9-20261209T000000000000Z") == 0
+    assert len(_names(out)) == 2
+
+
+@pytest.mark.parametrize("name", [
+    "pkg-PR-9-٢٠٢٦١٢٠١T000000000000Z",                  # digits, but not the ones a time is written in
+    "pkg-PR-9-20261201T000000000000Z-١",
+    "pkg-PR-9-２０２６１２０１T000000000000Z",
+])
+def test_a_name_whose_digits_are_not_plain_ones_is_nobodys_copy(out: Path, name: str) -> None:
+    assert packages.ASIDE_NAME.fullmatch(name) is None
+    other, real = _copy(out, name), _copy(out, "pkg-PR-9-20261208T000000000000Z")
+    assert packages.prune_replaced(out, "pkg-PR-9") == 0
+    assert packages.sweep_replaced(out) == 0
+    assert other.exists() and real.exists()
