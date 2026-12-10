@@ -284,16 +284,59 @@ def _pool(kind: str) -> ThreadPoolExecutor:
 
 
 def shut_down() -> None:
-    """End the run's worker threads. Blocks until work under way has ended; work still waiting is dropped.
+    """End the run's worker threads. Blocks until work under way has ended.
 
-    Called when the application stops, so that forms being made are
-    finished and published whole. A run that comes later starts new threads.
+    Called when the application stops (see ``stop``), so that forms being
+    made are finished and published whole. Work on the stores that was still
+    waiting is done first: it is short, and a run waiting for it would
+    otherwise be stopped where it stands, its result never stored. Forms
+    still waiting for a thread are dropped: they take long, and their run
+    says that they could not be generated. A run that comes later starts
+    new threads.
     """
     with _pools_lock:
-        pools = list(_pools.values())
+        pools = dict(_pools)
         _pools.clear()
-    for pool in pools:
-        pool.shutdown(wait=True, cancel_futures=True)
+    # Every pool is told before any is waited for: forms still waiting are
+    # dropped now, not begun while the work on the stores is being finished.
+    for kind, pool in pools.items():
+        pool.shutdown(wait=False, cancel_futures=kind == _FORMS)
+    for pool in pools.values():
+        pool.shutdown(wait=True)
+
+
+async def stop() -> None:
+    """``shut_down`` for a caller on the event loop: waits for it without holding the loop up.
+
+    On a thread of its own. Not on asyncio's default executor, where it
+    would wait its turn behind the model and search calls: a handful of hung
+    calls fill that, and the forms being made would never be waited for.
+    Raises what ``shut_down`` raises.
+    """
+    loop = asyncio.get_running_loop()
+    ended: asyncio.Future[None] = loop.create_future()
+
+    def tell(error: BaseException | None) -> None:
+        if ended.done():
+            return
+        if error is None:
+            ended.set_result(None)
+        else:
+            ended.set_exception(error)
+
+    def work() -> None:
+        error: BaseException | None = None
+        try:
+            shut_down()
+        except BaseException as e:
+            error = e
+        try:
+            loop.call_soon_threadsafe(tell, error)
+        except RuntimeError:
+            pass            # the loop is gone, and nobody is waiting
+
+    threading.Thread(target=work, name=f"{THREAD_NAME}-stop").start()
+    await ended
 
 
 async def _in_thread(fn: Callable[..., T], *args: object) -> T:

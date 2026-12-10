@@ -1,5 +1,4 @@
 """FastAPI application entry point."""
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -73,8 +72,9 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("Shutting down application")
-    # Forms a preparation is still making are finished, and its worker threads ended.
-    await asyncio.to_thread(preparation_runner.shut_down)
+    # Forms a preparation is still making are finished, and its worker threads ended: off the
+    # event loop, and not on the threads that model and search calls use.
+    await preparation_runner.stop()
 
 
 def create_app() -> FastAPI:

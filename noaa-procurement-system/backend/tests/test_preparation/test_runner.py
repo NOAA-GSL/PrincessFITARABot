@@ -1700,14 +1700,74 @@ async def test_the_run_s_threads_are_few_and_end_when_they_are_shut_down(
     assert (await run(ready_to_run, "run-4")).status == "ready" and _run_threads()
 
 
+def _on_the_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 def test_the_application_ends_the_run_s_threads_when_it_stops(temp_output_dir: Path,
                                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    ended: list[str] = []
+    ended: list[tuple[bool, str]] = []
     monkeypatch.setattr(runner, "shut_down", lambda: ended.append(
-        "on the event loop" if threading.current_thread() is threading.main_thread() else "in a thread"))
+        (_on_the_event_loop(), threading.current_thread().name)))
     with TestClient(app):
         assert ended == []
-    assert ended == ["in a thread"]
+    # Not on the event loop, which it would hold up while forms are finished; and on a thread of the run's
+    # own, not one of those that model and search calls use.
+    assert ended == [(False, "preparation-stop")]
+
+
+async def test_stopping_does_not_wait_for_the_threads_that_model_and_search_calls_use() -> None:
+    """Hung calls can fill them: ending the run's threads must not wait its turn behind those."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    busy, let_go = ThreadPoolExecutor(max_workers=1), threading.Event()
+    loop.set_default_executor(busy)
+    try:
+        hung = loop.run_in_executor(None, let_go.wait, 20)
+        done = runner._pool("store").submit(lambda: "done")
+        await asyncio.wait_for(runner.stop(), 5)
+        assert done.result(0) == "done" and _run_threads() == []
+    finally:
+        let_go.set()
+        await hung
+
+
+async def test_stopping_says_what_went_wrong_in_ending_the_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    shut_down, calls = runner.shut_down, []
+
+    def fails() -> None:
+        calls.append("called")
+        if len(calls) == 1:
+            raise RuntimeError("could not end them")
+        shut_down()
+
+    monkeypatch.setattr(runner, "shut_down", fails)
+    with pytest.raises(RuntimeError, match="could not end them"):
+        await asyncio.wait_for(runner.stop(), 5)
+
+
+def test_shutting_down_finishes_the_work_on_the_stores_that_was_waiting_and_drops_the_forms_that_were(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A result waiting to be stored is stored; forms nobody had begun are not begun while the application stops."""
+    monkeypatch.setattr(runner, "STORE_THREADS", 1)
+    monkeypatch.setattr(runner, "FORMS_THREADS", 1)
+    let_go, did = threading.Event(), []
+    under_way = [runner._pool(kind).submit(let_go.wait, 20) for kind in ("store", "forms")]
+    stored = runner._pool("store").submit(did.append, "stored")
+    built = runner._pool("forms").submit(did.append, "built")
+    stopping = threading.Thread(target=runner.shut_down, daemon=True)
+    stopping.start()
+    stopping.join(0.2)
+    assert stopping.is_alive()                          # it waits for the work under way
+    let_go.set()
+    stopping.join(10)
+    assert not stopping.is_alive() and all(job.result(0) for job in under_way)
+    assert did == ["stored"] and stored.done() and built.cancelled()
 
 
 async def test_forms_no_thread_had_taken_up_when_their_time_ran_out_are_withdrawn(
