@@ -63,6 +63,11 @@ async def lifespan(app: FastAPI):
     settled = packages.settle_unfinished(Path(settings.OUTPUT_DIR))
     if settled:
         logger.info("Recorded for %d package(s) that the last generation never finished", settled)
+    # Of a package moved aside for another owner, only the latest copy is kept.
+    pruned = packages.sweep_replaced(Path(settings.OUTPUT_DIR))
+    if pruned:
+        logger.info("Removed %d earlier cop%s of packages kept under packages/.replaced", pruned,
+                    "y" if pruned == 1 else "ies")
 
     yield
 

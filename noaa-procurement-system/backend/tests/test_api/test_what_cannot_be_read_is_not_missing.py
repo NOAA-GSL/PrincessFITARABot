@@ -101,7 +101,7 @@ def test_a_generation_that_cannot_read_its_note_publishes_nothing_and_records_no
     fault = faults.fail(monkeypatch, "open", lambda p: p == pkg / ".pending.json", armed=False)
     _armed_during(monkeypatch, fault, "_still_latest")
     assert _generate(client, ANN, "PROC-1").status_code == 200
-    assert fault.calls == 1
+    assert fault.calls == packages.NOTE_READINGS           # read again before it is given up on (B-R5)
 
     after = _snapshot(pkg)
     assert {name: content for name, content in after.items() if name != ".pending.json"} == before

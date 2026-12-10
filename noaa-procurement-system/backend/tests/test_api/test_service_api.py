@@ -2,7 +2,6 @@
 import hashlib
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pytest
@@ -1490,7 +1489,6 @@ def test_a_leftover_that_cannot_be_looked_at_once_the_lock_is_held_is_an_error_a
     assert (pkg / "igce.pdf").is_file() and not (temp_output_dir / "sessions" / "intake-PROC-2026-0001.json").exists()
 
 
-@pytest.mark.skipif(sys.version_info < (3, 13), reason="before Python 3.13, Path.resolve() itself raises on such a link")
 def test_a_listed_document_that_is_a_link_leading_round_in_a_circle_makes_the_package_not_whole(
     client: TestClient, on: None, temp_output_dir: Path
 ) -> None:

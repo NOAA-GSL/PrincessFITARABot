@@ -418,9 +418,13 @@ async def delete_intake(
     if not intake_file.exists():
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
 
+    # The preparation goes first: a run of it that is still current writes the
+    # intake and the estimate only while it holds the preparation's lock and
+    # finds itself current, so once the preparation has gone it can put no
+    # estimate back for an intake that has been removed.
+    preparation_store.delete(Path(settings.OUTPUT_DIR), intake_id)
     intake_file.unlink()
     estimate_store.delete(Path(settings.OUTPUT_DIR), intake_id)
     sourcing_store.delete(Path(settings.OUTPUT_DIR), intake_id)
-    preparation_store.delete(Path(settings.OUTPUT_DIR), intake_id)
 
     return SuccessResponse(message=f"Intake session {intake_id} deleted")

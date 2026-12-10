@@ -282,9 +282,10 @@ in them:
 - `.replaced` holds packages that were moved aside: when a requisition number
   comes to belong to someone else and they generate a package, the earlier
   owner's package is moved here (`pkg-<number>-<time>`) instead of being
-  deleted, since it may be their only copy. Nothing removes these. There is
-  no retention rule yet: an administrator reviews the folder and cleans it by
-  hand.
+  deleted, since it may be their only copy. Of each package only the copy
+  moved here last is kept: earlier copies of the same package are removed at
+  the next move and at startup. An administrator reviews what remains and
+  cleans it by hand.
 
 A package that is ready stays the package while it is generated again. Its
 record (`package.json`) and documents are not touched until the new ones are

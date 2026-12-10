@@ -32,7 +32,9 @@ def _libreoffice(
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         calls.append(command)
         if writes:
-            Path(command[-1]).with_suffix(".pdf").write_bytes(content)
+            # Where it was told to write (--outdir), under the name of the file it was given.
+            folder = Path(command[command.index("--outdir") + 1])
+            (folder / Path(command[-1]).with_suffix(".pdf").name).write_bytes(content)
         if raises is not None:
             raise raises
         return subprocess.CompletedProcess(command, exit_code, b"", b"")
@@ -135,3 +137,73 @@ def test_a_form_whose_conversion_wrote_an_empty_file_is_recorded_as_the_word_fil
     add_document_with_word_source(documents, made, "Brand/Sole Source", get_settings())
     assert [doc["filename"] for doc in documents] == [made.name]
     assert not list(filler.output_dir.glob("*.pdf"))
+
+
+# ── B-R8: what a conversion that ran out of time writes later ───────────────
+
+def test_a_conversion_that_ran_out_of_time_cannot_write_its_pdf_beside_the_documents_later(
+    filler_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopping LibreOffice stops the program that was started; the one doing the work can go on and write.
+
+    Written into the folder the package is built in, after the PDF was given
+    up on, the file was moved into the package's folder with the documents,
+    listed by no record.
+    """
+    folder = tmp_path / "building"
+    folder.mkdir()
+    source = folder / "Statement_Of_Need-PR-1.docx"
+    source.write_bytes(b"docx")
+    told: list[Path] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        told.append(Path(command[command.index("--outdir") + 1]))
+        assert told[-1].is_dir()
+        raise subprocess.TimeoutExpired("libreoffice", 30)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert filler_factory(INTAKE)._convert_to_pdf(source) is None
+    # The work that was left running finishes now, and writes where it was told to.
+    [outdir] = told
+    assert outdir != folder and not outdir.exists()
+    with pytest.raises(FileNotFoundError):
+        (outdir / "Statement_Of_Need-PR-1.pdf").write_bytes(b"%PDF-1.4 late")
+    assert [entry.name for entry in folder.iterdir()] == [source.name]
+
+
+@pytest.mark.parametrize("ends", ["a PDF", "no PDF", "an error"])
+def test_nothing_but_the_pdf_is_left_of_the_folder_a_conversion_wrote_into(
+    filler_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    folder = tmp_path / "building"
+    folder.mkdir()
+    source = folder / "Statement_Of_Need-PR-1.docx"
+    source.write_bytes(b"docx")
+    _libreoffice(monkeypatch, exit_code=0, writes=True, content=b"%PDF-1.7" if ends == "a PDF" else b"",
+                 raises=RuntimeError("it broke") if ends == "an error" else None)
+    made = filler_factory(INTAKE)._convert_to_pdf(source)
+    assert made == (source.with_suffix(".pdf") if ends == "a PDF" else None)
+    assert sorted(entry.name for entry in folder.iterdir()) == sorted(
+        [source.name] + ([source.with_suffix(".pdf").name] if ends == "a PDF" else []))
+
+
+# ── a template that cannot be looked at just now is not a template that is missing ──
+
+def test_a_template_that_cannot_be_looked_at_fails_the_form_and_one_that_is_missing_leaves_it_out(
+    filler_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taken for missing (``Path.exists()`` from Python 3.13 on), the package was completed without the form."""
+    from tests import faults
+
+    filler = filler_factory(INTAKE)
+    filler.templates_dir = tmp_path / "templates"
+    filler.templates_dir.mkdir()
+    assert filler.fill_igce() is None and filler.fill_statement_of_need() is None       # missing: left out, as before
+    (filler.templates_dir / "IGCE-template.xlsx").write_bytes(b"not looked into")
+    fault = faults.fail(monkeypatch, "stat", lambda p: p.parent == filler.templates_dir)
+    for fill in (filler.fill_igce, filler.fill_statement_of_need, filler.fill_iaa_attachment_b,
+                 filler.fill_brand_sole_source, filler.fill_section_508, filler.fill_noaalink, filler.fill_fitara,
+                 filler.fill_it_compliance_checklist):
+        with pytest.raises(OSError, match="Input/output error"):
+            fill()
+    assert fault.calls == 8

@@ -1,5 +1,7 @@
 """Sign-in awareness for a shared deployment. With IDENTITY_HEADER unset nothing here restricts anything."""
+import errno
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -8,6 +10,52 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, Request
 
 from app.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
+
+# The two answers of the filesystem that say there is nothing under a name. Every
+# other error says only that the name could not be looked at just now (the disk
+# or the network share answered with an error): what is there is then not known.
+NOT_THERE = (FileNotFoundError, NotADirectoryError)
+# Errors that no later look will clear: a name too long to be any file's, a link that leads round in a circle.
+NO_FILE_EVER = (errno.ENAMETOOLONG, errno.ELOOP)
+CANNOT_READ = "What is stored could not be read just now. Try again shortly."
+
+
+class CannotReadError(HTTPException):
+    """A stored record could not be read just now: whose it is, and whether it is there, is not known.
+
+    An HTTP 503 for whichever route asked. Nobody is told "not found" for
+    a record that is there, nothing is decided as if it were not, and
+    nothing is written: the route ends here.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(status_code=503, detail=CANNOT_READ)
+
+
+def _cannot_read(error: OSError) -> CannotReadError:
+    logger.warning("A stored record could not be read just now (%s)", type(error).__name__)     # type only
+    return CannotReadError()
+
+
+def is_taken(path: Path) -> bool:
+    """Whether the name is taken, by a file, a folder or a link, wherever a link leads.
+
+    Only the filesystem saying that nothing is under the name makes it
+    free: ``os.path.lexists`` answers False to every error. A name that
+    cannot be looked at just now raises ``CannotReadError``.
+    """
+    try:
+        os.lstat(path)
+    except NOT_THERE:
+        return False
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:
+            return False
+        raise _cannot_read(e) from None
+    return True
+
 
 def current_user(request: Request, settings: Settings = Depends(get_settings)) -> str | None:
     """The signed-in email, or None when identity is off."""
@@ -131,9 +179,26 @@ def quote_id_ok(value: object) -> bool:
 
 
 def _read(path: Path) -> dict | None:
+    """The record in the file, or None when there is no file or it holds no record.
+
+    "No file" is taken only from the filesystem saying so. A file that is
+    there and cannot be read just now raises ``CannotReadError``: read as
+    "no record", its owner was told that it does not exist, and whatever
+    was decided next was decided as if nothing were there.
+    """
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
+        text = path.read_text()
+    except (*NOT_THERE, IsADirectoryError):     # a folder under the name is no file, now or later
+        return None
+    except OSError as e:
+        if e.errno in NO_FILE_EVER:
+            return None
+        raise _cannot_read(e) from None
+    except ValueError:                          # not text, or a NUL in the name
+        return None
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -192,7 +257,7 @@ def package_allowed(package_id: str, user: str | None, settings: Settings) -> bo
         # Nothing says whose it is. A package that is not there at all is left to
         # the route's own 404; a directory without a readable record is for
         # administrators.
-        return not os.path.lexists(Path(settings.OUTPUT_DIR) / "packages" / package_id)
+        return not is_taken(Path(settings.OUTPUT_DIR) / "packages" / package_id)
     # The owner written at generation decides. The intake's id is its requisition
     # number, which can be freed and used again by someone else; the package made
     # for the earlier intake stays with the person it was made for.
@@ -226,10 +291,19 @@ def left_behind_by_another(intake_id: str, user: str, settings: Settings) -> boo
     """
     base = Path(settings.OUTPUT_DIR)
     package_id = f"pkg-{intake_id}"
-    if os.path.lexists(base / "packages" / package_id) and owner_of(package_record(package_id, settings)) != user:
+    if is_taken(base / "packages" / package_id) and owner_of(package_record(package_id, settings)) != user:
         return True
-    for path in (base / "quote-analysis").glob("*.json"):
-        quote = _read(path)
+    # Listed by asking the filesystem: a listing that failed is not a folder with no quotes in it.
+    try:
+        names = sorted(os.listdir(base / "quote-analysis"))
+    except NOT_THERE:
+        names = []
+    except OSError as e:
+        raise _cannot_read(e) from None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        quote = _read(base / "quote-analysis" / name)
         if quote is not None and quote.get("intake_id") == intake_id and owner_of(quote) != user:
             return True
     return False

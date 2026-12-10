@@ -145,22 +145,24 @@ def test_generating_over_another_persons_package_moves_theirs_aside(
     assert client.get("/api/packages/pkg-PR-9", headers=ANN).status_code == 404     # the live one is Bob's now
 
 
-def test_generating_twice_over_keeps_both_earlier_copies(
+def test_generating_twice_over_keeps_only_the_copy_moved_aside_last(
     client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The second move does not land on the first."""
+    """The second move does not land on the first, and of the two copies only the later one is kept."""
     monkeypatch.setattr("app.api.routes.packages.generate_package_documents", lambda *a, **k: None)
     monkeypatch.setattr("app.api.routes.packages._stamp", lambda: "20261208T000000000000Z")
     _earlier(out, owner_email="ann@noaa.gov")
     _intake(client, out, "bob@noaa.gov", ADMIN)
     assert _generate(client, BOB).status_code == 200
+    first = list((out / "packages" / ".replaced").iterdir())
+    assert len(first) == 1 and _record(first[0])["owner_email"] == "ann@noaa.gov"
     # The number goes back to Ann; Bob's package is now the one in the way.
     path = out / "sessions" / "intake-PR-9.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "owner_email": "ann@noaa.gov"}))
     assert _generate(client, ANN).status_code == 200
-    kept = sorted((out / "packages" / ".replaced").iterdir())
-    assert len(kept) == 2
-    assert sorted(_record(k)["owner_email"] for k in kept) == ["ann@noaa.gov", "bob@noaa.gov"]
+    kept = list((out / "packages" / ".replaced").iterdir())
+    assert len(kept) == 1 and kept[0].name != first[0].name
+    assert _record(kept[0])["owner_email"] == "bob@noaa.gov"
 
 
 @pytest.mark.parametrize("name", [".replaced", ".building"])

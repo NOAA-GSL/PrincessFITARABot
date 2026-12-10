@@ -1,17 +1,36 @@
 """NOAA Form Filler - Refactored from fill-noaa-forms.py for API use."""
 import logging
+import os
 import re
 import shutil
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
 from app import defaults, package_rules
 from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quote_statement
+from app.identity import NOT_THERE
 
 logger = logging.getLogger(__name__)
 # How every PDF file begins.
 PDF_START = b"%PDF-"
+
+
+def _is_there(template: Path) -> bool:
+    """Whether a template is there. Raises the ``OSError`` when that cannot be told.
+
+    Only the filesystem saying so makes a template missing: its form is
+    then left out, and the package says that it was not generated. A
+    template that could not be looked at just now is not that (and
+    ``Path.exists()`` says it is, from Python 3.13 on): the generation
+    fails, as an attempt that can be made again.
+    """
+    try:
+        os.stat(template)
+    except NOT_THERE:
+        return False
+    return True
 
 
 # IT Compliance in Acquisition Checklist — see
@@ -87,7 +106,7 @@ class NOAAFormFiller:
         logger.info(f"Filling IGCE for {self.req_num}")
 
         template = self.templates_dir / "IGCE-template.xlsx"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning(f"IGCE template not found: {template}")
             return None
 
@@ -496,9 +515,9 @@ class NOAAFormFiller:
         logger.info(f"Filling Statement of Need for {self.req_num}")
 
         template = self.templates_dir / "FY26 TEMPLATE Statement_Of_Need.docx"
-        if not template.exists():
+        if not _is_there(template):
             template = self.templates_dir / "Statement_Of_Need.docx"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning("Statement of Need template not found")
             return None
 
@@ -666,7 +685,7 @@ class NOAAFormFiller:
         logger.info(f"Filling IAA Attachment B for {self.req_num}")
 
         template = self.templates_dir / "FY26_Contracts_IAA-Attachment B_Template.docx"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning(f"IAA Attachment B template not found: {template}")
             return None
 
@@ -1034,9 +1053,9 @@ class NOAAFormFiller:
         logger.info(f"Filling Brand/Sole Source for {self.req_num}")
 
         template = self.templates_dir / "BRAND OR SOLE SOURCE Blank Form.docx"
-        if not template.exists():
+        if not _is_there(template):
             template = self.templates_dir / "Brand_Or_Sole_Source.docx"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning("Brand/Sole Source template not found")
             return None
 
@@ -1194,9 +1213,9 @@ class NOAAFormFiller:
         logger.info(f"Filling Section 508 for {self.req_num}")
 
         template = self.templates_dir / "NOAA-Section 508-standards-checklist - prefilled template.pdf"
-        if not template.exists():
+        if not _is_there(template):
             template = self.templates_dir / "Section508_Checklist.pdf"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning("Section 508 template not found")
             return None
 
@@ -1330,9 +1349,9 @@ class NOAAFormFiller:
         logger.info(f"Filling NOAALink for {self.req_num}")
 
         template = self.templates_dir / "NOAALink_Worksheet_Form_Template.pdf"
-        if not template.exists():
+        if not _is_there(template):
             template = self.templates_dir / "NOAALink_Worksheet.pdf"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning("NOAALink template not found")
             return None
 
@@ -1555,9 +1574,9 @@ class NOAAFormFiller:
         logger.info(f"Filling FITARA Checklist for {self.req_num}")
 
         template = self.templates_dir / "OAR_FITARA_Checklist_Template.pdf"
-        if not template.exists():
+        if not _is_there(template):
             template = self.templates_dir / "FITARA_Checklist.pdf"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning("FITARA template not found")
             return None
 
@@ -1777,7 +1796,7 @@ class NOAAFormFiller:
         logger.info(f"Filling IT Compliance Checklist for {self.req_num}")
 
         template = self.templates_dir / "IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf"
-        if not template.exists():
+        if not _is_there(template):
             logger.warning(f"IT Compliance Checklist template not found: {template}")
             return None
 
@@ -2120,24 +2139,38 @@ class NOAAFormFiller:
         is removed: everything in the folder a package is built in is moved
         into the package's folder, and this would be there as a file that no
         record lists.
+
+        LibreOffice writes into a folder made for this one conversion, and
+        the PDF is moved to its place only once it has been accepted. A
+        conversion that ran out of time is stopped by stopping the program
+        that was started, which can leave the one doing the work running:
+        whatever that writes later goes into a folder that is no longer
+        there, not beside the documents of a package.
         """
         pdf_path = docx_path.with_suffix(".pdf")
+        workdir: Path | None = None
         try:
             import subprocess
+            workdir = Path(tempfile.mkdtemp(prefix=".pdf-", dir=docx_path.parent))
             result = subprocess.run(
                 ["libreoffice", "--headless", "--convert-to", "pdf",
-                 "--outdir", str(docx_path.parent), str(docx_path)],
+                 "--outdir", str(workdir), str(docx_path)],
                 capture_output=True,
                 timeout=30,
                 check=False,  # returncode is inspected below
             )
             if result.returncode == 0:
-                if self._begins_as_a_pdf(pdf_path):
+                made = workdir / pdf_path.name
+                if self._begins_as_a_pdf(made):
+                    os.replace(made, pdf_path)
                     logger.info(f"Converted to PDF: {pdf_path}")
                     return pdf_path
                 logger.warning("PDF conversion ended without an error and wrote no PDF")
         except Exception as e:
             logger.warning(f"PDF conversion failed: {e}")
+        finally:
+            if workdir is not None:
+                shutil.rmtree(workdir, ignore_errors=True)
         try:
             pdf_path.unlink(missing_ok=True)
         except OSError as e:

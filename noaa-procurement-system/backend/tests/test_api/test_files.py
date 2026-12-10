@@ -1,6 +1,5 @@
 """Tests for the GET /api/files/{path} download route."""
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -257,9 +256,17 @@ def test_a_file_that_cannot_be_looked_at_is_an_error_not_a_file_that_is_not_ther
         assert client.get(f"/api/files/{path}").status_code == 404, path[:40]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 13), reason="before Python 3.13, Path.resolve() itself raises on such a link")
 def test_a_link_that_leads_round_in_a_circle_is_no_file(client: TestClient, temp_output_dir: Path) -> None:
-    """Nothing about it changes by asking again: "not found", as before, and not "could not be read just now"."""
+    """Nothing about it changes by asking again: "not found", as before, and not "could not be read just now".
+
+    On every Python: before 3.13 ``Path.resolve()`` raised RuntimeError for such a link, and the answer was a 500.
+    """
     pkg = _a_package(temp_output_dir, "completed")
     (pkg / "round.pdf").symlink_to(pkg / "round.pdf")
-    assert client.get("/api/files/packages/pkg-PR-1/round.pdf").status_code == 404
+    (pkg / "one.pdf").symlink_to(pkg / "other.pdf")
+    (pkg / "other.pdf").symlink_to(pkg / "one.pdf")
+    (temp_output_dir / "loop").symlink_to(temp_output_dir / "loop")
+    for path in ("packages/pkg-PR-1/round.pdf", "packages/pkg-PR-1/one.pdf", "packages/pkg-PR-1/round.pdf/inside.pdf",
+                 "loop", "loop/packages/pkg-PR-1/IGCE.xlsx"):
+        assert client.get(f"/api/files/{path}").status_code == 404, path
+    assert client.get("/api/files/packages/pkg-PR-1/IGCE.xlsx").status_code == 200

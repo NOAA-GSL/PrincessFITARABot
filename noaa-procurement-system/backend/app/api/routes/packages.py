@@ -5,8 +5,10 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import stat
+import time
 import uuid
 import zipfile
 from collections.abc import Iterator
@@ -63,9 +65,12 @@ router = APIRouter()
 # Kept beside the packages, never served as one (see identity.package_name).
 # .building holds a generation until every document has been made. .replaced
 # holds packages that were in the way of another person's generation: only an
-# administrator can reach them.
+# administrator can reach them. Of each package only the copy moved there last
+# is kept (see prune_replaced).
 BUILDING = ".building"
 REPLACED = ".replaced"
+# How _move_aside names a package's copy: its id, the time, and a count when that name was taken.
+ASIDE_NAME = re.compile(r"(?P<id>.+)-(?P<time>\d{8}T\d{12}Z)(?:-(?P<count>\d+))?", re.DOTALL)
 # Kept in a package's folder, beside its record, from the moment a generation
 # is asked for until it has ended: which generation the package is waiting for
 # (a token), for whom, and since when. The record itself is not touched while
@@ -95,7 +100,10 @@ FOUND_AT_GENERATION = ("validation_issues", "validation_warnings")
 # or the network share answered with an error): what is there is then not known.
 # Asked with os.stat / os.lstat and never with Path.exists(), is_file() or
 # is_dir(), which from Python 3.13 on answer False to every error.
-NOT_THERE = (FileNotFoundError, NotADirectoryError)
+NOT_THERE = identity.NOT_THERE
+# How often the note of a generation is read before the generation gives up on it, and the pause in between.
+NOTE_READINGS = 3
+NOTE_PAUSE_SECONDS = 0.05
 CANNOT_READ = "The package could not be read just now. Try again shortly."
 PREPARATION_MOVED_ON = ("The preparation that asked for these documents was replaced or removed before they were "
                         "ready, so they were not kept.")
@@ -162,10 +170,33 @@ def _for_its_preparation(base: Path, intake_id: str, run_id: str | None) -> Iter
         yield
 
 
+def real_path(path: Path) -> Path | None:
+    """Where the path really leads, every link followed, or None when the filesystem says nothing is there.
+
+    Any other error is raised as the ``OSError`` it is, a link that leads
+    round in a circle included. ``Path.resolve()`` hides the errors it
+    meets on the way (what it could not look at stays in the result as it
+    was written, and then matches nothing), and before Python 3.13 it
+    raises ``RuntimeError`` for such a link.
+    """
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except NOT_THERE:
+        return None
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
 def _newest_change(folder: Path) -> float:
-    """When the folder, or anything inside it, was last written. Links are not followed."""
+    """When the folder, or anything inside it, was last written. Links are not followed.
+
+    A folder in it that cannot be listed raises the ``OSError``: left out,
+    as ``os.walk`` leaves it out by itself, what is newest could be in it.
+    """
     newest = folder.stat().st_mtime
-    for root, dirs, files in os.walk(folder):
+    for root, dirs, files in os.walk(folder, onerror=_raise):
         for name in dirs + files:
             try:
                 newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
@@ -217,7 +248,10 @@ def _is_package_dir(base: Path, package_id: str) -> bool:
         found = os.lstat(package_dir)       # the name itself: a link is no directory, wherever it leads
     except NOT_THERE:
         return False
-    return stat.S_ISDIR(found.st_mode) and package_dir.resolve().parent == (base / "packages").resolve()
+    if not stat.S_ISDIR(found.st_mode):
+        return False
+    real, packages_dir = real_path(package_dir), real_path(base / "packages")
+    return real is not None and packages_dir is not None and real.parent == packages_dir
 
 
 @router.post("/packages/generate", response_model=PackageResponse)
@@ -240,7 +274,11 @@ def _stamp() -> str:
 
 
 def _move_aside(base: Path, package_id: str) -> None:
-    """Move a package out of the way to packages/.replaced/{id}-{time}, whole and unread."""
+    """Move a package out of the way to packages/.replaced/{id}-{time}, whole and unread.
+
+    Called holding the package's lock. The copies of this package moved
+    there before are then removed: only the latest is kept.
+    """
     aside = base / "packages" / REPLACED
     aside.mkdir(parents=True, exist_ok=True)
     stamp = _stamp()
@@ -250,6 +288,94 @@ def _move_aside(base: Path, package_id: str) -> None:
             break
     os.rename(base / "packages" / package_id, target)
     logger.info("Package %s was made for another owner; moved aside before generating", package_id)
+    prune_replaced(base, package_id)
+
+
+def _copies_aside(aside: Path, package_id: str | None = None) -> dict[str, list[str]]:
+    """The names under .replaced that are a package's copies, by package, each list from the oldest to the latest.
+
+    A copy's name is as ``_move_aside`` made it (``ASIDE_NAME``); anything
+    else there is nobody's copy. Ordered by what the name says, not by the
+    folder's own times, which a copy or a restore of the output directory
+    changes. With ``package_id``, that package's copies only: "pkg-A-B"
+    moved aside is no copy of "pkg-A".
+    """
+    found: dict[str, list[tuple[str, int, str]]] = {}
+    for name in os.listdir(aside):
+        named = ASIDE_NAME.fullmatch(name)
+        if named is None or not identity.package_name(named["id"]):
+            continue
+        if package_id is not None and named["id"] != package_id:
+            continue
+        found.setdefault(named["id"], []).append((named["time"], int(named["count"] or 0), name))
+    return {of: [name for _, _, name in sorted(copies)] for of, copies in found.items()}
+
+
+def prune_replaced(base: Path, package_id: str) -> int:
+    """Remove every copy of the package kept under packages/.replaced but the latest. Returns how many went.
+
+    Call holding the package's lock: nothing is then being moved there for
+    this package. Only real folders directly inside a real ``.replaced``
+    are removed, named as this package's copies are: never the package's
+    own folder, and never through a link (a link under ``.replaced``'s
+    name, or under a copy's, is left as it is; one inside a copy goes with
+    the copy, and what it points at stays). A copy that cannot be removed
+    is logged and left: it is tried again the next time.
+    """
+    aside = base / "packages" / REPLACED
+    removed = 0
+    try:
+        if not stat.S_ISDIR(os.lstat(aside).st_mode):
+            return 0
+        copies = _copies_aside(aside, package_id).get(package_id, [])
+    except NOT_THERE:
+        return 0
+    except OSError as e:
+        logger.warning("The copies kept under %s could not be listed (%s)", REPLACED, type(e).__name__)
+        return 0
+    for name in copies[:-1]:
+        try:
+            if not stat.S_ISDIR(os.lstat(aside / name).st_mode):
+                logger.warning("Under %s, an earlier copy of %s is no folder; it is left", REPLACED, package_id)
+                continue
+            shutil.rmtree(aside / name)
+            removed += 1
+        except OSError as e:
+            logger.warning("An earlier copy of %s under %s could not be removed (%s)", package_id, REPLACED,
+                           type(e).__name__)
+    if removed:
+        logger.info("Removed %d earlier cop%s of %s from %s", removed, "y" if removed == 1 else "ies", package_id,
+                    REPLACED)
+    return removed
+
+
+def sweep_replaced(base: Path) -> int:
+    """Leave of each package only its latest copy under packages/.replaced. Returns how many copies went.
+
+    Called at startup, for what was moved there before the rule was kept
+    at every move, and for a copy that could not be removed then. Each
+    package's lock is taken for its own copies, and only for a package
+    that has more than one.
+    """
+    aside = base / "packages" / REPLACED
+    try:
+        if not stat.S_ISDIR(os.lstat(aside).st_mode):
+            return 0
+        several = [of for of, copies in _copies_aside(aside).items() if len(copies) > 1]
+    except NOT_THERE:
+        return 0
+    except OSError as e:
+        logger.warning("The copies kept under %s could not be listed (%s)", REPLACED, type(e).__name__)
+        return 0
+    removed = 0
+    for package_id in sorted(several):
+        try:
+            with package_lock(base, package_id):
+                removed += prune_replaced(base, package_id)
+        except OSError as e:
+            logger.warning("The copies of %s under %s could not be looked through (%s)", package_id, REPLACED,
+                           type(e).__name__)
+    return removed
 
 
 def _publish(staging: Path, package_dir: Path, moved: list[str]) -> None:
@@ -540,14 +666,24 @@ def _still_latest(package_dir: Path, generation: str, owner: str | None) -> dict
     someone else's by now, with a package of their own in this very folder.
     The note then carries another generation's token, or another owner, or
     is gone, and what this generation built is nobody's: it is thrown away.
-    So it is when the note cannot be read just now: nothing then shows that
-    the package is still waiting for this generation, which publishes
-    nothing and records nothing. Called holding the package's lock.
+    So it is when the note cannot be read: nothing then shows that the
+    package is still waiting for this generation, which publishes nothing
+    and records nothing. One reading that met an error of the disk or the
+    share does not decide that: it is taken again after a short pause, and
+    again, before a generation that worked is thrown away for it (the note
+    would stay, and the package read as not ready until it is old).
+    Called holding the package's lock.
     """
-    try:
-        pending = _pending_of(package_dir)
-    except OSError as e:
-        logger.warning("Package %s: the note of its generation could not be read (%s)", package_dir.name, type(e).__name__)
+    for reading in range(NOTE_READINGS):
+        if reading:
+            time.sleep(NOTE_PAUSE_SECONDS)
+        try:
+            pending = _pending_of(package_dir)
+            break
+        except OSError as e:
+            logger.warning("Package %s: the note of its generation could not be read (%s)", package_dir.name,
+                           type(e).__name__)
+    else:
         return None
     if pending is None or pending.get("generation") != generation or identity.owner_of(pending) != owner:
         return None
@@ -1017,10 +1153,12 @@ def _read_intake(pkg_data: dict, output_dir: Path) -> dict | None:
     the number is another person's: nothing of it is shown with this package.
     """
     intake_file = output_dir / "sessions" / f"intake-{pkg_data['intake_id']}.json"
-    if not intake_file.exists():
-        return None
+    # Read without asking first whether it is there: what that look would say
+    # of a disk that answered with an error differs from one Python to the next.
     try:
         intake = json.loads(intake_file.read_text())
+    except NOT_THERE:
+        return None
     except (OSError, ValueError) as e:
         logger.warning("Couldn't read intake %s (%s)", pkg_data["intake_id"], type(e).__name__)
         return None
@@ -1076,13 +1214,16 @@ def _merge_checklist(pkg_data: dict, intake: dict | None) -> None:
 
 
 @router.get("/packages", response_model=PackageListResponse)
-async def list_packages(
+def list_packages(
     page: int = 1,
     per_page: int = 20,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
 ) -> PackageListResponse:
-    """List all generated packages with vendor and estimated-total summary fields."""
+    """List all generated packages with vendor and estimated-total summary fields.
+
+    A plain function: it reads every package's files, which must not be done on the event loop.
+    """
     base = Path(settings.OUTPUT_DIR)
     packages_dir = base / "packages"
     packages_dir.mkdir(parents=True, exist_ok=True)
@@ -1101,7 +1242,11 @@ async def list_packages(
         except OSError as e:
             logger.warning("Skipping unreadable package %s (%s)", pkg_dir.name, type(e).__name__)
             continue
-        if not identity.package_allowed(pkg_dir.name, user, settings):
+        try:
+            if not identity.package_allowed(pkg_dir.name, user, settings):
+                continue
+        except identity.CannotReadError:    # whose it is cannot be read just now: passed over as well
+            logger.warning("Skipping unreadable package %s", pkg_dir.name)
             continue
         try:
             try:
@@ -1211,8 +1356,14 @@ def delete_package(
         identity.guard_package(package_id, user, settings, not_found)
 
         # Read the package's metadata first to find the linked intake (and via it, the quote).
+        # A record, or an intake, that cannot be read just now ends the request
+        # here (identity.CannotReadError): nothing has been removed yet.
         pkg_data = identity.package_record(package_id, settings)
-        if pkg_data is None and (package_dir / "package.json").exists():
+        try:
+            no_record = pkg_data is None and _is_there(package_dir / "package.json")
+        except OSError as e:
+            raise cannot_read(package_id, e) from None
+        if no_record:
             logger.warning("Couldn't read package.json for %s; deleting dir only", package_id)
         # What a record names becomes file names too: only a plain name is followed.
         intake_id = (pkg_data or {}).get("intake_id")
@@ -1242,23 +1393,39 @@ def delete_package(
             # is read again just before it goes. One that has since come to be
             # someone else's, or that was not there and now is, stays, with
             # everything that hangs on it.
-            latest = identity.intake_record(intake_id, settings)
-            if (latest is None) != (intake_data is None) or identity.owner_of(latest) != identity.owner_of(intake_data):
+            # One that cannot be read just now stays too: the package has gone,
+            # and nothing shows that the intake is still the one it was made for.
+            try:
+                latest = identity.intake_record(intake_id, settings)
+            except identity.CannotReadError:
                 intake_id = None
+            else:
+                if (latest is None) != (intake_data is None) or (
+                        identity.owner_of(latest) != identity.owner_of(intake_data)):
+                    intake_id = None
 
-        # Remove intake JSON and its estimate.
+        # Remove intake JSON and its estimate. The preparation goes first: a
+        # run of it that is still current writes the intake and the estimate
+        # only while it holds the preparation's lock and finds itself current
+        # (preparation_store.if_current), so once the preparation has gone it
+        # can put no estimate back for an intake that has been removed. (Its
+        # lock is taken inside the package's, and let go before the
+        # estimate's is asked for: the order of locks everywhere.)
         if intake_id:
+            preparation_store.delete(base, intake_id)
             intake_file = base / "sessions" / f"intake-{intake_id}.json"
             intake_file.unlink(missing_ok=True)
             estimate_store.delete(base, intake_id)
             sourcing_store.delete(base, intake_id)
-            preparation_store.delete(base, intake_id)
 
         # Remove linked quote metadata + the uploaded PDF. The intake's quote_id is
         # text a client can set, so the quote goes only when it is a real quote id
         # and the quote itself says it was uploaded for this intake.
         if intake_id and identity.quote_id_ok(quote_id):
-            quote_data = identity.quote_record(quote_id, settings)
+            try:
+                quote_data = identity.quote_record(quote_id, settings)
+            except identity.CannotReadError:
+                quote_data = None           # not shown to be this intake's: it stays
             if quote_data is not None and quote_data.get("intake_id") == intake_id:
                 upload_path = quote_data.get("upload_path")
                 if upload_path and isinstance(upload_path, str):
@@ -1269,7 +1436,7 @@ def delete_package(
 
 
 @router.get("/packages/{package_id}/download")
-async def download_package(
+def download_package(
     package_id: str,
     user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings)
@@ -1283,6 +1450,8 @@ async def download_package(
     there. While a ready package is generated again the ZIP is still the
     earlier one's, and is served. A folder with no record that can be read is
     an administrator's to look into (``identity.guard_package``), as before.
+
+    A plain function: it reads the package's files, which must not be done on the event loop.
     """
     not_found = f"Package ZIP not found: {package_id}"
     identity.guard_package(package_id, user, settings, not_found)

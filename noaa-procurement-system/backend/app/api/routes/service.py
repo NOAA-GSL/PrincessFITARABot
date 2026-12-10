@@ -28,7 +28,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import defaults, identity
 from app.api.routes.intake import load_intake, save_intake
-from app.api.routes.packages import NOT_THERE, _is_package_dir, current_record, documents_for_zip, package_lock
+from app.api.routes.packages import (
+    NOT_THERE,
+    _is_package_dir,
+    current_record,
+    documents_for_zip,
+    package_lock,
+    real_path,
+)
 from app.classification import suggest_requirement_kind
 from app.config import Settings, get_settings
 from app.estimates import store as estimate_store
@@ -536,7 +543,11 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
     A place that cannot be looked at for any other reason than its name
     raises the ``OSError``: whether the document is there is then not known
     (see ``_one_reading``). "Not there" is taken only from the filesystem
-    saying so (``_is_a_file``).
+    saying so (``_is_a_file``). So it is on the way to the place: where an
+    address really leads is asked of the filesystem link by link
+    (``real_path``), and a link that could not be looked at is an error,
+    not a path that leads elsewhere (with the output directory behind a
+    link, every document of a good package would be "not there").
     """
     listed = pkg.get("documents")
     if not isinstance(listed, list):
@@ -544,8 +555,7 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
     named = [d for d in listed if isinstance(d, dict) and isinstance(d.get("filename"), str) and d["filename"]
              and "\x00" not in d["filename"]]
     complete = [d for d in named if all(isinstance(d.get(k), str) and d[k] for k in ("name", "file_type", "download_url"))]
-    base = Path(settings.OUTPUT_DIR).resolve()
-    folder = package_dir.resolve()
+    base, folder = real_path(Path(settings.OUTPUT_DIR)), real_path(package_dir)
     out: list[tuple[dict, Path]] = []
     seen: set[str] = set()
     # Which entries are Word siblings is decided among the complete entries, as before.
@@ -555,8 +565,9 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
         if name.startswith(".") or name == "package.json" or name in seen:
             continue
         try:
-            path = (base / doc["download_url"].removeprefix("/api/files/")).resolve()
-            there = path.parent == folder and path.name == name and _is_a_file(path)
+            path = real_path(base / doc["download_url"].removeprefix("/api/files/")) if base is not None else None
+            there = (path is not None and folder is not None and path.parent == folder and path.name == name
+                     and _is_a_file(path))
         except ValueError:                  # a NUL in the record
             continue
         except OSError as e:
@@ -565,7 +576,7 @@ def _final_documents(pkg: dict, package_dir: Path, settings: Settings) -> tuple[
             if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
                 raise
             continue
-        if there:
+        if there and path is not None:
             seen.add(name)
             out.append((doc, path))
     set_aside = {d["filename"] for d in complete} - {d["filename"] for d in documents_for_zip(complete)}

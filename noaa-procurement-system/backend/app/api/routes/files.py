@@ -58,12 +58,16 @@ def download_file(
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
     """Serve a file under OUTPUT_DIR. Rejects any path that resolves outside OUTPUT_DIR."""
-    base = Path(settings.OUTPUT_DIR).resolve()
+    # Where a path really points is asked with os.path.realpath: before Python
+    # 3.13 ``Path.resolve()`` raises RuntimeError, which nothing here catches,
+    # for a link that leads round in a circle. Such a path stays as it was
+    # written, as on later Pythons, and is then a file that is not there.
+    base = Path(os.path.realpath(settings.OUTPUT_DIR))
 
-    # Catch ValueError (NUL bytes) and OSError (extreme paths) from resolve()
+    # Catch ValueError (NUL bytes) and OSError (extreme paths) from realpath()
     # in addition to the relative_to check that detects traversal.
     try:
-        candidate = (base / file_path).resolve()
+        candidate = Path(os.path.realpath(base / file_path))
         relative = candidate.relative_to(base)
     except (ValueError, OSError):
         raise HTTPException(status_code=400, detail="Invalid file path")

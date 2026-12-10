@@ -1,9 +1,10 @@
 """Make the filesystem answer with an error, as a disk or a network share in trouble does.
 
 The fault is put where the operating system is asked (``os.stat``,
-``os.lstat``, opening a file to read it), not on ``Path.is_file`` and its
-like: those answer False to every error from Python 3.13 on, and raise some
-of them before. A test that fails the call underneath says the same on both.
+``os.lstat``, opening a file to read it, listing a folder), not on
+``Path.is_file`` and its like: those answer False to every error from
+Python 3.13 on, and raise some of them before. A test that fails the call
+underneath says the same on both.
 """
 import builtins
 import io
@@ -64,7 +65,11 @@ def fail(
     monkeypatch: pytest.MonkeyPatch, call: str, hit: Callable[[Path], bool], *,
     times: int | None = None, error: Callable[[], OSError] = eio, armed: bool = True,
 ) -> Fault:
-    """Make ``stat``, ``lstat`` or ``open`` (for reading) fail on the paths ``hit`` picks: that often, or always."""
+    """Make ``stat``, ``lstat``, ``open`` (for reading), ``listdir`` or ``scandir`` fail on the paths ``hit`` picks.
+
+    That often, or always. ``scandir`` is what ``os.walk`` lists a folder
+    with; ``listdir`` is asked for by name where the code under test calls it.
+    """
     fault = Fault(times)
     fault.armed = armed
 
@@ -82,6 +87,15 @@ def fail(
             return real(path, *args, **kwargs)
 
         monkeypatch.setattr(os, call, looks)
+    elif call in ("listdir", "scandir"):
+        real_list = getattr(os, call)
+
+        def lists(path: object = ".", *args: object, **kwargs: object) -> object:
+            if struck(path):
+                raise error()
+            return real_list(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, call, lists)
     else:
         assert call == "open"
         real_open = io.open
