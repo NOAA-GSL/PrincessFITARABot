@@ -70,7 +70,7 @@ NOT_AN_AMOUNT = "An amount in US dollars that is not negative, for example 420 o
 # An amount as the workflow app takes one typed: an optional "$", digits (thousands may
 # be marked with commas) and an optional decimal part. ".50" and "3200." are amounts too.
 AMOUNT = re.compile(r"\s*(?:\$\s*)?(?:([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]*))?|\.([0-9]+))\s*")
-# Line breaks and tabs are ordinary in typed text; no other control character is.
+# Line breaks and tabs are ordinary in typed text; no other control character is: see ``_typed``.
 TYPED = frozenset("\t\n\r")
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_LABEL_LENGTH)]
@@ -106,13 +106,19 @@ class PreparationRequest(TextBody):
     @field_validator("what", "why")
     @classmethod
     def _typed(cls, value: str) -> str:
+        """The title or the reason as it is kept: stored, given to the agent, and compared when asked again.
+
+        Text pasted from a document can hold a control character that
+        nobody typed (a vertical tab, a form feed, U+0085): each is taken
+        as one space, before the text is trimmed and counted, so that
+        text of nothing else is still refused as empty.
+        """
+        value = "".join(" " if unicodedata.category(char) == "Cc" and char not in TYPED else char for char in value)
         value = value.strip()
         if not value:
             raise ValueError("Required.")
         if len(value) > MAX_TEXT_LENGTH:
             raise ValueError(f"At most {MAX_TEXT_LENGTH} characters.")
-        if any(unicodedata.category(char) == "Cc" and char not in TYPED for char in value):
-            raise ValueError("Control characters are not allowed.")
         return value
 
     @field_validator("estimated_cost", mode="before")

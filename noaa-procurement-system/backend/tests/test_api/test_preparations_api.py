@@ -599,8 +599,8 @@ def test_the_run_is_given_the_purchase_and_nothing_of_whose_it_is(live: TestClie
 # ── what is refused ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("change", [
-    {"what": ""}, {"what": "   "}, {"what": "x" * 2001}, {"what": "a\x00b"}, {"what": "a\x1bb"}, {"what": 7},
-    {"why": ""}, {"why": " \n "}, {"why": "x" * 2001}, {"why": "a\x07b"}, {"why": None},
+    {"what": ""}, {"what": "   "}, {"what": "x" * 2001}, {"what": "\x0b\x00 \x85"}, {"what": "x" * 1999 + "\x0cxx"}, {"what": 7},
+    {"why": ""}, {"why": " \n "}, {"why": "x" * 2001}, {"why": "\x0c"}, {"why": "x" * 1999 + "\x1bxx"}, {"why": None},
     {"estimated_cost": "abc"}, {"estimated_cost": "-5"}, {"estimated_cost": -0.01}, {"estimated_cost": True},
     {"estimated_cost": None}, {"estimated_cost": ""}, {"estimated_cost": "1e3"}, {"estimated_cost": [420]},
     {"estimated_cost": 1e30}, {"estimated_cost": "4 20"}, {"estimated_cost": 10 ** 400},
@@ -621,6 +621,60 @@ def test_a_request_that_cannot_be_used_is_422_and_nothing_is_stored(
     refused = ask(client, **change)
     assert refused.status_code == 422
     assert not list((temp_output_dir / "sessions").iterdir()) and not (temp_output_dir / "preparations").exists()
+
+
+# Every control character but the three that are ordinary in typed text: tab, line feed, carriage return.
+STRAY = [chr(code) for code in (*range(0x00, 0x09), 0x0b, 0x0c, *range(0x0e, 0x20), *range(0x7f, 0xa0))]
+
+
+def test_a_stray_control_character_in_the_title_or_the_reason_is_taken_as_one_space() -> None:
+    """Text pasted from a document can hold one (a vertical tab, a form feed): the requestor meant a gap."""
+    import unicodedata
+
+    assert STRAY == [chr(code) for code in range(0x110000)
+                     if unicodedata.category(chr(code)) == "Cc" and chr(code) not in "\t\n\r"]
+    for stray in STRAY:
+        taken = preparations.PreparationRequest.model_validate(
+            {**BODY, "what": f"A label{stray}printer", "why": f"It failed.{stray}{stray}It is needed."})
+        assert (taken.what, taken.why) == ("A label printer", "It failed.  It is needed."), hex(ord(stray))
+    # What is ordinary in typed text stays as it was typed.
+    typed = "One line\tand a tab\nanother line\r\nand a third"
+    taken = preparations.PreparationRequest.model_validate({**BODY, "what": typed, "why": typed})
+    assert (taken.what, taken.why) == (typed, typed)
+    # The text is counted once such characters are spaces, and the ends are trimmed after.
+    longest = preparations.PreparationRequest.model_validate({**BODY, "what": "\x00" + "x" * 2000 + "\x0b"})
+    assert longest.what == "x" * 2000
+
+
+def test_a_stray_control_character_reaches_neither_the_run_nor_what_is_stored_nor_the_intake(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    briefs: list[Brief] = []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        briefs.append(brief)
+
+    monkeypatch.setattr(runner, "run", run)
+    asked = ask(live, what="A label\x0bprinter\x0c for the\x00mail room",
+                why="The old one failed.\x85It is needed by June.\x1b")
+    assert asked.status_code == 202
+    what, why = "A label printer  for the mail room", "The old one failed. It is needed by June."
+    assert (briefs[0].what, briefs[0].why) == (what, why)
+    request = store.load(temp_output_dir, REF).request
+    assert (request["what"], request["why"]) == (what, why)
+    made = stored_intake(temp_output_dir)
+    assert (made["procurement_name"], made["purpose"]) == ("A label printer for the mail room", why)
+    texts = "".join(value for held in (request, made) for value in held.values() if isinstance(value, str))
+    assert not [stray for stray in STRAY if stray in texts + briefs[0].what + briefs[0].why]
+
+
+def test_a_title_and_a_reason_pasted_with_stray_control_characters_are_known_again_when_asked_again(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """What the last request set is what it set once cleaned: asked again, the intake still holds exactly that."""
+    assert ask(live, what="A label\x0bprinter", why="It failed.\x0cIt is needed.").status_code == 202
+    result(live)
+    assert title_and_reason(temp_output_dir) == ("A label printer", "It failed. It is needed.")
+    assert ask(live, what=NEW_WHAT, why=NEW_WHY).status_code == 202
+    assert title_and_reason(temp_output_dir) == (NEW_WHAT, NEW_WHY)
 
 
 @pytest.mark.parametrize("missing", ["external_ref", "owner_email", "what", "why", "estimated_cost", "purchase_path"])
