@@ -1,6 +1,8 @@
-"""What startup warns about: a trusted identity header, and a service token too short to be used."""
+"""What startup warns about: a trusted identity header, a service token too short to be used, a SAM.gov key
+about to expire."""
 import re
 import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -62,3 +64,35 @@ def test_no_token_warning_when_it_is_unset_blank_or_long_enough(
         pass
     assert _token_warnings(caplog) == []
     assert not setting or not setting.strip() or setting.strip() not in caplog.text
+
+
+def _key_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if "SAM" in r.getMessage()]
+
+
+@pytest.mark.parametrize(("days_off", "said"), [(14, "expiring"), (0, "expiring"), (-1, "having expired"),
+                                                (-400, "having expired")])
+def test_a_warning_when_the_sam_key_is_within_fourteen_days_of_its_expiry_or_past_it(
+    temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, days_off: int, said: str
+) -> None:
+    day = datetime.now(UTC).date() + timedelta(days=days_off)
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY", "a-sam-key-that-is-nobodys")
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    found = _key_warnings(caplog)
+    assert len(found) == 1 and found[0].levelno == logging.WARNING and found[0].name == "app.main"
+    assert found[0].getMessage() == (
+        f"The SAM.gov API key is recorded as {said} on {day.isoformat()} (SAM_API_KEY_EXPIRES): it needs renewing.")
+    assert "a-sam-key-that-is-nobodys" not in caplog.text
+
+
+@pytest.mark.parametrize("days_off", [None, 15, 400])
+def test_no_warning_about_the_sam_key_without_an_expiry_date_or_well_before_it(
+    temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, days_off: int | None
+) -> None:
+    day = None if days_off is None else datetime.now(UTC).date() + timedelta(days=days_off)
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert _key_warnings(caplog) == []

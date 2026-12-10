@@ -27,6 +27,8 @@ def manual_research_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.research.findings.resolve_redirect", lambda uri: None)
     # Sourcing: no SAM key and no LLM unless a test supplies fakes.
     monkeypatch.setattr("app.sourcing.sam.get_client", lambda: None)
+    # ...and no expiry date for a SAM key, whatever the local ``.env`` says: a test sets its own.
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", None)
     monkeypatch.setattr("app.sourcing.suggest.get_provider", lambda: None)
     # Preparations: no real provider unless a test asks for ``preparing``.
     monkeypatch.setattr("app.preparation.runner.get_provider", lambda: None)

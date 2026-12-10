@@ -28,6 +28,26 @@ class SamFinding(BaseModel):
     candidates: list[SamEntity] = Field(default_factory=list)
 
 
+class SamRepresentation(SamEntity):
+    """A registration with what it says for Section 889, as "Prepare this purchase" reads it.
+
+    The answers are the entity's own, given in its registration to FAR
+    52.204-26: whether it provides covered telecommunications equipment or
+    services, and whether it uses them. Each is None when SAM gave no
+    answer that could be read. ``excluded`` is SAM's exclusion flag, None
+    when that could not be read. Never stored with the sourcing checks.
+    """
+    provides_covered_telecom: bool | None = None
+    uses_covered_telecom: bool | None = None
+    excluded: bool | None = None
+
+
+class SamRepresentationFinding(BaseModel):
+    """As SamFinding, for a lookup that asked for the representations too."""
+    match: SamMatch
+    candidates: list[SamRepresentation] = Field(default_factory=list)
+
+
 CheckKey = Literal["sam_manufacturer", "sam_vendor"]
 CheckStatus = Literal["idle", "running", "done", "failed", "skipped"]
 DecisionKind = Literal["sam_pick", "noted"]

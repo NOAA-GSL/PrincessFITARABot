@@ -22,6 +22,7 @@ from app.api.routes import (
 from app.config import get_settings
 from app.preparation import runner as preparation_runner
 from app.research import mode
+from app.sourcing import sam
 
 # Configure logging
 logging.basicConfig(
@@ -60,6 +61,11 @@ async def lifespan(app: FastAPI):
             "The service API (/api/service) is switched off until it has a longer one.",
             service.MIN_TOKEN_LENGTH,
         )
+
+    expiring = sam.key_expiry()
+    if expiring:
+        # Only the date, as the setting gives it: never the key.
+        logger.warning("%s", expiring.sentence)
 
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:

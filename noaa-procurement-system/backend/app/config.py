@@ -1,4 +1,6 @@
 """Application configuration using Pydantic Settings."""
+import re
+from datetime import date
 from functools import lru_cache
 
 from pydantic import Field, field_validator
@@ -46,6 +48,11 @@ class Settings(BaseSettings):
     # registration). Use a federal user's key: a non-federal key without a SAM
     # role allows only 10 requests a day. Unset means the SAM checks are skipped.
     SAM_API_KEY: str | None = None
+    # The day the SAM.gov key expires, as YYYY-MM-DD (a key must be renewed every so often, at
+    # sam.gov, by the person it belongs to). Optional. From 14 days before that day, and after
+    # it, a warning at startup and a note on every prepared purchase say that the key needs
+    # renewing. Nothing checks it against SAM.gov: write the new date when the key is renewed.
+    SAM_API_KEY_EXPIRES: date | None = None
 
     # --- Shared deployment behind a sign-in proxy (all optional; unset = single-user behaviour) ---
     # Request header carrying the signed-in person's email, e.g. Cf-Access-Authenticated-User-Email.
@@ -93,6 +100,24 @@ class Settings(BaseSettings):
         if round(value, 2) != value:
             raise ValueError("must be an amount in dollars and cents, with no more than two decimals")
         return value
+
+    @field_validator("SAM_API_KEY_EXPIRES", mode="before")
+    @classmethod
+    def _a_day(cls, value: object) -> object:
+        # Read here, strictly: left to itself a number would be taken as a count of seconds, and
+        # a key would be said to have expired long ago. Nothing set, or blank, is no date.
+        if value is None or isinstance(value, date):
+            return value
+        text = value.strip() if isinstance(value, str) else None
+        if text == "":
+            return None
+        try:
+            if text is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+                raise ValueError
+            return date.fromisoformat(text)
+        except ValueError:
+            raise ValueError("must be a date written as YYYY-MM-DD, for example 2027-03-31, "
+                             "or be left unset") from None
 
     @property
     def is_production(self) -> bool:
