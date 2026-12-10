@@ -1307,3 +1307,74 @@ async def test_the_replies_that_settled_nothing_are_counted_for_each_rule_search
     result = await mandatory.check(agent_provider, reading, [LINE], time_limit=0)
     assert result.unclear == {"gsa_os4": 0, "csp": 0, "abilityone": 0, "unicor": 0}
     assert (await mandatory.check(agent_provider, reading, [])).unclear == {}
+
+
+# ── a name is its words side by side, not across a full stop, a slash or a bracket ──
+
+CSP = mandatory.RULES_BY_KEY["csp"]
+GSA_OS4 = mandatory.RULES_BY_KEY["gsa_os4"]
+
+
+@pytest.mark.parametrize(("rule", "query"), [
+    # "Enterprises" as a common noun after the acronym, in the next sentence or beyond a bracket or a slash.
+    (CSP, "is a CSP. Enterprises buying laptops"),
+    (CSP, "content security policy (CSP) enterprises laptop price"),
+    (CSP, "cloud CSP/enterprises pricing"),
+    (CSP, "which CSP? Enterprises compared"), (CSP, "CSP: enterprises and laptops"),
+    (CSP, "csp, enterprises, laptops"), (CSP, "csp; enterprises"), (CSP, "csp [enterprises] laptop"),
+    (CSP, "csp (enterprises laptop)"), (CSP, "csp\\enterprises"), (CSP, "csp | enterprises"),
+    (GSA_OS4, "paper from GSA. Advantage of buying in bulk"), (GSA_OS4, "the GSA (advantage card) paper"),
+])
+def test_words_parted_by_the_end_of_a_sentence_a_slash_or_a_bracket_are_not_a_source_s_name(
+        rule: mandatory.MandatoryRule, query: str) -> None:
+    assert mandatory._query_names(rule, query) is False
+
+
+@pytest.mark.parametrize(("rule", "query"), [
+    (CSP, "CSP Enterprises Dell laptop"), (CSP, "csp-enterprises laptop"), (CSP, '"CSP Enterprises" laptop'),
+    (CSP, "(CSP Enterprises) laptop"), (CSP, "laptop, CSP Enterprises."), (CSP, "laptop/CSP Enterprises"),
+    (CSP, "laptop. CSP Enterprises: price"), (CSP, "cspenterprises laptop"), (CSP, "shop.cspenterprises.com"),
+    (CSP, "cspenterprises.com."), (CSP, "cspenterprises.com:8443/x"), (CSP, "https://www.cspenterprises.com/shop"),
+    (GSA_OS4, "GSA Advantage! copy paper"), (GSA_OS4, "paper gsa-advantage"), (GSA_OS4, "paper (GSA OS4)"),
+])
+def test_a_name_written_whole_still_names_its_source_whatever_stands_around_it(
+        rule: mandatory.MandatoryRule, query: str) -> None:
+    assert mandatory._query_names(rule, query) is True
+
+
+@pytest.mark.parametrize("query", [
+    "CSP laptop price", "csp", "cloud service provider CSP price", "content security policy csp",
+    "cspenterprises.com.evil.com dell", "cspenterprises.co laptop", "evil.com/cspenterprises.com",
+    "cspenterprises.com@evil.com", "xn--cspenterprises-abc.com", "-cspenterprises.com laptop",
+    "NOT CSP Enterprises laptop", "cspenterprises.com-evil.net", "cspenterprises.com_evil.com",
+    "csp enterprise laptop", "cspenterprises.com%2eevil.com",
+])
+def test_the_acronym_alone_or_a_site_that_only_looks_like_it_does_not_name_csp_enterprises(query: str) -> None:
+    assert mandatory._query_names(CSP, query) is False
+
+
+@pytest.mark.parametrize(("link", "kept"), [
+    ("https://cspenterprises.com/p/1", True), ("https://www.cspenterprises.com/p/1", True),
+    ("https://shop.cspenterprises.com./p", True), ("https://cspenterprises.com:8443/p", True),
+    ("https://cspenterprises.com.evil.com/p", False), ("https://cspenterprises.com@evil.com/p", False),
+    ("https://evilcspenterprises.com/p", False), ("https://cspenterprises.co/p", False),
+    ("https://xn--cspenterprises-9za.com/p", False), ("https://cspenterprises.com:x/p", False),
+    ("https://cspenterprises.com../p", False),
+    # An address with a name before an "@", or a "\" that a browser reads as "/", is nobody's.
+    ("https://evil.com\\@cspenterprises.com/p", False), ("https://user:pw@cspenterprises.com/p", False),
+    ("https://evil.com%2F@cspenterprises.com/p", False),
+])
+def test_a_price_counts_for_csp_enterprises_only_at_an_address_on_its_own_site(link: str, kept: bool) -> None:
+    assert (mandatory._reference(CSP, link) is not None) is kept
+
+
+# ── the prompt says which site is the source's ──────────────────────────────
+
+@pytest.mark.parametrize("rule", [rule for rule in mandatory.RULES if rule.sites], ids=lambda rule: rule.key)
+def test_the_prompt_gives_the_source_s_own_site(rule: mandatory.MandatoryRule) -> None:
+    """Without it the model has only a name to search by, and a name can be anyone's site."""
+    prompt = mandatory.build_prompt(rule, LINE)
+    line = next(text for text in prompt.splitlines() if text.startswith("The source's own site"))
+    assert line == f"The source's own site: {rule.sites[0]}"
+    # Before the item's own text, which is fenced: nothing of an item can be read as the site.
+    assert prompt.index(line) < prompt.index(research_prompt.item_block(LINE))

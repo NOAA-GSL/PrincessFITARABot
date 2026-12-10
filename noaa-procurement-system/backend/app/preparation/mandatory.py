@@ -256,6 +256,7 @@ def build_prompt(rule: MandatoryRule, line: EstimateLine) -> str:
     return (
         MANDATORY_TASK + "\n\n"
         + "Mandatory source to check: " + rule.name + ", " + rule.about + ".\n"
+        + ("The source's own site: " + " or ".join(rule.sites) + "\n" if rule.sites else "")
         + "In your sentence, write the site name as: " + rule.said + "\n"
         + _RULES_TEXT + _ITEM_INTRO + item_block(line)
     )
@@ -294,6 +295,12 @@ _MINUS_SIGNS = str.maketrans({sign: "-" for sign in "\u2010\u2011\u2012\u2013\u2
 _LEFT_OUT_AFTER = frozenset({"not", "without", "except", "excluding", "minus"})
 # What can stand around a word of a query without being part of it.
 _AROUND_A_WORD = "\"().,;!"
+# One word of a query as its words (see _words) and what stands between and around them.
+_PIECES = re.compile(r"[a-z0-9]+|[^a-z0-9]+")
+# What parts the words on either side of it, so that they are not one name: "a CSP.
+# Enterprises buying", "(CSP) enterprises", "CSP/enterprises". A hyphen or a quote
+# does not: "gsa-advantage", '"GSA Advantage"'.
+_PARTS_WORDS = frozenset(".,;:!?/\\|()[]{}<>")
 
 
 def _written_forms(rule: MandatoryRule) -> set[tuple[str, ...]]:
@@ -336,7 +343,9 @@ def _query_names(rule: MandatoryRule, query: str) -> bool:
     words that only together would spell a name written as one word ("uni
     cor", "ability one touch"). What is left out is one word, or all that
     its quotes or brackets hold; the words on either side of it are not a
-    name together.
+    name together. Nor are words with the end of a sentence, a slash or a
+    bracket between them ("is a CSP. Enterprises buying", "(CSP)
+    enterprises", "CSP/enterprises"): a hyphen or a quote joins, those part.
     """
     forms = _written_forms(rule)
     run: list[str] = []
@@ -370,8 +379,13 @@ def _query_names(rule: MandatoryRule, query: str) -> bool:
             # Some other site, whatever its name holds.
             run = []
             continue
-        for part in _words(word):
-            run.append(part)
+        for piece in _PIECES.findall(word):
+            if not piece[0].isascii() or not piece[0].isalnum():
+                # What ends a sentence or a clause, a slash, a bracket: the words on either side are not one name.
+                if any(sign in _PARTS_WORDS for sign in piece):
+                    run = []
+                continue
+            run.append(piece)
             if any(tuple(run[-len(form):]) == form for form in forms):
                 return True
     return False
