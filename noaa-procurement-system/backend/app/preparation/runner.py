@@ -1126,6 +1126,40 @@ def _finish(output_dir: Path, intake_id: str, run_id: str, steps: list[StepRecor
         pass
 
 
+def give_up(output_dir: Path, intake_id: str, run_id: str) -> None:
+    """Store that the run gave no result: it stopped. Only for a run that is not going, and never will be.
+
+    One that was never begun (the request that asked for it failed), or one
+    that was stopped (the application is stopping). Nothing is written
+    unless the preparation is still that run's and still pending: a run
+    that ended by itself has stored how, and a newer request is left alone.
+    Never for a run that is still going: stored as failed, the forms it
+    asked for would not be published (app.api.routes.packages), and it
+    would store its result over this.
+
+    Blocks, waiting for the preparation's lock. Raises the ``OSError`` when
+    the preparation cannot be read or written.
+    """
+    def apply(current: Preparation | None) -> Preparation:
+        if current is None or current.run_id != run_id or current.status != "pending":
+            raise _Superseded
+        current.finished_at = now_iso()
+        current.status, current.result, current.message = "failed", None, STOPPED
+        return current
+
+    if store.load(output_dir, intake_id) is None:
+        return
+    try:
+        store.mutate(output_dir, intake_id, apply)
+    except _Superseded:
+        pass
+
+
+async def abandon(output_dir: Path, intake_id: str, run_id: str) -> None:
+    """``give_up`` for a caller on the event loop, on the run's own threads for work on the stores."""
+    await _in_thread(give_up, Path(output_dir), intake_id, run_id)
+
+
 def _age(preparation: Preparation, limit: float) -> float:
     """How long ago the preparation was asked for, in seconds: from nothing to the whole time limit.
 

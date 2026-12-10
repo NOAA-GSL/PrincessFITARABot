@@ -81,6 +81,7 @@ SIGNED_IN = {
 SERVICE = {
     ("POST", "/api/service/intakes"), ("GET", "/api/service/intakes/{intake_id}"),
     ("GET", "/api/service/intakes/{intake_id}/documents/{filename}"),
+    ("POST", "/api/service/preparations"), ("GET", "/api/service/preparations/{external_ref}"),
 }
 SERVICE_SECRET = "s3cret-test-token-0123456789-abcdefgh"
 

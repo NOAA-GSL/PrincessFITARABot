@@ -1,0 +1,700 @@
+"""The workflow app's two calls for "Prepare this purchase": ask for a preparation, read it. Key for key.
+
+The request is the one the workflow app sends (its app/bot_client.py) and
+the answers are read as it reads them (its app/preparation.py).
+"""
+import asyncio
+import json
+import logging
+import threading
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from app import identity
+from app.api.routes import intake as intake_route
+from app.api.routes import packages as packages_route
+from app.api.routes import preparations
+from app.config import get_settings
+from app.main import app
+from app.preparation import runner, store
+from app.preparation.models import NO_SEARCH, STOPPED, TIMED_OUT, Brief, Preparation
+from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
+from tests.test_preparation.test_runner import (
+    CARD_FORMS,
+    CARD_FORMS_IT,
+    NOT_IT,
+    READ,
+    HeldForms,
+    answer_everything,
+    mandatory_replies,
+)
+
+# Long enough to count: a token setting under 32 characters switches the API off.
+SECRET = "s3cret-test-token-0123456789-abcdefgh"
+TOKEN = {"X-Service-Token": SECRET}
+REF = "PROC-2026-0007"
+URL = "/api/service/preparations"
+# As the workflow app sends it: the amount a number, the IT answer null while nobody has settled it.
+BODY = {
+    "external_ref": REF, "owner_email": "Pat.Lee@noaa.gov",
+    "what": "A label printer for the mail room", "why": "The old one failed.",
+    "estimated_cost": 420.0, "purchase_path": "micropurchase",
+    "return_url": "https://workflow.example.gov/procurement/7",
+    "prohibited_items": ["Food or bottled water", "Entertainment, gifts or awards"],
+    "extra_approvals": [{"key": "training", "label": "Training course"},
+                        {"key": "atypical", "label": "Atypical expense (treadmill desk and the like)"}],
+    "is_it_purchase": None,
+}
+# What the workflow app sends first, before each preparation: POST /api/service/intakes.
+INTAKE = {"external_ref": REF, "owner_email": "pat.lee@noaa.gov", "procurement_name": BODY["what"],
+          "is_it_purchase": False, "purchase_path": "micropurchase", "estimated_value": "420",
+          "return_url": BODY["return_url"]}
+READY_KEYS = {"status", "schema", "answers", "reasons", "sources", "flags", "model", "prepared_at", "sample"}
+ANSWER_KEYS = {"items", "price_sources", "vendor_website", "price_reasonable", "purchase_kind",
+               "is_it", "is_property", "extra_approvals", "third_party", "sec508"}
+BUSY = {"detail": "A preparation is already under way."}
+
+
+@pytest.fixture
+def on(monkeypatch: pytest.MonkeyPatch, example_defaults: Path) -> None:
+    """The service API switched on. Creating an intake reads the defaults, so the example file stands in."""
+    s = get_settings()
+    monkeypatch.setattr(s, "SERVICE_API_TOKEN", SECRET)
+    monkeypatch.setattr(s, "RETURN_URL_PREFIX", "https://workflow.example.gov/")
+
+
+@pytest.fixture
+def live(temp_output_dir: Path, on: None) -> Iterator[TestClient]:
+    """The application started, and stopped afterwards: a preparation runs on its event loop between requests."""
+    with TestClient(app) as started:
+        yield started
+
+
+def ask(client: TestClient, **changes: object) -> object:
+    return client.post(URL, json={**BODY, **changes}, headers=TOKEN)
+
+
+def look(client: TestClient, ref: str = REF) -> object:
+    return client.get(f"{URL}/{ref}", headers=TOKEN)
+
+
+def result(client: TestClient, ref: str = REF) -> dict:
+    """What the workflow app reads once the preparation is no longer pending."""
+    deadline = time.monotonic() + 20
+    while True:
+        body = look(client, ref).json()
+        if body.get("status") != "pending":
+            return body
+        assert time.monotonic() < deadline, "the preparation never ended"
+        time.sleep(0.01)
+
+
+def stored_intake(output_dir: Path, ref: str = REF) -> dict:
+    return json.loads((output_dir / "sessions" / f"intake-{ref}.json").read_text())
+
+
+def package(output_dir: Path) -> dict:
+    return json.loads((output_dir / "packages" / f"pkg-{REF}" / "package.json").read_text())
+
+
+def pending(output_dir: Path, *, asked_ago: float = 0, run_id: str = "someone-else") -> None:
+    asked = (datetime.now(UTC) - timedelta(seconds=asked_ago)).isoformat()
+    store.mutate(output_dir, REF, lambda current: Preparation(
+        intake_id=REF, run_id=run_id, status="pending", started_at=asked, request={}))
+
+
+# ── switched off, and the token ─────────────────────────────────────────────
+
+def test_the_calls_do_not_exist_without_a_token_setting(client: TestClient) -> None:
+    assert ask(client).status_code == 404
+    assert client.post(URL, content=b"{not json", headers=TOKEN).status_code == 404
+    assert look(client).status_code == 404
+
+
+def test_a_wrong_or_missing_token_is_401_before_the_body_is_read(client: TestClient, on: None,
+                                                                 temp_output_dir: Path) -> None:
+    assert client.post(URL, json=BODY).status_code == 401
+    assert client.post(URL, json=BODY, headers={"X-Service-Token": "no"}).status_code == 401
+    assert client.post(URL, content=b"{not json").status_code == 401
+    assert client.get(f"{URL}/{REF}").status_code == 401
+    assert client.get(f"{URL}/{REF}", headers={"X-Service-Token": "no"}).status_code == 401
+    assert not list((temp_output_dir / "sessions").iterdir()) and not (temp_output_dir / "preparations").exists()
+
+
+def test_the_calls_are_not_in_the_published_schema(client: TestClient, on: None) -> None:
+    assert not [path for path in client.get("/api/openapi.json").json()["paths"] if "preparations" in path]
+
+
+# ── asking, and reading what comes back ─────────────────────────────────────
+
+def test_asked_and_read_key_for_key(live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+                                    temp_output_dir: Path) -> None:
+    answer_everything(preparing, {**READ, "prohibited": [1], "extra_approvals": ["training"]})
+    assert live.post("/api/service/intakes", json=INTAKE, headers=TOKEN).status_code == 200
+    asked = ask(live)
+    assert asked.status_code == 202 and asked.json() == {"id": REF, "status": "pending"}
+
+    body = result(live)
+    assert set(body) == READY_KEYS
+    assert body["status"] == "ready" and body["schema"] == 1 and body["sample"] is False
+    answers = body["answers"]
+    assert set(answers) == ANSWER_KEYS
+    for item in answers["items"]:
+        assert set(item) == {"description", "part_number", "quantity", "unit_price", "link"}
+    for row in answers["price_sources"]:
+        assert set(row) == {"source", "type", "price", "link", "chosen"}
+        assert row["type"] in {"GSA", "Mandatory source", "Prior purchase", "Open market"}
+        assert row["chosen"] in {"Yes", ""}
+    assert [row["chosen"] for row in answers["price_sources"]].count("Yes") == 1
+    assert (answers["purchase_kind"], answers["is_it"], answers["is_property"], answers["sec508"]) == (
+        "Supplies", "Yes", "No", "Yes")
+    assert answers["third_party"] == "No" and answers["price_reasonable"]
+    assert set(body["reasons"]) == {"is_it", "is_property", "purchase_kind", "third_party"}
+    assert all(isinstance(reason, str) and reason for reason in body["reasons"].values())
+    # As the workflow app reads it: every source an http or https address, every flag an object
+    # with a kind it knows and a text, an extra approval under a key that was sent, and ticked too.
+    assert body["sources"] and all(set(source) == {"title", "url"} for source in body["sources"])
+    assert all(source["url"].startswith(("http://", "https://")) for source in body["sources"])
+    assert all(isinstance(flag, dict) and isinstance(flag["text"], str) and flag["text"] for flag in body["flags"])
+    assert {flag["kind"] for flag in body["flags"]} <= {"prohibited", "third_party", "extra_approval", "note"}
+    assert body["flags"][:2] == [
+        {"kind": "prohibited", "text": "This may include a prohibited item: Food or bottled water."},
+        {"kind": "extra_approval", "key": "training", "text": "This may need an extra approval: Training course."},
+    ]
+    assert answers["extra_approvals"] == ["training"]
+    assert body["model"] == "fake-model" and datetime.fromisoformat(body["prepared_at"])
+    # The forms are the card set, with Section 508: the reading said IT over the intake's "not IT".
+    assert sorted(fake_filler.calls) == CARD_FORMS_IT and package(temp_output_dir)["status"] == "completed"
+
+
+def test_what_is_stored_is_the_request_as_received_and_never_the_token(
+        live: TestClient, temp_output_dir: Path) -> None:
+    assert ask(live).status_code == 202
+    result(live)
+    kept = store.load(temp_output_dir, REF)
+    assert kept.request == {**BODY, "owner_email": "pat.lee@noaa.gov", "estimated_cost": "420.00"}
+    assert SECRET not in (temp_output_dir / "preparations" / f"prep-{REF}.json").read_text()
+
+
+def test_asking_makes_the_intake_when_there_is_none(live: TestClient, temp_output_dir: Path) -> None:
+    """The workflow app asks for the intake first; the call does not depend on it."""
+    assert ask(live, what="  A label printer\n for the mail room ").status_code == 202
+    made = stored_intake(temp_output_dir)
+    assert made["owner_email"] == "pat.lee@noaa.gov" and made["source"] == identity.SERVICE_MADE
+    assert made["purchase_path"] == "micropurchase" and made["return_url"] == BODY["return_url"]
+    # One line, as a name is; what it is for is the reason given.
+    assert made["procurement_name"] == "A label printer for the mail room" and made["purpose"] == BODY["why"]
+    assert made["estimated_value"] == "420.00" and made["is_it_purchase"] is None
+    assert made["requisition_number"] == REF
+
+
+def test_an_intake_that_is_there_keeps_what_it_holds_and_gets_the_reason_only_when_it_has_none(
+        live: TestClient, temp_output_dir: Path) -> None:
+    live.post("/api/service/intakes", json={**INTAKE, "procurement_name": "As first asked"}, headers=TOKEN)
+    assert ask(live, purchase_path="over_micropurchase").status_code == 202
+    held = stored_intake(temp_output_dir)
+    assert held["procurement_name"] == "As first asked" and held["estimated_value"] == "420"
+    assert held["purpose"] == BODY["why"] and held["purchase_path"] == "over_micropurchase"
+    result(live)
+    assert ask(live, why="Another reason.").status_code == 202
+    assert stored_intake(temp_output_dir)["purpose"] == BODY["why"]
+
+
+def test_pending_and_failed_as_the_workflow_app_reads_them(live: TestClient, temp_output_dir: Path) -> None:
+    assert ask(live).status_code == 202             # no provider in the tests: the preparation fails
+    assert result(live) == {"status": "failed", "message": NO_SEARCH}
+    pending(temp_output_dir)
+    assert look(live).json() == {"status": "pending"}
+
+
+def test_a_reference_never_asked_for_is_404(live: TestClient, temp_output_dir: Path) -> None:
+    assert look(live, "PROC-2026-0404").status_code == 404
+    assert look(live, "..%2Fx").status_code == 404
+    assert look(live, "x" * 65).status_code == 404
+    # An intake with no preparation: the same.
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    assert look(live).status_code == 404
+
+
+def test_a_preparation_beside_an_intake_that_is_not_the_workflow_app_s_is_not_read(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """The one rule of the service API: what the workflow app did not make is neither read nor written here."""
+    assert ask(live).status_code == 202
+    result(live)
+    record = stored_intake(temp_output_dir)
+    (temp_output_dir / "sessions" / f"intake-{REF}.json").write_text(json.dumps({**record, "source": None}))
+    assert look(live).status_code == 404
+
+
+# ── asking again ────────────────────────────────────────────────────────────
+
+def test_asking_again_while_one_is_under_way_is_409_and_changes_nothing(
+        live: TestClient, temp_output_dir: Path) -> None:
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    pending(temp_output_dir)
+    before = stored_intake(temp_output_dir)
+    again = ask(live, purchase_path="over_micropurchase", why="Another reason.")
+    assert again.status_code == 409 and again.json() == BUSY
+    assert store.load(temp_output_dir, REF).run_id == "someone-else" and stored_intake(temp_output_dir) == before
+
+
+def test_a_preparation_left_pending_past_its_time_limit_reads_as_out_of_time_and_may_be_asked_again(
+        live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy, temp_output_dir: Path) -> None:
+    """Its process died, or it was stopped: nothing will finish it, and nothing at start-up settles it."""
+    answer_everything(preparing)
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    pending(temp_output_dir, asked_ago=get_settings().PREPARATION_TIMEOUT_SECONDS + 1)
+    assert look(live).json() == {"status": "failed", "message": TIMED_OUT}
+    assert ask(live).status_code == 202
+    assert store.load(temp_output_dir, REF).run_id != "someone-else"
+    assert result(live)["status"] == "ready"
+
+
+def test_a_new_request_replaces_the_earlier_result(live: TestClient, preparing: FakeAgentProvider,
+                                                   fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    assert ask(live).status_code == 202
+    first = result(live)
+    assert len(first["answers"]["price_sources"]) == 3
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = grounded_reply(("CDW-G", "cdwg.com", 412.5))
+    assert ask(live).status_code == 202
+    second = result(live)
+    assert [(row["price"], row["chosen"]) for row in second["answers"]["price_sources"]] == [("412.50", "Yes")]
+
+
+def test_a_request_after_one_that_failed_is_taken(live: TestClient, preparing: FakeAgentProvider,
+                                                  fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "get_provider", lambda: None)
+    assert ask(live).status_code == 202 and result(live)["status"] == "failed"
+    monkeypatch.setattr(runner, "get_provider", lambda: preparing)
+    answer_everything(preparing)
+    assert ask(live).status_code == 202 and result(live)["status"] == "ready"
+
+
+# ── the IT answer ───────────────────────────────────────────────────────────
+
+def test_a_settled_it_answer_is_the_answer_and_the_forms_follow_it(
+        live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy, temp_output_dir: Path) -> None:
+    answer_everything(preparing, NOT_IT)
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    assert ask(live, is_it_purchase=True).status_code == 202
+    body = result(live)
+    assert (body["answers"]["is_it"], body["answers"]["sec508"]) == ("Yes", "Yes")
+    assert stored_intake(temp_output_dir)["is_it_purchase"] is True and sorted(fake_filler.calls) == CARD_FORMS_IT
+
+
+def test_a_settled_not_it_is_kept_over_a_reading_of_it(
+        live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy, temp_output_dir: Path) -> None:
+    answer_everything(preparing)
+    assert ask(live, is_it_purchase=False).status_code == 202
+    body = result(live)
+    assert (body["answers"]["is_it"], body["answers"]["sec508"]) == ("No", "Not applicable")
+    assert stored_intake(temp_output_dir)["is_it_purchase"] is False and sorted(fake_filler.calls) == CARD_FORMS
+
+
+def test_the_it_answer_may_be_left_out_altogether(live: TestClient, preparing: FakeAgentProvider,
+                                                  fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    body = {key: value for key, value in BODY.items() if key != "is_it_purchase"}
+    assert live.post(URL, json=body, headers=TOKEN).status_code == 202
+    assert result(live)["answers"]["is_it"] == "Yes"
+
+
+# ── what the agent is given ─────────────────────────────────────────────────
+
+def test_the_run_is_given_the_purchase_and_nothing_of_whose_it_is(live: TestClient,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[tuple] = []
+
+    async def run(*args: object) -> None:
+        given.append(args)
+
+    monkeypatch.setattr(runner, "run", run)
+    assert ask(live, is_it_purchase=True, estimated_cost="$1,250.5").status_code == 202
+    [(output_dir, intake_id, run_id, brief)] = given
+    assert (output_dir, intake_id) == (Path(get_settings().OUTPUT_DIR), REF)
+    assert run_id == store.load(output_dir, REF).run_id
+    assert brief == Brief(
+        what=BODY["what"], why=BODY["why"], estimated_cost="1250.50",
+        prohibited_items=tuple(BODY["prohibited_items"]),
+        extra_approvals=tuple((entry["key"], entry["label"]) for entry in BODY["extra_approvals"]),
+        is_it_purchase=True)
+
+
+# ── what is refused ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("change", [
+    {"what": ""}, {"what": "   "}, {"what": "x" * 2001}, {"what": "a\x00b"}, {"what": "a\x1bb"}, {"what": 7},
+    {"why": ""}, {"why": " \n "}, {"why": "x" * 2001}, {"why": "a\x07b"}, {"why": None},
+    {"estimated_cost": "abc"}, {"estimated_cost": "-5"}, {"estimated_cost": -0.01}, {"estimated_cost": True},
+    {"estimated_cost": None}, {"estimated_cost": ""}, {"estimated_cost": "1e3"}, {"estimated_cost": [420]},
+    {"estimated_cost": 1e30}, {"estimated_cost": "4 20"},
+    {"purchase_path": "sideways"}, {"purchase_path": None},
+    {"external_ref": "../x"}, {"external_ref": ""}, {"external_ref": "x" * 65},
+    {"owner_email": "not-an-address"}, {"owner_email": None},
+    {"return_url": "https://evil.example/"}, {"return_url": "https://workflow.example.gov/a b"},
+    {"is_it_purchase": "yes"}, {"is_it_purchase": 1},
+    {"prohibited_items": "Food"}, {"prohibited_items": [7]}, {"prohibited_items": ["x"] * 101},
+    {"prohibited_items": ["x" * 1001]},
+    {"extra_approvals": [{"key": "", "label": "x"}]}, {"extra_approvals": [{"label": "x"}]},
+    {"extra_approvals": [{"key": "k" * 201, "label": "x"}]}, {"extra_approvals": [{"key": "k", "label": "x" * 1001}]},
+    {"extra_approvals": [{"key": "k", "label": "x"}] * 101}, {"extra_approvals": ["training"]},
+])
+def test_a_request_that_cannot_be_used_is_422_and_nothing_is_stored(
+        client: TestClient, on: None, temp_output_dir: Path, change: dict) -> None:
+    refused = ask(client, **change)
+    assert refused.status_code == 422
+    assert not list((temp_output_dir / "sessions").iterdir()) and not (temp_output_dir / "preparations").exists()
+
+
+@pytest.mark.parametrize("missing", ["external_ref", "owner_email", "what", "why", "estimated_cost", "purchase_path"])
+def test_a_request_without_one_of_its_parts_is_422(client: TestClient, on: None, missing: str) -> None:
+    body = {key: value for key, value in BODY.items() if key != missing}
+    assert client.post(URL, json=body, headers=TOKEN).status_code == 422
+
+
+def test_text_that_is_not_valid_unicode_is_refused(client: TestClient, on: None, temp_output_dir: Path) -> None:
+    body = json.dumps({**BODY, "why": "half of a pair: MARK"}).replace("MARK", "\\ud800").encode()
+    assert b"\\ud800" in body
+    assert client.post(URL, content=body, headers=TOKEN).status_code == 422
+    assert not list((temp_output_dir / "sessions").iterdir())
+
+
+def test_a_refusal_does_not_repeat_what_was_sent(client: TestClient, on: None) -> None:
+    refused = ask(client, why="private words " + "x" * 2001, owner_email="nobody")
+    assert refused.status_code == 422 and "private words" not in refused.text and "nobody" not in refused.text
+
+
+def test_a_body_that_is_not_json_or_is_too_large_is_refused(client: TestClient, on: None) -> None:
+    assert client.post(URL, content=b"{not json", headers=TOKEN).status_code == 422
+    assert client.post(URL, content=b"[]", headers=TOKEN).status_code == 422
+    large = json.dumps({**BODY, "why": "x" * (70 * 1024)}).encode()
+    assert client.post(URL, content=large, headers=TOKEN).status_code == 413
+
+
+@pytest.mark.parametrize(("amount", "kept"), [
+    (420.0, "420.00"), (420, "420.00"), ("420", "420.00"), (420.5, "420.50"), ("$1,250", "1250.00"),
+    ("$ 1,250.5", "1250.50"), (0, "0.00"), (0.0, "0.00"), ("0", "0.00"), (1.999, "2.00"), (".5", "0.50"),
+    ("3200.", "3200.00"), (12345678901.25, "12345678901.25"),
+])
+def test_an_amount_is_a_number_or_text_and_may_be_nothing(live: TestClient, temp_output_dir: Path,
+                                                          monkeypatch: pytest.MonkeyPatch, amount: object,
+                                                          kept: str) -> None:
+    """The workflow app sends the number it read from what was typed, and asks only that it is an amount."""
+    briefs: list[Brief] = []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        briefs.append(brief)
+
+    monkeypatch.setattr(runner, "run", run)
+    assert ask(live, estimated_cost=amount).status_code == 202
+    assert store.load(temp_output_dir, REF).request["estimated_cost"] == kept == briefs[0].estimated_cost
+
+
+def test_the_lists_are_taken_as_the_workflow_app_s_own_configuration_may_hold_them(
+        live: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its keys and labels are any text that is not empty, and an entry of its prohibited items may be blank."""
+    briefs: list[Brief] = []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        briefs.append(brief)
+
+    monkeypatch.setattr(runner, "run", run)
+    assert ask(live, prohibited_items=["Food", "", "  ", " Gifts "],
+               extra_approvals=[{"key": "Bad Key", "label": " A label ", "document": "SF-182"},
+                                {"key": "it-hardware.2", "label": "x"}]).status_code == 202
+    assert briefs[0].prohibited_items == ("Food", "Gifts")
+    # A key is given back exactly as it was sent: the workflow app matches it whole.
+    assert briefs[0].extra_approvals == (("Bad Key", "A label"), ("it-hardware.2", "x"))
+
+
+def test_a_request_with_neither_list_and_no_return_link_is_taken(live: TestClient) -> None:
+    body = {key: value for key, value in BODY.items() if key not in ("prohibited_items", "extra_approvals")}
+    assert live.post(URL, json={**body, "return_url": None}, headers=TOKEN).status_code == 202
+
+
+# ── a reference that is someone else's ──────────────────────────────────────
+
+def test_a_reference_that_is_someone_else_s_intake_is_refused_and_not_as_a_preparation_under_way(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """The workflow app shows every 409 of this call as "A preparation is already under way."."""
+    live.post("/api/service/intakes", json={**INTAKE, "owner_email": "ann@noaa.gov"}, headers=TOKEN)
+    before = stored_intake(temp_output_dir)
+    refused = ask(live)
+    assert refused.status_code == 403
+    assert refused.json() == {"detail": "That reference is already in use by an intake that belongs to someone else."}
+    assert stored_intake(temp_output_dir) == before and store.load(temp_output_dir, REF) is None
+
+
+def test_a_reference_that_is_an_intake_made_in_the_wizard_is_refused(live: TestClient, temp_output_dir: Path) -> None:
+    made = live.post("/api/intake", json={"requisition_number": REF, "procurement_name": "Mine"})
+    assert made.status_code == 200
+    assert ask(live).status_code == 403 and store.load(temp_output_dir, REF) is None
+    assert stored_intake(temp_output_dir)["procurement_name"] == "Mine"
+
+
+def test_a_reference_with_someone_else_s_package_left_under_it_is_refused(
+        live: TestClient, temp_output_dir: Path) -> None:
+    left = temp_output_dir / "packages" / f"pkg-{REF}"
+    left.mkdir()
+    (left / "package.json").write_text(json.dumps({"id": f"pkg-{REF}", "intake_id": REF, "status": "completed",
+                                                   "owner_email": "ann@noaa.gov", "documents": []}))
+    assert ask(live).status_code == 403
+    assert not list((temp_output_dir / "sessions").iterdir()) and store.load(temp_output_dir, REF) is None
+
+
+# ── what cannot be read just now ────────────────────────────────────────────
+
+def _unreadable(*args: object) -> None:
+    raise OSError(5, "Input/output error")
+
+
+def test_a_preparation_that_cannot_be_read_just_now_is_503_not_no_preparation(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workflow app takes a 404 for a preparation that is lost, and lets it be asked for again."""
+    assert ask(live).status_code == 202
+    result(live)
+    before = store.load(temp_output_dir, REF)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "load", _unreadable)
+        cannot = look(live)
+        assert cannot.status_code == 503 and "Input/output" not in cannot.text
+        # Nor is it "none under way" for a new request: nothing is asked, and nothing changed.
+        assert ask(live).status_code == 503
+    assert store.load(temp_output_dir, REF) == before
+
+
+def test_an_intake_that_cannot_be_read_just_now_is_503_on_both_calls(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ask(live).status_code == 202
+    result(live)
+    before = store.load(temp_output_dir, REF)
+
+    def cannot_read(*args: object) -> None:
+        raise identity.CannotReadError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity, "intake_record", cannot_read)
+        assert look(live).status_code == 503 and ask(live).status_code == 503
+    assert store.load(temp_output_dir, REF) == before
+
+
+# ── the order of what a request changes ─────────────────────────────────────
+
+def test_a_request_asked_again_writes_its_new_run_before_anything_changes_the_intake(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier run still going writes nothing more from then on: it never works on an intake changed under it."""
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    pending(temp_output_dir, asked_ago=get_settings().PREPARATION_TIMEOUT_SECONDS + 1, run_id="earlier")
+    seen: list[str] = []
+    save = intake_route.save_intake
+
+    def saved(intake_id: str, data: dict, sessions_dir: Path) -> None:
+        seen.append(store.load(temp_output_dir, REF).run_id)
+        save(intake_id, data, sessions_dir)
+
+    monkeypatch.setattr("app.api.routes.service.save_intake", saved)
+    assert ask(live, purchase_path="over_micropurchase").status_code == 202
+    assert seen and "earlier" not in seen and seen == [store.load(temp_output_dir, REF).run_id] * len(seen)
+
+
+def test_a_request_whose_intake_cannot_be_brought_up_to_date_leaves_no_preparation_waiting(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """The run was never begun: it is said to have stopped, under its own run, and may be asked for again."""
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    ran: list[str] = []
+
+    async def run(output_dir: Path, intake_id: str, run_id: str, brief: Brief) -> None:
+        ran.append(run_id)
+
+    def cannot_read(*args: object) -> None:
+        raise identity.CannotReadError
+
+    monkeypatch.setattr(runner, "run", run)
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.routes.service.load_intake", cannot_read)
+        assert ask(live).status_code == 503 and ran == []
+    assert look(live).json() == {"status": "failed", "message": STOPPED}
+    assert "could not be stored as stopped" not in caplog.text
+    assert ask(live).status_code == 202 and len(ran) == 1
+
+
+def test_a_request_whose_preparation_cannot_be_written_is_503_and_the_intake_is_as_it_was(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    before = stored_intake(temp_output_dir)
+    monkeypatch.setattr(store, "mutate", _unreadable)
+    assert ask(live, purchase_path="over_micropurchase").status_code == 503
+    assert stored_intake(temp_output_dir) == before
+
+
+# ── the run, and the application stopping ───────────────────────────────────
+
+def test_the_run_is_a_task_the_route_keeps_until_it_has_ended(live: TestClient,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not a task of the request: the answer does not wait for it, and nothing but the route holds on to it."""
+    go, kept = threading.Event(), []
+
+    async def run(*args: object) -> None:
+        kept.append(dict(preparations._runs))
+        while not go.is_set():
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(runner, "run", run)
+    began = time.monotonic()
+    assert ask(live).status_code == 202 and time.monotonic() - began < 5
+    assert look(live).json() == {"status": "pending"}       # the application answers while the run goes on
+    [(task, whose)] = preparations._runs.items()
+    assert isinstance(task, asyncio.Task) and not task.done() and whose[1] == REF
+    go.set()
+    deadline = time.monotonic() + 5
+    while preparations._runs and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert preparations._runs == {} and kept and list(kept[0].values()) == [whose]
+
+
+def test_the_application_stops_its_runs_before_it_ends_their_threads_and_says_that_they_stopped(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    stop = runner.stop
+
+    async def run(*args: object) -> None:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            order.append("the run was stopped")
+            raise
+
+    async def stopped() -> None:
+        order.append("the threads were ended")
+        await stop()
+
+    monkeypatch.setattr(runner, "run", run)
+    monkeypatch.setattr(runner, "stop", stopped)
+    with TestClient(app) as started:
+        assert ask(started).status_code == 202
+        assert look(started).json() == {"status": "pending"}
+    assert order == ["the run was stopped", "the threads were ended"] and preparations._runs == {}
+    # Nothing will finish it: a reader is told so at once, and it may be asked for again at once.
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message) == ("failed", STOPPED)
+    with TestClient(app) as started:
+        assert look(started).json() == {"status": "failed", "message": STOPPED}
+        assert ask(started).status_code == 202
+
+
+def test_forms_being_made_when_the_application_stops_are_finished_and_not_published(
+        temp_output_dir: Path, on: None, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run that asked for them was stopped, and gave no answers for them to match."""
+    answer_everything(preparing)
+    forms = HeldForms(monkeypatch, at_last_document=fake_filler)
+    def let_go_once_the_run_is_stored_as_stopped() -> None:
+        deadline = time.monotonic() + 10
+        while store.load(temp_output_dir, REF).status == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        forms._release.set()
+
+    stopping = threading.Thread(target=let_go_once_the_run_is_stored_as_stopped)
+    with TestClient(app) as started:
+        assert ask(started).status_code == 202
+        assert forms.started.wait(10)
+        stopping.start()
+    stopping.join(15)
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message) == ("failed", STOPPED)
+    record = package(temp_output_dir)
+    assert (record["status"], record["documents"]) == ("failed", [])
+    assert record["error"] == packages_route.PREPARATION_FAILED
+
+
+def test_a_run_that_ended_by_itself_is_not_said_to_have_stopped_when_the_application_stops(
+        temp_output_dir: Path, on: None, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    with TestClient(app) as started:
+        assert ask(started).status_code == 202
+        assert result(started)["status"] == "ready"
+    assert store.load(temp_output_dir, REF).status == "ready"
+
+
+def test_a_run_given_up_is_not_said_to_have_stopped_once_it_is_another_s_or_has_ended(temp_output_dir: Path) -> None:
+    runner.give_up(temp_output_dir, REF, "run-1")                   # nothing stored: nothing written
+    assert store.load(temp_output_dir, REF) is None
+    pending(temp_output_dir, run_id="run-2")
+    runner.give_up(temp_output_dir, REF, "run-1")
+    assert store.load(temp_output_dir, REF).status == "pending"
+    store.mutate(temp_output_dir, REF, lambda current: current.model_copy(update={"status": "ready", "result": {}}))
+    runner.give_up(temp_output_dir, REF, "run-2")
+    assert store.load(temp_output_dir, REF).status == "ready"
+    pending(temp_output_dir, run_id="run-3")
+    runner.give_up(temp_output_dir, REF, "run-3")
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message, kept.result) == ("failed", STOPPED, None) and kept.finished_at
+
+
+# ── the preparation's lock is never waited for on the event loop ────────────
+
+def test_the_application_answers_while_a_request_waits_for_the_preparation_s_lock(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """A publish holds that lock while files move: a request that waits for it must not hold everything up."""
+    live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+    pending(temp_output_dir, asked_ago=10_000)
+    answers: list[int] = []
+    with store.held(temp_output_dir, REF):
+        waiting = threading.Thread(target=lambda: answers.append(ask(live).status_code))
+        waiting.start()
+        waiting.join(0.3)
+        assert waiting.is_alive() and answers == []
+        # Reading never waits for the lock, and the rest of the application goes on.
+        others: list[object] = []
+        meanwhile = threading.Thread(daemon=True, target=lambda: others.extend(
+            [look(live).json(), live.get("/api/health").status_code]))
+        meanwhile.start()
+        meanwhile.join(10)
+        assert others == [{"status": "failed", "message": TIMED_OUT}, 200]
+    waiting.join(10)
+    assert answers == [202]
+
+
+# ── what is logged ──────────────────────────────────────────────────────────
+
+def test_nothing_of_a_request_is_logged_but_its_reference(live: TestClient, preparing: FakeAgentProvider,
+                                                         fake_filler: FillerSpy,
+                                                         caplog: pytest.LogCaptureFixture) -> None:
+    answer_everything(preparing)
+    with caplog.at_level(logging.DEBUG):
+        assert ask(live).status_code == 202
+        result(live)
+        ask(live, owner_email="nobody")
+        client_error = ask(live, estimated_cost="private amount")
+        assert client_error.status_code == 422
+    logged = caplog.text.lower()
+    for private in (SECRET.lower(), "pat.lee", "label printer for the mail room", "the old one failed",
+                    "workflow.example.gov", "food or bottled water", "training course", "private amount"):
+        assert private not in logged, private
+    assert REF.lower() in logged
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["no intake yet", "an intake that is there"])
+def test_a_reference_refused_only_as_the_intake_is_written_is_refused_the_same_way(
+        live: TestClient, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, there: bool) -> None:
+    """It became someone else's between the look and the write: still not "a preparation is under way"."""
+    if there:
+        live.post("/api/service/intakes", json=INTAKE, headers=TOKEN)
+
+    def refused(*args: object, **kwargs: object) -> None:
+        raise HTTPException(status_code=409, detail="That reference still has a package or quotes under it.")
+
+    monkeypatch.setattr("app.api.routes.preparations.put_intake", refused)
+    assert ask(live).status_code == 403
+    # Nothing is left waiting: no preparation, or one that says it stopped.
+    kept = store.load(temp_output_dir, REF)
+    assert kept is None if not there else (kept.status, kept.message) == ("failed", STOPPED)

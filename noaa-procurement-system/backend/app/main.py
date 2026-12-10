@@ -7,7 +7,18 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import errors
-from app.api.routes import defaults, estimates, files, health, intake, packages, quotes, service, sourcing
+from app.api.routes import (
+    defaults,
+    estimates,
+    files,
+    health,
+    intake,
+    packages,
+    preparations,
+    quotes,
+    service,
+    sourcing,
+)
 from app.config import get_settings
 from app.preparation import runner as preparation_runner
 from app.research import mode
@@ -75,6 +86,9 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("Shutting down application")
+    # The preparations still running are stopped first, and stored as stopped: one still
+    # going would begin work on threads that are about to be ended.
+    await preparations.stop()
     # Forms a preparation is still making are finished, and its worker threads ended: off the
     # event loop, and not on the threads that model and search calls use.
     await preparation_runner.stop()
@@ -123,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(defaults.router, prefix=settings.API_V1_PREFIX, tags=["Defaults"])
     # The workflow app's private API: 404 unless SERVICE_API_TOKEN is set (see ServiceGate above).
     app.include_router(service.router, prefix=settings.API_V1_PREFIX, tags=["Service"])
+    app.include_router(preparations.router, prefix=settings.API_V1_PREFIX, tags=["Service"])
 
     return app
 
