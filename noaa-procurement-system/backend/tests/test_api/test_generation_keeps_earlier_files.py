@@ -278,6 +278,19 @@ def test_a_failed_generation_leaves_the_earlier_package_and_zip(
     assert got.status_code == 200 and got.content == OLD_ZIP
 
 
+def test_the_note_of_a_failed_attempt_on_a_ready_package_names_the_error_by_its_type_and_not_by_its_text(
+    client: TestClient, out: Path, fails: None
+) -> None:
+    """The error is none of the application's own: its text can repeat what the documents were made from."""
+    _intake(client, out, None, ANN)
+    pkg = _earlier(out, owner_email="ann@noaa.gov")
+    assert _generate(client, ANN).status_code == 200
+    after = _record(pkg)
+    assert after["status"] == "completed" and after["last_attempt_failed"] is True
+    assert after["last_attempt_error"] == "The documents could not be made (RuntimeError)."
+    assert "the last document could not be made" not in json.dumps(after)
+
+
 def test_the_first_generation_for_an_owner_clears_an_unowned_folder_only_after_it_succeeds(
     client: TestClient, out: Path, works: None
 ) -> None:

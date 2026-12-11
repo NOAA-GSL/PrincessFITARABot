@@ -30,8 +30,10 @@ What is pinned:
 - logs and what is stored name an error by its type: its text can hold the
   prompt, the key or the request; and nothing a model wrote is logged.
 """
+import errno
 import json
 import logging
+import os
 import re
 import time
 import unicodedata
@@ -46,6 +48,7 @@ import openpyxl
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from app import defaults as defaults_module
 from app.config import get_settings
@@ -671,5 +674,48 @@ def test_forms_that_fail_are_stored_by_the_type_of_their_error_not_its_text(
     record = package(temp_output_dir)
     assert record["status"] == "failed" and record["documents"] == []
     assert record["error"] == "The documents could not be made (ValueError)."
+    assert_logs_say_no_more_than_a_type(caplog)
+    assert LEAK not in kept_text(temp_output_dir)
+
+
+def test_a_full_disk_is_logged_by_its_number_and_the_system_s_words_and_never_by_a_file_s_name(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """The record keeps the type and no more; the log is where the cause is, as far as it can hold nothing typed."""
+    def full(self: form_filler.NOAAFormFiller) -> Path:
+        # As the system raises it, with the name of the file: a document's name can hold what was typed.
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), f"/out/{LEAK} {self.data['procurement_name']}.xlsx")
+
+    monkeypatch.setattr(form_filler.NOAAFormFiller, "fill_igce", full)
+    with caplog.at_level(logging.DEBUG):
+        body = prepare(live)
+    assert body["status"] == "ready" and runner.FORMS_FAILED in [flag["text"] for flag in body["flags"]]
+    record = package(temp_output_dir)
+    assert record["status"] == "failed" and record["error"] == "The documents could not be made (OSError)."
+    failed = [entry.getMessage() for entry in caplog.records
+              if entry.name == "app.api.routes.packages" and "its generation failed" in entry.getMessage()]
+    assert failed == [f"Package pkg-{REF}: its generation failed (OSError, errno {errno.ENOSPC}: {os.strerror(errno.ENOSPC)})"]
+    assert_logs_say_no_more_than_a_type(caplog)
+    assert "/out/" not in caplog.text and ".xlsx" not in caplog.text
+    assert LEAK not in kept_text(temp_output_dir) and str(errno.ENOSPC) not in record["error"]
+
+
+def test_a_validation_error_that_stops_the_forms_is_logged_by_where_and_what_kind_and_not_by_the_value(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    class Amount(BaseModel):
+        quantity: int
+
+    def refused(self: form_filler.NOAAFormFiller) -> Path:
+        Amount.model_validate({"quantity": f"{LEAK} {self.data['procurement_name']}"})
+        raise AssertionError("the value is no number")
+
+    monkeypatch.setattr(form_filler.NOAAFormFiller, "fill_igce", refused)
+    with caplog.at_level(logging.DEBUG):
+        prepare(live)
+    assert package(temp_output_dir)["error"] == "The documents could not be made (ValidationError)."
+    failed = [entry.getMessage() for entry in caplog.records
+              if entry.name == "app.api.routes.packages" and "its generation failed" in entry.getMessage()]
+    assert failed == [f"Package pkg-{REF}: its generation failed (ValidationError [(('quantity',), 'int_parsing')])"]
     assert_logs_say_no_more_than_a_type(caplog)
     assert LEAK not in kept_text(temp_output_dir)

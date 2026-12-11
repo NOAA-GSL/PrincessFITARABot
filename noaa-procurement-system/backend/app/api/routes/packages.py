@@ -28,6 +28,7 @@ from app.estimates import store as estimate_store
 from app.estimates.merge import EstimateNotReadyError, build_generation_data
 from app.estimates.quote_data import load_quote_extracted
 from app.intake_migration import migrate_intake
+from app.log_detail import error_detail
 from app.models import (
     PackageGenerateRequest,
     PackageListResponse,
@@ -1126,7 +1127,9 @@ def _said_of(error: Exception) -> str:
     The text of any other error is not kept: it can repeat what the
     documents were being made from (a validation error quotes the value it
     refused, an error of the disk the path) or what something outside was
-    sent. Its type says what kind of failure it was, here and in the log.
+    sent. Its type says what kind of failure it was; the log, which no
+    person who asked reads, has what more of the cause can hold nothing
+    typed (app.log_detail).
     """
     if isinstance(error, preparation_store.NotCurrentError) and str(error) in (PREPARATION_MOVED_ON, PREPARATION_FAILED):
         return str(error)
@@ -1147,8 +1150,9 @@ def _record_failure(
     put back over it. A publish that failed before its first file had moved
     has changed nothing, and is a failed attempt like any other.
     """
-    # By its type, here and in the record: see _said_of.
-    logger.warning("Package %s: its generation failed (%s)", package_id, type(error).__name__)
+    # By its type in the record (see _said_of). The log has the cause as far as it is safe to
+    # say: the number of an error of the disk, the places of a validation error, never a text.
+    logger.warning("Package %s: its generation failed (%s)", package_id, error_detail(error))
     with package_lock(base, package_id):
         if _still_latest(output_dir, generation, owner) is None:
             logger.info("Package %s: a generation that was overtaken failed; nothing is recorded", package_id)
@@ -1160,7 +1164,7 @@ def _record_failure(
             # written over it. The note stays, and tells the attempt as one
             # that did not finish once it is old (see _as_it_stands).
             logger.warning("Package %s: its record could not be read, a failed generation is not recorded (%s)",
-                           package_id, type(e).__name__)
+                           package_id, error_detail(e))
             return
         if earlier is not None and _is_ready(earlier):
             record = {**earlier, "last_attempt_failed": True, "last_attempt_at": datetime.now(UTC).isoformat(),
@@ -1172,7 +1176,7 @@ def _record_failure(
             (output_dir / PENDING).unlink(missing_ok=True)
         except OSError as e:
             logger.warning("Package %s: could not remove the note of a failed generation (%s)",
-                           package_id, type(e).__name__)
+                           package_id, error_detail(e))
 
 
 def create_document_record(file_path: Path, name: str, settings: Settings) -> dict:
