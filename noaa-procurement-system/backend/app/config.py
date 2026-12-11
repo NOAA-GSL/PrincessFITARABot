@@ -9,6 +9,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.models.estimate import MAX_UNIT_PRICE
 
 
+# The bounds of PREPARATION_TIMEOUT_SECONDS (see the setting).
+MIN_PREPARATION_TIMEOUT_SECONDS = 30
+MAX_PREPARATION_TIMEOUT_SECONDS = 540
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
@@ -78,8 +83,11 @@ class Settings(BaseSettings):
     SERVICE_REFERENCE_PREFIX: str | None = None
 
     # --- "Prepare this purchase" (service API only; needs SERVICE_API_TOKEN) ---
-    # The whole unattended run's limit, in seconds.
-    PREPARATION_TIMEOUT_SECONDS: float = 180
+    # The whole unattended run's limit, in seconds: from 30 to 540. Under 30 a run can do
+    # nothing (one lookup in SAM.gov alone is waited for up to 20). The workflow app takes a
+    # preparation it asked for 600 seconds ago as lost and lets it be asked for again, so the
+    # limit here must have passed before then. Anything else stops the application at startup.
+    PREPARATION_TIMEOUT_SECONDS: float = Field(default=180, allow_inf_nan=False)
     # Items researched per preparation; a request naming more gets a note.
     PREPARATION_MAX_ITEMS: int = Field(default=10, ge=1)
     # The micropurchase threshold, in dollars: the most one unit may cost in a price taken from
@@ -99,6 +107,16 @@ class Settings(BaseSettings):
         # A price is held against the threshold to the cent: a part of a cent in it is a mistake.
         if round(value, 2) != value:
             raise ValueError("must be an amount in dollars and cents, with no more than two decimals")
+        return value
+
+    @field_validator("PREPARATION_TIMEOUT_SECONDS")
+    @classmethod
+    def _a_limit_a_run_can_work_in(cls, value: float) -> float:
+        if not MIN_PREPARATION_TIMEOUT_SECONDS <= value <= MAX_PREPARATION_TIMEOUT_SECONDS:
+            raise ValueError(
+                f"must be a number of seconds from {MIN_PREPARATION_TIMEOUT_SECONDS} to "
+                f"{MAX_PREPARATION_TIMEOUT_SECONDS}: a shorter run can do nothing, and the workflow app takes a "
+                "preparation as lost after 600 seconds")
         return value
 
     @field_validator("SAM_API_KEY_EXPIRES", mode="before")

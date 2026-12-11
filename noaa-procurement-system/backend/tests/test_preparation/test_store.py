@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from pydantic import ValidationError
+
 from app.config import Settings, get_settings
 from app.preparation import store
 from app.preparation.models import STOPPED, TIMED_OUT, Brief, Preparation, money, now_iso
@@ -25,6 +27,35 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=None)
     assert s.PREPARATION_TIMEOUT_SECONDS == 180
     assert s.PREPARATION_MAX_ITEMS == 10
+
+
+@pytest.mark.parametrize("seconds", [30, 30.5, 180, 540, "45"])
+def test_a_time_limit_from_thirty_seconds_to_five_hundred_and_forty_is_taken(
+        monkeypatch: pytest.MonkeyPatch, seconds: object) -> None:
+    monkeypatch.delenv("PREPARATION_TIMEOUT_SECONDS", raising=False)
+    assert Settings(_env_file=None, PREPARATION_TIMEOUT_SECONDS=seconds).PREPARATION_TIMEOUT_SECONDS == float(seconds)
+
+
+@pytest.mark.parametrize("seconds", [0, -5, 29.9, 540.1, 600, 1e9, "nan", "inf", "-inf", float("nan"), "soon", ""])
+def test_any_other_time_limit_stops_the_application_at_startup_with_a_sentence(
+        monkeypatch: pytest.MonkeyPatch, seconds: object) -> None:
+    """Nothing, a negative number and "nan" loaded: a run then began nothing, or was never past its limit."""
+    monkeypatch.delenv("PREPARATION_TIMEOUT_SECONDS", raising=False)
+    with pytest.raises(ValidationError) as refused:
+        Settings(_env_file=None, PREPARATION_TIMEOUT_SECONDS=seconds)
+    assert "PREPARATION_TIMEOUT_SECONDS" in str(refused.value)
+    if isinstance(seconds, int | float) and seconds == seconds:
+        assert ("must be a number of seconds from 30 to 540: a shorter run can do nothing, and the workflow app "
+                "takes a preparation as lost after 600 seconds") in str(refused.value)
+
+
+def test_the_time_limit_is_read_from_the_environment_and_held_to_the_same_bounds(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PREPARATION_TIMEOUT_SECONDS", "240")
+    assert Settings(_env_file=None).PREPARATION_TIMEOUT_SECONDS == 240
+    monkeypatch.setenv("PREPARATION_TIMEOUT_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_nothing_stored_reads_as_none_and_creates_nothing(tmp_path: Path) -> None:
