@@ -105,11 +105,9 @@ def _is_there(template: Path) -> bool:
 
 # IT Compliance in Acquisition Checklist — see
 # docs/superpowers/specs/2026-05-09-it-compliance-checklist-design.md
-# The 3% NOAALink fee mirrors the formula in IGCE-template.xlsx (Summary!F16..F20
-# = E16..E20 * 1.03). If NOAA changes the rate, update both this constant and
-# the IGCE template formula together.
+# The threshold is compared with the procurement total as the IGCE states it
+# (IGCE-template.xlsx, Summary!E21): the sum of the lines, with nothing added.
 IT_COMPLIANCE_ITSO_THRESHOLD_USD = 250_000
-NOAALINK_FEE_MULTIPLIER = 1.03
 
 
 _LINE_HEIGHT_POINTS = 15.0
@@ -1508,12 +1506,12 @@ class NOAAFormFiller:
             return f"{head}. {product_desc}"
         return head
 
-    def _compute_procurement_total_with_noaalink_fee(self) -> float:
-        """Mirror IGCE Summary!F21 — base year * 1.03.
+    def _compute_procurement_total(self) -> float:
+        """Mirror IGCE Summary!E21: the base year's total, the sum of its lines.
 
         Today only the IGCE Base Year sheet is populated (option years stay
-        empty), so F21 reduces to base_year * 1.03. Falls back to quote
-        total * 1.03 when no line items are available so the threshold check
+        empty), so E21 reduces to the base year. Falls back to the quote
+        total when no line items are available so the threshold check
         still has a reasonable input.
         """
         line_items = self.data.get("line_items") or []
@@ -1525,11 +1523,11 @@ class NOAAFormFiller:
             except (TypeError, ValueError):
                 continue
         if base_year_total > 0:
-            return base_year_total * NOAALINK_FEE_MULTIPLIER
+            return base_year_total
 
         quote_total = self.data.get("total_amount")
         try:
-            return float(quote_total or 0) * NOAALINK_FEE_MULTIPLIER
+            return float(quote_total or 0)
         except (TypeError, ValueError):
             return 0.0
 
@@ -1748,7 +1746,7 @@ class NOAAFormFiller:
         """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF form.
 
         CISO_Name/CISO_Phone are populated based solely on the procurement
-        total (with NOAALink fee): ITSO at or above $250k, ISSO below.
+        total, the sum of the lines: ITSO at or above $250k, ISSO below.
         ISSO_Name/ISSO_Phone are always populated. Question_1 and
         SupplementalInfo_YN flip on whether the procurement is IT.
 
@@ -1776,15 +1774,15 @@ class NOAAFormFiller:
             itso = contacts["itso"]
 
             is_it = self._is_it_for_508()
-            total_with_fee = self._compute_procurement_total_with_noaalink_fee()
-            if total_with_fee <= 0:
+            procurement_total = self._compute_procurement_total()
+            if procurement_total <= 0:
                 logger.warning(
                     f"IT Compliance Checklist: procurement total is 0 (no line items "
                     f"and no quote total) for {self.req_num}; defaulting CISO_* to ISSO."
                 )
 
             ciso_contact = (
-                itso if total_with_fee >= IT_COMPLIANCE_ITSO_THRESHOLD_USD else isso
+                itso if procurement_total >= IT_COMPLIANCE_ITSO_THRESHOLD_USD else isso
             )
 
             fisma_id = office.get("fisma_id", "") or self.data.get("fisma_id", "")

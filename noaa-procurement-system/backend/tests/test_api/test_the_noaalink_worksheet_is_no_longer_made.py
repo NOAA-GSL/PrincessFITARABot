@@ -63,7 +63,7 @@ def _names_the_worksheet(text: object) -> bool:
 
 
 def test_the_form_filler_has_no_worksheet_and_no_template_for_one() -> None:
-    assert not [name for name in dir(NOAAFormFiller) if "noaalink" in name.lower() and "fee" not in name.lower()]
+    assert not [name for name in dir(NOAAFormFiller) if "noaalink" in name.lower()]
     assert not [path.name for path in TEMPLATES.iterdir() if "noaalink" in path.name.lower()]
     assert "NOAALink" not in defaults.DOCUMENT_NAMES
 
