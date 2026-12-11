@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 from app import defaults, package_rules
 from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quote_statement
 from app.identity import NOT_THERE
+from app.log_detail import error_detail
 from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
@@ -239,7 +240,7 @@ class NOAAFormFiller:
             return output
 
         except Exception as e:
-            logger.error(f"Failed to fill IGCE: {e}")
+            logger.error(f"Failed to fill IGCE ({error_detail(e)})")
             return None
 
     def _select_igce_section(self) -> str:
@@ -674,7 +675,7 @@ class NOAAFormFiller:
             return pdf_path or output
 
         except Exception as e:
-            logger.error(f"Failed to fill Statement of Need: {e}")
+            logger.error(f"Failed to fill Statement of Need ({error_detail(e)})")
             return None
 
     def _should_name_vendor(self) -> bool:
@@ -932,7 +933,7 @@ class NOAAFormFiller:
             return pdf_path or output
 
         except Exception as e:
-            logger.error(f"Failed to fill IAA Attachment B: {e}")
+            logger.error(f"Failed to fill IAA Attachment B ({error_detail(e)})")
             return None
 
     def _generate_iaa_ai_content(self) -> dict[str, str]:
@@ -1244,7 +1245,7 @@ class NOAAFormFiller:
             return pdf_path or output
 
         except Exception as e:
-            logger.error(f"Failed to fill Brand/Sole Source: {e}")
+            logger.error(f"Failed to fill Brand/Sole Source ({error_detail(e)})")
             return None
 
     def _generate_rationale_justification(self) -> str:
@@ -1383,7 +1384,7 @@ class NOAAFormFiller:
             return output
 
         except Exception as e:
-            logger.error(f"Failed to fill Section 508: {e}")
+            logger.error(f"Failed to fill Section 508 ({error_detail(e)})")
             return None
 
     # NOAALink "type of requirement" category keywords. A procurement can span
@@ -1534,7 +1535,7 @@ class NOAAFormFiller:
             return output
 
         except Exception as e:
-            logger.error(f"Failed to fill NOAALink: {e}")
+            logger.error(f"Failed to fill NOAALink ({error_detail(e)})")
             return None
 
     def _generate_it_description(self) -> str:
@@ -1793,7 +1794,7 @@ class NOAAFormFiller:
             return output
 
         except Exception as e:
-            logger.error(f"Failed to fill FITARA Checklist: {e}")
+            logger.error(f"Failed to fill FITARA Checklist ({error_detail(e)})")
             return None
 
     def _sync_choice_indices(self, pdf_path: Path) -> None:
@@ -1844,7 +1845,7 @@ class NOAAFormFiller:
             doc.close()
             logger.info(f"Synced {synced} choice-field index(es) in {pdf_path.name}")
         except Exception as e:
-            logger.error(f"Failed to sync choice indices in {pdf_path}: {e}")
+            logger.error(f"Failed to sync choice indices in {pdf_path.name} ({error_detail(e)})")
 
     def _clear_signature_fields(self, pdf_path: Path) -> None:
         """Reset every /Sig widget in a PDF to a true blank signing surface.
@@ -1878,7 +1879,7 @@ class NOAAFormFiller:
                 )
             doc.close()
         except Exception as e:
-            logger.error(f"Failed to clear signature fields in {pdf_path}: {e}")
+            logger.error(f"Failed to clear signature fields in {pdf_path.name} ({error_detail(e)})")
 
     def fill_it_compliance_checklist(self) -> Path | None:
         """Fill the NOAA IT Compliance in Acquisition Checklist v5.0 PDF form.
@@ -1973,7 +1974,7 @@ class NOAAFormFiller:
             return output
 
         except Exception as e:
-            logger.error(f"Failed to fill IT Compliance Checklist: {e}")
+            logger.error(f"Failed to fill IT Compliance Checklist ({error_detail(e)})")
             return None
 
     def _set_radio_buttons(self, pdf_path: Path, choices: dict[str, str]) -> None:
@@ -2052,7 +2053,7 @@ class NOAAFormFiller:
                 doc.save(str(pdf_path), incremental=True, encryption=0)
             doc.close()
         except Exception as e:
-            logger.error(f"Failed to set radio buttons in {pdf_path}: {e}")
+            logger.error(f"Failed to set radio buttons in {pdf_path.name} ({error_detail(e)})")
 
     def _package_contents(self) -> str:
         """The numbered list of documents for the Package Summary.
@@ -2154,7 +2155,8 @@ class NOAAFormFiller:
             else:
                 put(cell)
         except Exception as e:
-            logger.warning(f"Could not set cell {cell_ref}: {e}")
+            # By its type: the library's error quotes the value it could not take.
+            logger.warning(f"Could not set cell {cell_ref} ({error_detail(e)})")
 
     def _add_signature_fields_to_sole_source(self, pdf_path: Path) -> None:
         """Add fillable signature and date form fields to Brand/Sole Source PDF.
@@ -2240,7 +2242,7 @@ class NOAAFormFiller:
             doc.close()
 
         except Exception as e:
-            logger.error(f"Failed to add signature fields to PDF: {e}")
+            logger.error(f"Failed to add signature fields to PDF ({error_detail(e)})")
 
     def _convert_to_pdf(self, docx_path: Path) -> Path | None:
         """Convert DOCX to PDF using LibreOffice. The PDF's path, or None when no PDF was made.
@@ -2284,7 +2286,7 @@ class NOAAFormFiller:
                     return pdf_path
                 logger.warning("PDF conversion ended without an error and wrote no PDF")
         except Exception as e:
-            logger.warning(f"PDF conversion failed: {e}")
+            logger.warning(f"PDF conversion failed ({error_detail(e)})")
         finally:
             if workdir is not None:
                 shutil.rmtree(workdir, ignore_errors=True)
