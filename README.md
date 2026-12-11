@@ -174,6 +174,16 @@ docker compose --env-file ../.env up
 their team's POCs, FISMA ID, and IAA Attachment B boilerplate. The intake
 wizard, the form fillers, and the web backend all read from it.
 
+**A deployment, a demo included, needs a real `defaults.json` before its
+first intake is made.** Without the file, or with one copied from the example
+and not filled in, the example's placeholders are what the forms carry
+("NOAA <YOUR-LAB-NAME>", "First Last", "XXX-XXX-XXXX"). The backend says so
+once at startup, with a warning in the log, whenever the office's name or a
+contact's name is still the example's. An intake keeps the office's name, the
+FISMA ID and the contact (name, phone, email) it was made with: one made
+before the file was set up keeps the placeholders in those fields until they
+are changed in the wizard.
+
 Maintainers distributing this to teammates: see [`DEPLOYMENT.md`](./DEPLOYMENT.md)
 for the GitHub-side workflow (creating the private repo, inviting
 collaborators, pushing updates, and the pre-release audit checklist).
@@ -182,7 +192,7 @@ Once running:
 
 - **Frontend:** <http://localhost:3000>
 - **Backend API:** <http://localhost:8000>
-- **API Docs:** <http://localhost:8000/docs>
+- **API Docs:** <http://localhost:8000/api/docs>
 
 ### Picking up updates after `git pull`
 
@@ -258,7 +268,7 @@ on (see `.env.example`); with them unset the app behaves as a single-user tool.
 | `IDENTITY_HEADER` | Intakes, quotes and packages belong to the signed-in person. Others get "not found". |
 | `ADMIN_EMAILS` | See everything; only they can change Settings. Intakes created before sign-in was on have no owner and are visible to administrators only. |
 | `SERVICE_API_TOKEN` | Enables `/api/service`: the workflow app creates an intake per purchase request, reads the package, and copies its documents, and can ask for a purchase to be prepared (see [Prepare This Purchase](#prepare-this-purchase)). Must be at least 32 characters; a shorter value counts as unset, with a warning at startup. |
-| `RETURN_URL_PREFIX` | The package page shows **Back to my request** for intakes the workflow app created. A return link is accepted only when it starts with this value. |
+| `RETURN_URL_PREFIX` | **Required beside the workflow app**, and it must be the workflow app's `FRONTEND_URL` followed by `/` (for example `https://workflow.example.gov/`). The workflow app sends a return link, its `FRONTEND_URL` followed by `/procurement/<id>`, with every intake and every preparation it posts, and a link that does not start with this value is refused with HTTP 422: with the setting unset, or set to another address, nothing the workflow app posts is taken. The value must name scheme and host and end with `/`. The package page shows **Back to my request** for intakes the workflow app created. |
 | `SERVICE_REFERENCE_PREFIX` | Optional. How the workflow app's references begin, for example `PROC-`. The wizard then refuses to start a new intake, or to file a quote, under a number that begins with it (letter case ignored), so nobody can take the workflow app's next reference in advance. Intakes the workflow app has created are worked on in the wizard as usual by their owner; anyone else is told the number is reserved, whether or not it is in use. An owner who deletes such an intake in the wizard cannot start it again there: only the workflow app can. |
 
 A purchase path set by the workflow app can limit which forms a package gets;
@@ -270,6 +280,29 @@ can send the header and be anyone, an administrator included. Set
 `IDENTITY_HEADER` only when the backend is reachable solely through the proxy,
 and have the proxy strip the header from what clients send. The backend logs a
 warning at startup as a reminder.
+
+**The shipped `docker-compose.yml`, `frontend/nginx.conf` and
+`k8s/ingress.yaml` do not meet this as they stand.** They are written for one
+person on one machine. Before `IDENTITY_HEADER` or `SERVICE_API_TOKEN` is set,
+three things must change in a deployment made from them (each file carries a
+comment at the place):
+
+- **Do not publish the backend's port.** `docker-compose.yml` maps the
+  backend's port 8000 to the host (`ports: "8000:8000"`), so the backend can
+  be reached without passing any proxy. Remove that entry; the frontend's
+  nginx reaches the backend over the compose network without it.
+- **Strip the identity header from client requests at the proxy.**
+  `frontend/nginx.conf` (`location /api/`) and `k8s/ingress.yaml` (the `/api`
+  path) pass a request's headers to the backend as the client sent them, the
+  identity header included. The proxy that signs people in must remove the
+  header from what a client sent and set its own, and nothing may reach the
+  nginx or the ingress except through that proxy.
+- **Do not route `/api/service` publicly.** Both files pass everything under
+  `/api`, and so `/api/service`, to the backend from wherever the site is
+  reached. Refuse that path at the public entry (in nginx, a
+  `location /api/service` that returns 404; in Kubernetes, no public path to
+  it) and have the workflow app call the backend over the private network
+  (the backend's own service address).
 
 Two folders are kept beside the packages, under `packages/` in the output
 directory. Neither is a package, and only an administrator can open what is
@@ -437,7 +470,73 @@ takes over.
 
 The service API trusts its token alone. Keep it off the public internet: route
 it only between the two apps, and exclude `/api/service` from anything a
-browser can reach if your proxy allows it.
+browser can reach if your proxy allows it. The token must be the same on both
+sides and at least 32 characters: with a shorter one the service API is off,
+and every address under `/api/service` answers 404.
+
+### The Intake Calls
+
+The workflow app's calls for a request's intake and package. All are under
+`/api/service` and need the `X-Service-Token` header: 404 while the service
+API is off, 401 without the right token.
+
+| Call | Purpose |
+|------|---------|
+| `POST /api/service/intakes` | Make the intake for a request, or bring an existing one up to date. |
+| `GET /api/service/intakes/{id}` | Read the intake's state and its package. |
+| `GET /api/service/intakes/{id}/documents/{filename}` | Fetch one document of a ready package. |
+
+The body of the `POST` is JSON of at most 64 KiB:
+
+| Field | |
+|-------|---|
+| `external_ref` | Required. 1 to 64 characters: letters, digits, dot, dash and underscore, the first a letter or a digit. It becomes the intake's id and its requisition number exactly as sent. `SERVICE_REFERENCE_PREFIX` is not applied to this API: a reference without the prefix is accepted, and two that differ only in letter case (`proc-2026-0001` beside `PROC-2026-0001`) are two references. |
+| `owner_email` | Required. An email address of at most 254 characters, in visible ASCII; kept in small letters, without the space around it. |
+| `procurement_name` | Required. The title: at most 2,000 characters and not blank. A pasted control character is taken as one space; a tab and a line feed stay; a carriage return is refused (422). |
+| `is_it_purchase` | Optional: `true`, `false` or `null`. On an intake that is there, only `true` is written; `false` and `null` never undo what the intake holds. |
+| `purchase_path` | Optional: `micropurchase`, `over_micropurchase` or `null`. Written on every call: left out, it is cleared. |
+| `estimated_value` | Optional: text or a number, at most 50 characters as text, kept as typed. Used only when the intake is made. |
+| `return_url` | Optional: at most 2,000 characters of visible ASCII without a backslash, and it must start with `RETURN_URL_PREFIX`. Written on every call: left out, it is cleared. |
+
+| Answer to the `POST` | Meaning |
+|----------------------|---------|
+| 200 `{"id": ..., "created": true or false, "wizard_path": "/new/<id>"}` | The intake was made (`created: true`), or was there and was brought up to date: its path and return link, its name by the rule under [Prepare This Purchase](#prepare-this-purchase), and a settled "this is IT". Everything else the requestor entered stays. |
+| 409 | "That reference is already in use by an intake that belongs to someone else." (an intake made in the wizard, another owner's, or one that cannot be read as the workflow app's), or "That reference still has a package or quotes under it that are not known to be this owner's." Nothing was changed. |
+| 422 | The body is not JSON, a field is not what the table says (the answer names the fields at fault without repeating what was sent), text in it cannot be encoded as UTF-8, or the return link is not under `RETURN_URL_PREFIX`. |
+| 413 | The body is larger than 64 KiB. |
+| 503 | What is stored under the reference could not be read just now. Nothing was changed; ask again. |
+
+The `GET` of an intake answers 200 with `id`, `status` (the intake's own),
+`purchase_path` (the intake's) and `package`, which is `null` while there is
+no package and otherwise holds:
+
+| In `package` | |
+|--------------|---|
+| `id`, `status` | The package's id and status; the status reads `generating` while a ready package is generated again. |
+| `ready` | Whether the documents are there to copy. |
+| `purchase_path` | The path these documents were generated for. |
+| `total_amount` | A number, or `null`. |
+| `last_attempt_failed`, `regenerating` | As described above. |
+| `issues`, `warnings` | Lists of sentences found at generation. A warning says, among other things, when a Word document is in the package in place of its PDF. |
+| `documents` | For a ready package, each document's `name`, `filename`, `file_type`, `file_size` and `sha256`; otherwise empty. |
+
+It answers 404 when the reference is not an intake the workflow app made
+(one made in the wizard included), and 503 as described above. The document
+address answers with the file, 404 ("No package" or "No such document") or
+503.
+
+**What stays stored.** Nothing the workflow app does removes what is stored
+here for a request: there is no delete in the service API, and withdrawing a
+request there calls nothing here. The intake, its preparation, estimate,
+sourcing results and package stay until the intake's owner or an
+administrator deletes the intake and the package in the wizard. (Deleting
+the intake removes its preparation, estimate and sourcing results with it;
+the package is deleted on its own; neither removes an uploaded quote.)
+
+**The wizard's edits win, and nothing says so.** A title, a purpose or
+anything else the requestor changes in the wizard stays as changed, and the
+forms are made from it. The workflow app is not told: its own title and the
+title on the forms can then differ.
 
 ### Prepare This Purchase
 
@@ -451,9 +550,15 @@ is a preparation: one for each intake, the latest request standing. The
 requestor reviews the result in the workflow app. Nothing here approves or
 buys anything.
 
-It needs `LLM_PROVIDER=gemini`, the only provider with web search. With any
-other provider, or when the provider cannot be started, a preparation fails
-with "No web search is configured for the agent."
+It needs a provider with web search. What decides is whether the configured
+provider says that it supports search (`supports_search`), not the name in
+`LLM_PROVIDER` as such; today only the Gemini provider on Vertex AI does, so
+in practice `LLM_PROVIDER=gemini` with `VERTEX_PROJECT_ID` and credentials
+that work. With any other provider, or when the provider cannot be started, a
+preparation fails with "No web search is configured for the agent."
+`RESEARCH_MODE` is not consulted: that setting switches the wizard's own
+price research on or off, and a preparation researches prices whatever it
+says.
 
 #### The steps
 
@@ -490,15 +595,17 @@ Within those shares a single call has its own wait: 60 seconds for each of
 steps 1 and 2, 90 seconds for one price search (a search that found nothing,
 or failed otherwise than by running out of time, is made once more), 60
 seconds for one mandatory-source search (its HTTP request is limited to 55),
-and 15 seconds for each request to SAM.gov. Price searches run three at a
-time, and so do mandatory-source searches.
+and for a request to SAM.gov the HTTP client's limit of 15 seconds, which
+bounds each phase of a request (connecting, reading) and not the request as a
+whole: what bounds the lookup is the 20-second wait of the table above. Price
+searches run three at a time, and so do mandatory-source searches.
 
 The whole preparation is `failed`, with a sentence for the requestor, only in
 these cases:
 
 | Message | When |
 |---------|------|
-| "No web search is configured for the agent." | The provider is not Gemini, or could not be started. |
+| "No web search is configured for the agent." | The provider has no web search (today every provider but Gemini), or could not be started. |
 | "The agent ran out of time. Try again." | Steps 1 to 4 were all stopped for want of time; or the run started too late; or the whole limit passed. A preparation still `pending` past the limit (its process died, or was stopped) reads this way too, and a result that would be stored after the limit is stored as this instead, so that nobody reads `failed` and then `ready`. |
 | "The agent could not be reached. Try again." | Steps 1 to 4 all ended in an error. |
 | "The agent could not be reached for some steps and ran out of time on the others. Try again." | Some of each. |
@@ -554,8 +661,12 @@ agent stopped unexpectedly. Try again."
 **Asking again.** The last request stands. A `POST` for a reference whose
 preparation is `ready`, `failed`, or `pending` past its time limit replaces
 it under a new run; from that moment an earlier run that is still going
-writes nothing more, begins no further call to the model, the search or
-SAM.gov, and its forms are not published. The earlier result is not kept beside
+writes nothing more, begins no further step, search or lookup in SAM.gov, and
+its forms are not published. One thing of it can still call the model: forms
+that were already being built. On the `over_micropurchase` path the
+narratives of IAA Attachment B are asked of the model by the form filler
+itself, and a form that has begun is finished, its remaining narratives
+included, before it is thrown away. The earlier result is not kept beside
 the new `pending`. Requests for one reference are taken one at a time, in
 whichever replica each arrives: of two that arrive together the second is
 answered 409.
@@ -591,16 +702,22 @@ gave nothing; nothing is filled in to stand for an answer that was not found.
 | `items` | Rows of `description`, `part_number`, `quantity`, `unit_price`, `link`. |
 | `price_sources` | Rows of `source`, `type`, `price`, `link`, `chosen` ("Yes" on the suggested one). At most 50. |
 | `vendor_website` | The front page of the suggested vendor's site. |
-| `third_party` | "Yes" when that site is a marketplace or payment processor on the bot's list, else "No". |
+| `third_party` | "Yes" when that site is a marketplace or payment processor on the bot's list (under [Section 889 from SAM.gov](#section-889-from-samgov)), else "No". |
 | `sec889` | "Yes", and only under the rule below. |
 | `price_reasonable` | The statement, at most 2,000 characters. |
+
+Of the workflow app's fields marked as the agent's, the bot never fills
+these, and they stay the requestor's to answer: `green`, `green_why`,
+`vendor_contact`, `sec508_standards`, `third_party_processor` and
+`third_party_why`.
 
 `reasons` holds a sentence for `purchase_kind`, `is_it`, `is_property`,
 `third_party` (when "No") and `sec889`, each when its answer is there.
 `sources` is a list of `{title, url}`, at most 50, every `url` beginning
 `http` or `https`: the pages the prices came from, and the SAM.gov page of a
 registration that is spoken of. `flags` is a list of `{kind, text}` (the
-workflow app cuts a text longer than 500 characters):
+workflow app cuts a text longer than 500 characters, and keeps at most 50
+flags: of a result with more, the rest are not shown there):
 
 | Kind | Meaning |
 |------|---------|
@@ -640,7 +757,7 @@ sends:
 
 | Step | Sent to the model |
 |------|-------------------|
-| 1 `itemise` | Fixed rules, and a marked block (`<<<REQUEST`) holding `What:` the title, cleaned and cut to 2,000 characters. |
+| 1 `itemise` | Fixed rules, and a marked block (`<<<REQUEST`) holding `What:` the title, cleaned and cut to 2,000 characters. When this step fails or gives nothing usable, the one item of steps 3 and 4 is the typed title itself, cleaned and cut to 500 characters: it then stands in their prompts, and so before the web search, word for word. |
 | 2 `read` | Fixed rules; the estimated total, written again by code as dollars and cents (or "The requestor gave no estimated total."); the workflow app's prohibited-item labels; its extra-approval keys and labels; and the marked block with `What:` and `Why:`. A person's settled IT answer is not sent. |
 | 3 `research` | Per item: fixed rules, and a marked block (`<<<ITEM`) with the description, part number and maker as step 1 named them. |
 | 4 `mandatory` | Per source and item: a task line, the source's name, description and own site, fixed rules, and the same `<<<ITEM` block. CSP Enterprises is not searched for. |
@@ -699,10 +816,31 @@ to this as well. One helper says what a log may say of an error
 its number and the system's own words for that number (a full disk reads
 `OSError, errno 28: No space left on device`), never the name of a file; for
 a validation error the place and the kind of each fault, never the value
-that was refused. The record of a package whose generation failed keeps the
-type alone; what more can be said of the cause is in the log. The service
-API logs neither the token nor a request body nor an owner's address: a
-reference, and errors by their type.
+that was refused. A place is said by its positions and by the names of
+fields that a model declares; a key of a dictionary and the name of a field
+that is not allowed, which a person may have typed, are said as `<key>`. The
+record of a package whose generation failed keeps the type alone; what more
+can be said of the cause is in the log. An analysis of a quote that failed
+stores and answers "The analysis of the quote could not be completed (...)."
+with the type, and logs the cause the same way. The service API logs neither
+the token nor a request body nor an owner's address: a reference, and errors
+by their type.
+
+What the log does hold, and is meant to: **the reference.** The form filler
+logs the requisition number whole at INFO ("Filling ... for ...", and the
+names of the files it made, which contain it), and the service API logs the
+reference with what it did. For a request of the workflow app that is its
+reference; in the wizard it is whatever a person typed as the requisition
+number, so a number typed with a name in it is in the log. It is treated as
+the reference, not as personal data. The line for an IT Compliance Checklist
+names neither the signer nor the amount.
+
+**The server's access log is not the application's.** uvicorn writes a line
+for every request with its path, and a path holds the reference and, for a
+document, the document's file name (which holds the reference too). That log
+is uvicorn's own and is not held to the rules above. `LOG_LEVEL` is read into
+the settings and applied to nothing: the application logs at INFO whatever it
+says, and uvicorn's level is set on its command line.
 
 On disk, `preparations/prep-<reference>.json` under the output directory
 holds the request as it was received (the owner's address and the return
@@ -732,9 +870,9 @@ relying on it.
 
 - exactly one active registration has the name as its legal name, and no
   other registration SAM.gov sent has it as its "doing business as" name;
-- SAM.gov's own count (`totalRecords`) says, for both searches, that it sent
-  every registration it holds for the search, and every record it sent could
-  be read;
+- SAM.gov's own count (`totalRecords`) is, for both searches, exactly the
+  number of records it sent, and every record it sent could be read;
+- no two records it sent carry the same identifier and differ in anything;
 - SAM.gov gives the registration's status as "Active" and its identifier is
   a well-formed UEI (12 capital letters or digits);
 - its exclusion flag was read and says it is not excluded;
@@ -760,6 +898,11 @@ give, and the result says why:
 | Both "No", but the expiry date could not be read | A note: "...; the expiry date of its registration could not be read from SAM.gov. The Section 889 answer is left for you to give." |
 | Anything below | A note: "The Section 889 representation of *name* could not be read from SAM.gov: *why*. The cardholder must get it from the vendor." |
 
+Each flag and note of the first five rows speaks of a registration, and so
+ends, after the words given in the table, with "It was matched to the
+suggested vendor by name only: check that it is the vendor." The note of the
+last row speaks of none and does not.
+
 The reasons given in that last note:
 
 - "no active registration that could be read was found under that name";
@@ -769,9 +912,13 @@ The reasons given in that last note:
   it sent the agent, so none could be taken as the vendor's with certainty";
 - "SAM.gov gave no count that could be read of the registrations it holds
   under that name or a similar one, so the agent cannot tell whether it was
-  sent them all, and none could be taken as the vendor's with certainty";
+  sent them all, and none could be taken as the vendor's with certainty"
+  (also said of a count smaller than the number of records that came with
+  it);
 - "one or more of the entries SAM.gov sent for that name could not be read
-  as registrations, so none could be taken as the vendor's with certainty";
+  as registrations, so none could be taken as the vendor's with certainty"
+  (also said when two records carry one identifier and do not say the
+  same);
 - "the one registration SAM.gov returned under that name could not be read";
 - "the one active registration under that name, *legal name* (UEI *...*),
   holds no answer to FAR 52.204-26 that could be read";
@@ -789,7 +936,7 @@ The reasons given in that last note:
 - "the lookup failed";
 - "PrincessFITARABot was stopping, so nothing was looked up".
 
-In three cases nothing is looked up, nothing is sent to SAM.gov, and a note
+In four cases nothing is looked up, nothing is sent to SAM.gov, and a note
 says so:
 
 - The suggested source is on a mandatory source's own site (GSA Advantage,
@@ -799,17 +946,33 @@ says so:
   must get the representation from the seller."
 - It is on the site of a marketplace or payment processor (the list the
   `third_party` answer goes by: `amazon.com`, `paypal.com`, `squareup.com`,
-  `square.site`, `groupon.com` and their subdomains): "The Section 889
-  representation was not looked up in SAM.gov: the suggested source is on
-  *site*, the site of a marketplace or payment processor, where the seller is
-  not known to the agent. The cardholder must get the representation from
-  the seller."
+  `square.site`, `groupon.com`, `ebay.com`, `walmart.com`, `etsy.com`,
+  `newegg.com`, `aliexpress.com`, `alibaba.com`, `temu.com` and their
+  subdomains, and the listed sites of Amazon and eBay in other countries,
+  such as `amazon.co.uk`, `amazon.de` and `ebay.co.uk`, told by the label
+  the site is registered under: `amazon.com.evil.example` is not one): "The
+  Section 889 representation was not looked up in SAM.gov: the suggested
+  source is on *site*, the site of a marketplace or payment processor, where
+  the seller is not known to the agent. The cardholder must get the
+  representation from the seller."
+- It is at a subdomain of a platform that hosts other parties' sites
+  (`myshopify.com`, `squarespace.com`, `wordpress.com`, `github.io`,
+  `wixsite.com`, `amazonaws.com` and the like; the list is `SHARED_SITES` in
+  `app/preparation/vendor.py`), such as `acme-labels.github.io`: "The Section
+  889 representation was not looked up in SAM.gov: the suggested source is a
+  page on *platform*, a platform that hosts other parties' sites, so the
+  agent has no seller's registered name to look up. The cardholder must get
+  the representation from the seller." The platform's own site
+  (`squarespace.com` itself) is looked up like any vendor's. The
+  `third_party` answer does not go by this list.
 - The run has the vendor's website and no company name for it that it relies
   on: "The suggested vendor's Section 889 representation was not looked up
   in SAM.gov: the agent has the vendor's website (*site*) but no company
   name for it that it relies on. The cardholder must get it from the vendor."
 
-With no vendor suggested the step is skipped and says nothing.
+With no vendor suggested the step is skipped and says nothing of a lookup.
+The note on the key's expiry date (below) is added before that is looked at:
+with a key set and its date near or past, it is on such a preparation too.
 
 The lookup asks SAM.gov each time: a representation is never answered from a
 cache (the sourcing checks' lookup still keeps its answers for 24 hours). It
@@ -914,7 +1077,7 @@ this section (see `.env.example`):
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `PREPARATION_TIMEOUT_SECONDS` | `180` | The whole run's limit, counted from the request. Past it a preparation reads `failed` and can be asked for again. |
+| `PREPARATION_TIMEOUT_SECONDS` | `180` | The whole run's limit, counted from the request. Past it a preparation reads `failed` and can be asked for again. A number from 30 to 540; any other value stops the application at startup. The ceiling is there because the workflow app takes a preparation it asked for 600 seconds ago as lost and lets it be asked for again: the limit here must have passed by then. |
 | `PREPARATION_MAX_ITEMS` | `10` | Items researched for one request; at least 1. A request that names more gets a note. |
 | `MICROPURCHASE_THRESHOLD` | `10000` | In dollars: the most one unit may cost in a price taken from a mandatory source. From 0.01 to 1000000000, with no more than two decimals; any other value stops the application at startup. The workflow app has a threshold of its own, which this does not read. |
 | `SAM_API_KEY` | unset | The SAM.gov Entity API key of a federal user. Used by the sourcing checks and by the Section 889 lookup. Unset: neither asks SAM.gov, and each says so. |
@@ -923,10 +1086,22 @@ this section (see `.env.example`):
 `SERVICE_API_TOKEN` is counted without the space around it and must then be
 at least 32 characters.
 
+`RESEARCH_MODE` (`agent` or `off`) is a setting of the wizard's price
+research only. A preparation does not read it.
+
 #### Deploying it beside the workflow app
 
+- Set `RETURN_URL_PREFIX` to the workflow app's `FRONTEND_URL` followed by
+  `/`. It is required: without it, or with another address, every intake and
+  preparation the workflow app posts is refused with 422.
 - Set `SERVICE_REFERENCE_PREFIX=PROC-`: the GSL workflow app's references
   begin so, and the wizard then leaves those numbers to it.
+- Set up a real `defaults.json` before the first request is prepared (see
+  [Self-Hosted Deployment](#self-hosted-deployment)): intakes made before
+  keep the example's placeholders.
+- Meet the precondition of the identity header and keep `/api/service` off
+  the public side: the shipped compose file, nginx configuration and ingress
+  do neither as they stand (see the top of this section).
 - The Kubernetes templates under `noaa-procurement-system/k8s/` name these
   settings, each commented out with its default or an example: uncomment
   `SERVICE_API_TOKEN` in your copy of `secrets.example.yaml` and give it a
@@ -934,12 +1109,25 @@ at least 32 characters.
   `IDENTITY_HEADER`, `ADMIN_EMAILS`, `RETURN_URL_PREFIX`,
   `SERVICE_REFERENCE_PREFIX`, `MICROPURCHASE_THRESHOLD`,
   `PREPARATION_TIMEOUT_SECONDS`, `PREPARATION_MAX_ITEMS` and
-  `SAM_API_KEY_EXPIRES` in `configmap.yaml`.
-- **Two replicas.** A run lives in the process that took its request. What
+  `SAM_API_KEY_EXPIRES` in `configmap.yaml`. For `LLM_PROVIDER: "gemini"`
+  the config map also names `VERTEX_PROJECT_ID`, `VERTEX_LOCATION`,
+  `GEMINI_MODEL` and `GOOGLE_APPLICATION_CREDENTIALS`, commented out: without
+  `VERTEX_PROJECT_ID` the provider cannot start, `/api/health/ready` reads
+  `degraded`, and every preparation fails with "No web search is configured
+  for the agent." The credentials are not a setting: a service
+  account's key file must be mounted into the backend's pod and
+  `GOOGLE_APPLICATION_CREDENTIALS` must name it, or the pod must have an
+  identity that Vertex AI accepts (the comments in `configmap.yaml` say how).
+- **Run one replica unless the storage is shared.** A run lives in the
+  process that took its request. What
   keeps two replicas apart is on disk: the preparation, and the locks around
   it, are files under `preparations/` in the output directory, so every
   replica must mount the same output directory, on a filesystem that keeps
-  `flock` between them. When the replica that runs a preparation dies, the
+  `flock` between them. The shipped `backend-deployment.yaml` asks for two
+  replicas on volumes claimed as `ReadWriteOnce`, which pods on different
+  nodes cannot share: set `replicas: 1`, or give the claims storage that
+  every replica can mount at once (`ReadWriteMany`) and on which `flock`
+  works. When the replica that runs a preparation dies, the
   preparation stays `pending` until its time limit has passed, then reads
   `failed` ("The agent ran out of time. Try again.") and can be asked for
   again; nothing at startup settles it. Forms that process was building are
@@ -965,9 +1153,11 @@ at least 32 characters.
   never establishes that a source does not sell an item.
 - The Section 889 match is by name only (above), and SAM.gov's paging and
   count were not verified against the live service.
-- The list of marketplaces and payment processors is short and fixed. A
-  `third_party` of "No" says only that the site is not on it: how the vendor
-  takes payment was not checked.
+- The lists of marketplaces and payment processors, and of platforms that
+  host other parties' sites, are short and fixed. A `third_party` of "No"
+  says only that the site is not on the first: how the vendor takes payment
+  was not checked. A marketplace or a platform on neither list is looked up
+  in SAM.gov under the name its site bears, like any vendor.
 - An item's unit price is the estimate's (it counts every source found for
   the item), while its link is to the cheapest source's page.
 - A price from a source whose web address could not be used is counted in
@@ -990,7 +1180,25 @@ at least 32 characters.
   a whole; this was not measured. A narrative call that stalls past its wait
   is left on a daemon thread.
 - A carriage return in a title is taken by `POST /api/service/preparations`
-  and refused (422) by `POST /api/service/intakes`.
+  and refused (422) by `POST /api/service/intakes`. The workflow app posts
+  the intake first, so a request whose title holds one can never be
+  prepared from there.
+- A stored preparation that is there but is not valid JSON, or not a
+  preparation, reads as none: the `GET` answers 404, a warning is logged, and
+  the request can be asked again.
+- A request to prepare that is refused only at its second look (the intake
+  came to be someone else's, or the wizard's, between the first look and the
+  write) leaves a `failed` preparation on disk that holds the refused
+  caller's request, the owner's address, title and reason included. Nothing
+  serves it to that caller.
+- The service API has no delete: what is stored for a request stays until it
+  is deleted in the wizard (see The Intake Calls).
+- Without LibreOffice, or when its conversion fails, a Word-based document
+  is in the package as `.docx`. The package's warnings say so; nothing else
+  about the package changes.
+- The estimate's "Field Delegate" cell holds what the intake names in the
+  wizard's field of that name, and is blank when it names nobody: the
+  workflow app sends none.
 - A title may be up to 2,000 characters on one line; the forms' title fields
   were not checked with titles that long.
 - The tests of what hostile typed text can do read the generated Word and
