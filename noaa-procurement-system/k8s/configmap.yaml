@@ -16,3 +16,49 @@ data:
   TEMPLATES_DIR: "/app/templates"
   UPLOAD_DIR: "/app/uploads"
   OUTPUT_DIR: "/app/output"
+  # The day the SAM.gov key (SAM_API_KEY, in secrets.yaml) expires, as YYYY-MM-DD
+  # (optional). From 14 days before it, and after it, a warning at startup and a
+  # note on every prepared purchase say the key needs renewing; nothing is said
+  # while no key is set. Anything that is not such a date stops the application
+  # at startup. Nothing checks the date against SAM.gov: write the new one when
+  # the key is renewed.
+  # SAM_API_KEY_EXPIRES: "2027-03-31"
+
+  # === Shared deployment behind a sign-in proxy (optional) ===
+  # Leave all of these out for a single-user setup. What each does is said in
+  # the .env.example at the repo root and in the README ("Shared Deployment
+  # with the Workflow App").
+  #
+  # IDENTITY_HEADER names the request header in which the sign-in proxy passes
+  # the signed-in person's email. When set, every intake has an owner and a
+  # person sees only their own.
+  # SECURITY: the header is trusted as given. The backend does not check that the
+  # proxy sent it, so anyone who can reach the backend port directly can send the
+  # header and be anyone, an administrator included. Set this ONLY when the
+  # backend is reachable solely through the sign-in proxy (which must also strip
+  # the header from what clients send).
+  # IDENTITY_HEADER: "Cf-Access-Authenticated-User-Email"
+  # People who see every intake and may change Settings (a JSON list).
+  # ADMIN_EMAILS: '["someone@example.gov"]'
+  # The shared secret for /api/service, SERVICE_API_TOKEN, is in secrets.yaml.
+  # A return link is accepted only when it starts with this (must end with "/").
+  # RETURN_URL_PREFIX: "https://workflow.example.gov/"
+  # Optional. How the workflow app's references begin. When set, the wizard
+  # refuses to start a new intake, or to file a quote, under a number that begins
+  # with it (letter case ignored): those numbers are handed out by the workflow
+  # app and are not for anyone to take in advance. The service API, and intakes
+  # it has made, are not affected.
+  # SERVICE_REFERENCE_PREFIX: "PROC-"
+  # The micropurchase threshold, in dollars: the most one unit may cost in a
+  # price taken from a mandatory source (the workflow app has its own). From
+  # 0.01 to 1000000000 (the most the estimate takes for one unit), with no more
+  # than two decimals; any other value stops the application from starting.
+  # MICROPURCHASE_THRESHOLD: "10000"
+  #
+  # "Prepare this purchase" (POST /api/service/preparations). Needs
+  # SERVICE_API_TOKEN and LLM_PROVIDER=gemini (the only provider with web search).
+  # The whole unattended run's limit, in seconds, counted from the request. Past
+  # it the preparation reads as failed and can be asked for again:
+  # PREPARATION_TIMEOUT_SECONDS: "180"
+  # Items researched per request (at least 1); a request naming more gets a note:
+  # PREPARATION_MAX_ITEMS: "10"
