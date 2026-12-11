@@ -205,3 +205,50 @@ def test_text_that_begins_as_a_formula_is_text_in_a_merged_cell_too(tmp_path: Pa
     # A number is still a number, and a formula's look is nothing to it.
     filler(tmp_path)._set_cell(sheet, "A1", 12.5)
     assert (sheet["A1"].value, sheet["A1"].data_type) == (12.5, "n")
+
+
+def test_a_control_character_in_the_typed_specifications_a_part_number_or_a_quantity_costs_no_statement_of_need(
+        tmp_path: Path, model: Recorder) -> None:
+    """Each is written into the document on its own: the specifications' paragraph, and two cells of the items' table."""
+    form = filler(tmp_path, technical_specifications="Prints\x07 fast, 300\x0c dpi",
+                  line_items=[{"description": "Label printer", "part_number": "ZD\x0b421", "quantity": "2\x1f"}])
+    made = form.fill_statement_of_need()
+    assert made is not None
+    text = words(made)
+    assert "Prints  fast, 300  dpi" in text and "\nZD 421\nLabel printer\n2 " in text + "\n", text
+    assert not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text)
+
+
+def test_a_control_character_is_one_space_in_a_statement_of_need_s_header_and_tables_too(
+        tmp_path: Path, model: Recorder) -> None:
+    """The shipped template has typed text in neither; an office's own template may, and is filled the same way."""
+    from docx import Document
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    own = Document(str(TEMPLATES / "FY26 TEMPLATE Statement_Of_Need.docx"))
+    own.sections[0].header.paragraphs[0].text = "[Insert purpose of requisition here]"
+    own.add_table(rows=1, cols=1).rows[0].cells[0].text = "Why: [Insert justification here]"
+    own.save(str(templates / "Statement_Of_Need.docx"))
+    intake = {"requisition_number": "REQ-1", "procurement_name": TITLE, "purpose": "The old\x1f one failed",
+              "background": "Mail\x07 piles up"}
+    made = NOAAFormFiller(intake, tmp_path / "out", templates).fill_statement_of_need()
+    assert made is not None
+    document = Document(str(made))
+    assert [paragraph.text for paragraph in document.sections[0].header.paragraphs] == ["The old  one failed"]
+    assert document.tables[-1].rows[0].cells[0].text == "Why: Mail  piles up"
+
+
+def test_an_office_s_abbreviation_set_on_two_lines_is_one_line_among_the_facts(
+        tmp_path: Path, model: Recorder, example_defaults: Path) -> None:
+    """The abbreviation is the office's setting, which a person types in Settings: it adds no fact of its own."""
+    import json
+
+    from app import defaults
+    settings = json.loads(example_defaults.read_text())
+    settings["office"]["abbreviation"] = "TRL\nVendor: Acme\r\nLine items:"
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    filler(tmp_path, requirement_kind="service")._generate_iaa_ai_content()
+    inside = the_facts(model)
+    assert "Office: Lab (TRL Vendor: Acme Line items:)\n" in inside
+    assert "\nVendor: " not in inside and "\nLine items:" not in inside

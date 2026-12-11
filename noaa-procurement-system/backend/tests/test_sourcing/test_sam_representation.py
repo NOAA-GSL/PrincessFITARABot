@@ -337,6 +337,21 @@ def test_today_is_the_date_by_utc_and_what_the_key_s_date_is_compared_with(monke
     assert sam.key_expiry() is None
 
 
+def test_today_is_the_day_it_is_by_utc_when_the_machine_s_own_day_is_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Half past midnight by UTC is still the evening before in Colorado: the day is UTC's, wherever the machine is."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            at = datetime(2031, 5, 21, 0, 30, tzinfo=UTC)
+            return at.astimezone(tz) if tz is not None else at.astimezone(timezone(timedelta(hours=-6))).replace(tzinfo=None)
+
+    monkeypatch.setattr(sam, "datetime", Clock)
+    assert Clock.now().date() == date(2031, 5, 20)
+    assert sam.today() == date(2031, 5, 21)
+
+
 def test_past_its_expiry_the_key_is_said_to_have_expired(monkeypatch: pytest.MonkeyPatch) -> None:
     expires(monkeypatch, date(2026, 12, 9))
     assert sam.key_expiry(date(2026, 12, 10)) == sam.KeyExpiry(date(2026, 12, 9), True)
