@@ -296,12 +296,17 @@ def build_sources(
     line: EstimateLine,
     today: date | None = None,
     single_site: bool = False,
+    named_only: bool = False,
 ) -> list[PriceSource]:
     """Validated agent-found sources for ``line`` from one search reply, in reply order.
 
     ``single_site`` leaves out a price the search attributes to more than one
     site, instead of citing it to the one its sentence names: for a caller to
     whom the site a price is on is the whole finding.
+
+    ``named_only`` leaves out a price whose sentence names nobody that can be
+    seen, instead of keeping it under its site: for a caller that goes by
+    whose price the model says it is, to whom the site is not a name.
     """
     as_of_date = (today or datetime.now().astimezone().date()).isoformat()
     sources: list[PriceSource] = []
@@ -326,7 +331,7 @@ def build_sources(
                 # known by its site, which the search vouches for, as a source is shown
                 # wherever its site does not bear its name.
                 name=(clean(sentence.site, MAX_NAME_LENGTH, normalise=False)
-                      or clean(site.domain, MAX_NAME_LENGTH, normalise=False)),
+                      or ("" if named_only else clean(site.domain, MAX_NAME_LENGTH, normalise=False))),
                 reference=_front_page(site.citation),
                 unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,

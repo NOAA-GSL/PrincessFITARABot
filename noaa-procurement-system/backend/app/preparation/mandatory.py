@@ -662,7 +662,11 @@ async def _search(provider: LLMProvider, rule: MandatoryRule, line: EstimateLine
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         # A price the search ties to more than one site is left out: another
         # page's price must not be taken for the source's on its citation.
-        sources = await asyncio.to_thread(build_sources, result, ResearchContext(), line=line, single_site=True)
+        # Nor is a price kept whose sentence names no seller: the site it is
+        # cited to would stand for the name, and a sentence that does not
+        # say the source lists the item would count as the source's price.
+        sources = await asyncio.to_thread(build_sources, result, ResearchContext(), line=line, single_site=True,
+                                          named_only=True)
     except UnreadableReply:
         # Length only: the reply can echo the request.
         logger.info("Mandatory source reply could not be read (%d characters)", length)

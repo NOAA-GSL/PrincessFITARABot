@@ -14,6 +14,7 @@ from app.preparation import mandatory
 from app.preparation.common import NO_ANSWER, OK, SKIPPED
 from app.preparation.reading import Reading
 from app.research import findings
+from app.research.findings import ResearchContext, build_sources
 from app.research import prompt as research_prompt
 from tests.conftest import FakeAgentProvider, grounded_reply
 
@@ -712,6 +713,27 @@ async def test_another_sellers_price_cited_to_the_sources_site_is_not_the_source
     assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
 
 
+
+
+@pytest.mark.parametrize("name", ["\u200b\u200b", "\u200e", "\u2060\u200b"], ids=["zero-width spaces", "a mark", "joiners"])
+async def test_a_price_whose_sentence_names_no_seller_is_not_the_sources_price_for_being_on_its_site(
+        agent_provider, monkeypatch, name: str) -> None:
+    """The research keeps such a price under its site; here the site is not a name, and nobody was said to list it."""
+    monkeypatch.setattr("app.research.findings.resolve_redirect", lambda uri: None)
+    reply = grounded_reply((name, "unicor.gov", 300.0))
+    kept = build_sources(reply, ResearchContext(), line=LINE, single_site=True)
+    assert [source.name for source in kept] == ["unicor.gov"]
+    assert build_sources(reply, ResearchContext(), line=LINE, single_site=True, named_only=True) == []
+    agent_provider.replies["Mandatory source to check: UNICOR"] = reply
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert result.findings == [] and result.outcome == NO_ANSWER
+    assert result.sentences == [NOT_LISTED.format(name="AbilityOne"), UNCLEAR.format(name="UNICOR")]
+
+
+async def test_a_price_whose_sentence_names_the_source_by_its_site_is_still_its_price(agent_provider) -> None:
+    agent_provider.replies["Mandatory source to check: UNICOR"] = grounded_reply(("unicor.gov", "unicor.gov", 300.0))
+    result = await mandatory.check(agent_provider, READ, [LINE])
+    assert [(f.rule_key, f.unit_price) for f in result.findings] == [("unicor", 300.0)]
 async def test_a_sentence_cited_to_two_sites_is_refused(agent_provider) -> None:
     # A price from another page must not ride on the source's own citation.
     reply = grounded_reply(("UNICOR", "unicor.gov", 3.0))
