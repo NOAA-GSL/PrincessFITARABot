@@ -242,7 +242,9 @@ async def test_unexpected_exceptions_become_unreachable(error, caplog):
 
 
 def test_the_httpx_request_log_is_redacted(caplog, monkeypatch):
+    # The application logs httpx's warnings only (app.main): the filter is tried on a record it would not make.
     caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.INFO, logger="httpx")
     monkeypatch.setattr(logging.getLogger("httpx"), "propagate", True)
     logging.getLogger("httpx").info('HTTP Request: GET https://x/y?api_key=%s&q=1 "200 OK"', KEY)
     assert "api_key=REDACTED&q=1" in caplog.text

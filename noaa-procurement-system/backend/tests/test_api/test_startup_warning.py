@@ -110,3 +110,11 @@ def test_no_warning_about_the_expiry_of_a_sam_key_that_is_not_set(
     with caplog.at_level(logging.DEBUG), TestClient(app):
         pass
     assert _key_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("name", ["httpx", "httpcore"])
+def test_the_http_client_logs_warnings_only_so_that_no_address_asked_for_is_logged(name: str) -> None:
+    """httpx logs each request's address at INFO, and an address can carry what was asked (a vendor's name)."""
+    assert app is not None                      # the application's module sets the levels where it sets up logging
+    assert logging.getLogger(name).level == logging.WARNING
+    assert not logging.getLogger(name).isEnabledFor(logging.INFO)

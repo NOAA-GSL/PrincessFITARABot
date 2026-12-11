@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+import app.main  # noqa: F401  (the application's own logging levels: see the test of what is logged)
 from app.config import get_settings
 from app.models.sourcing import SamRepresentation, SamRepresentationFinding
 from app.preparation import runner, store, vendor
@@ -157,7 +158,25 @@ async def test_a_vendor_that_answers_no_twice_is_noted_cited_and_ticked(
     kept = stored(ready_to_run)
     for secret in (KEY, "api_key", "file-download", PDF_LINKS["farPDF"]):
         assert secret not in caplog.text and secret not in kept and secret not in json.dumps(result)
-    assert "Acme" not in caplog.text and UEI not in caplog.text
+    assert UEI not in caplog.text
+
+
+@pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG], ids=["as the application logs", "everything"])
+async def test_the_vendor_s_name_is_in_no_log_as_it_was_sent_to_sam(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, level: int) -> None:
+    """The HTTP client logs the address of each request it makes, and the name is in the address, as sent."""
+    one_vendor(preparing, name="Zenith Labels", site="zenithlabels.com")
+    looked = Sam(monkeypatch, [record("Zenith Labels LLC", UEI)])
+    with caplog.at_level(level):
+        prep = await run(ready_to_run)
+    assert prep.result["answers"]["sec889"] == "Yes"
+    [sent, _] = [str(request.url) for request in looked.seen]
+    assert "legalBusinessName=zenith" in sent
+    logged = caplog.text.casefold()
+    for told in ("zenith labels", "zenith+labels", "zenith%20labels", "legalbusinessname", "dbaname", "api.sam.gov",
+                 UEI.casefold()):
+        assert told not in logged, told
 
 
 async def test_the_statement_and_the_forms_are_made_after_the_lookup_as_before(

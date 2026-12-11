@@ -30,6 +30,10 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+# The HTTP client logs the address of every request it makes at INFO, and an address carries what
+# was asked for: the vendor's name sent to SAM.gov. Only its warnings are logged.
+for _http_client in ("httpx", "httpcore"):
+    logging.getLogger(_http_client).setLevel(logging.WARNING)
 
 settings = get_settings()
 
