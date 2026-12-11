@@ -22,7 +22,7 @@ import asyncio
 import logging
 import math
 import re
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
@@ -402,12 +402,34 @@ async def stop() -> None:
     waits for a lock: it is on a thread that cannot be called back, and
     the process would not end before that thread has, whether or not this
     waited. The runs are not stopped until it has been taken.
+
+    Cancelled itself while it waits, it still does all of this before it
+    says so: what it waits for is not cancelled with it. A request being
+    taken would otherwise be stored as pending and never have a run, and a
+    run would be left going with the threads about to be ended.
     """
+    stopping = asyncio.ensure_future(_stop())
+    try:
+        await asyncio.shield(stopping)
+    except asyncio.CancelledError:
+        while not stopping.done():
+            # However often it is told: asyncio.wait leaves what it waits for as it is.
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait({stopping})
+        if not stopping.cancelled() and stopping.exception() is not None:
+            # Read here, so that it is not complained of as never retrieved. By type only.
+            logger.error("service: stopping the preparations raised %s", type(stopping.exception()).__name__)
+        raise
+
+
+async def _stop() -> None:
+    """What ``stop`` does, as a task of its own that a cancelled ``stop`` leaves going."""
     loop = asyncio.get_running_loop()
     for taking in [task for task in _taking if task.get_loop() is loop]:
         # A request being taken is let finish: it begins its run, which is then stopped with the others.
         await asyncio.gather(taking, return_exceptions=True)
     going = {task: run for task, run in _runs.items() if task.get_loop() is loop and not task.done()}
+    # Stored before the runs are told: see ``stop``.
     stored = await asyncio.gather(*(runner.abandon(*run) for run in going.values()), return_exceptions=True)
     for (_, intake_id, _), error in zip(going.values(), stored, strict=True):
         if isinstance(error, BaseException):

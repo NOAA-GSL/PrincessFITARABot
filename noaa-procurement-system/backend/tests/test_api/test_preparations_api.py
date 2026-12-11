@@ -1233,6 +1233,142 @@ async def test_a_request_whose_caller_goes_away_while_it_is_taken_still_has_its_
     assert store.load(temp_output_dir, REF).message == STOPPED
 
 
+async def _a_run_going(monkeypatch: pytest.MonkeyPatch, ended: asyncio.Event | None = None) -> tuple[asyncio.Task, list[str]]:
+    """A preparation asked for and its run begun, waiting. Returns the run's task and what became of the run.
+
+    With ``ended``, the run once told to stop does not end until that is set.
+    """
+    seen: list[str] = []
+
+    async def run(*args: object) -> None:
+        seen.append("began")
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            seen.append("told to stop")
+            if ended is not None:
+                await ended.wait()
+            seen.append("ended")
+            raise
+
+    monkeypatch.setattr(runner, "run", run)
+    await preparations.start_preparation(preparations.PreparationRequest.model_validate(BODY), get_settings())
+    await asyncio.sleep(0)
+    [task] = preparations._runs
+    assert seen == ["began"]
+    return task, seen
+
+
+async def test_a_run_is_not_told_to_stop_before_it_has_been_stored_as_stopped(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Told first, it could store a result, or its forms be published, in the moment before the write."""
+    task, seen = await _a_run_going(monkeypatch)
+    stored, abandon = asyncio.Event(), runner.abandon
+
+    async def held(*args: object) -> None:
+        await stored.wait()
+        await abandon(*args)
+
+    monkeypatch.setattr(runner, "abandon", held)
+    stopping = asyncio.ensure_future(preparations.stop())
+    try:
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        # The write is still waited for: the run has been told nothing, and is as it was.
+        assert not stopping.done() and task.cancelling() == 0 and seen == ["began"]
+        assert store.load(temp_output_dir, REF).status == "pending"
+    finally:
+        stored.set()
+        await stopping
+    assert task.cancelled() and seen == ["began", "told to stop", "ended"]
+    assert store.load(temp_output_dir, REF).message == STOPPED
+
+
+async def test_a_shutdown_cancelled_while_a_request_is_being_taken_still_takes_it_and_stops_its_run(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelled with what it waited for, the request would be stored as pending and never have a run."""
+    began: list[object] = []
+    held, go = threading.Event(), threading.Event()
+    accept = preparations._accept
+
+    def held_up(*args: object) -> str:
+        held.set()
+        assert go.wait(10), "the test never let the request go"
+        return accept(*args)
+
+    async def run(*args: object) -> None:
+        began.append(args)
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(preparations, "_accept", held_up)
+    monkeypatch.setattr(runner, "run", run)
+    request = asyncio.ensure_future(preparations.start_preparation(
+        preparations.PreparationRequest.model_validate(BODY), get_settings()))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        stopping = asyncio.ensure_future(preparations.stop())
+        await asyncio.sleep(0.05)
+        stopping.cancel()                               # the shutdown is cancelled while it waits
+        await asyncio.sleep(0.05)
+        # It goes on waiting: the threads are not to be ended under a request that is still being taken.
+        assert not stopping.done() and not request.done()
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+        assert (await request) == {"id": REF, "status": "pending"}
+    finally:
+        go.set()
+    kept = store.load(temp_output_dir, REF)
+    # Taken, and stored as stopped with its run cancelled: never pending with nothing behind it.
+    assert (kept.status, kept.message) == ("failed", STOPPED)
+    assert preparations._runs == {} and preparations._taking == set()
+
+
+async def test_a_shutdown_cancelled_while_its_runs_are_being_stored_as_stopped_still_stores_and_stops_them(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    task, seen = await _a_run_going(monkeypatch)
+    stored, abandon = asyncio.Event(), runner.abandon
+
+    async def held(*args: object) -> None:
+        await stored.wait()
+        await abandon(*args)
+
+    monkeypatch.setattr(runner, "abandon", held)
+    stopping = asyncio.ensure_future(preparations.stop())
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    await asyncio.sleep(0.05)
+    assert not stopping.done() and seen == ["began"]
+    stored.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert task.cancelled() and seen == ["began", "told to stop", "ended"]
+    kept = store.load(temp_output_dir, REF)
+    assert (kept.status, kept.message) == ("failed", STOPPED) and preparations._runs == {}
+
+
+async def test_a_shutdown_cancelled_while_its_runs_are_ending_waits_until_they_have_ended(
+        temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The threads are ended next (app.main): a run still going then would begin work on threads nothing ends."""
+    ended = asyncio.Event()
+    task, seen = await _a_run_going(monkeypatch, ended)
+    stopping = asyncio.ensure_future(preparations.stop())
+    deadline = time.monotonic() + 10
+    while seen != ["began", "told to stop"] and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert store.load(temp_output_dir, REF).message == STOPPED
+    stopping.cancel()
+    await asyncio.sleep(0.05)
+    assert not stopping.done() and not task.done()
+    stopping.cancel()                                   # and told again: it still waits
+    await asyncio.sleep(0.05)
+    assert not stopping.done()
+    ended.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert task.cancelled() and seen == ["began", "told to stop", "ended"] and preparations._runs == {}
+
+
 def test_a_request_being_taken_when_the_application_stops_is_taken_and_its_run_stopped_with_the_others(
         temp_output_dir: Path, on: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Not waited for, it would store its preparation as pending and begin its run after the threads were ended."""
