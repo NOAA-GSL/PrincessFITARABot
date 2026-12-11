@@ -192,6 +192,17 @@ describe('QuickStartReview', () => {
     expect(screen.getByText(/extraction didn't find this/i)).toBeInTheDocument();
   });
 
+  it('asks for no NOAALink category and sends none', async () => {
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    expect(screen.queryByText(/NOAALink/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Type of requirement/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /^(Software|Hardware|Services|Strategic Mgmt Services)$/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).not.toHaveProperty('noaalink_categories');
+  });
+
   it('"Edit in full wizard" link navigates to /new/:intakeId', () => {
     renderReview();
     const link = screen.getByRole('link', { name: /edit in full wizard/i });

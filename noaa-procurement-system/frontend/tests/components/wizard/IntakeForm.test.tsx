@@ -45,6 +45,25 @@ describe('IntakeForm', () => {
     });
   });
 
+  it('asks for no NOAALink category, and an intake stored with some neither shows nor sends them', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    // A record saved while the worksheet was made carries the key; the form's type no longer has it.
+    const stored = {
+      requisition_number: 'PR-9',
+      procurement_name: 'Existing',
+      delivery_schedule: '2026-07-01',
+      noaalink_categories: ['Software', 'SMS'],
+    };
+    renderForm(<IntakeForm onSubmit={submit} initial={stored} />);
+    expect(screen.queryByText(/NOAALink/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /^(Software|Hardware|Services|Strategic Mgmt Services)$/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ requisition_number: 'PR-9', procurement_name: 'Existing' });
+    expect(submit.mock.calls[0][0]).not.toHaveProperty('noaalink_categories');
+  });
+
   it('pre-fills from initial values when editing', () => {
     renderForm(
       <IntakeForm

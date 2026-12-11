@@ -26,8 +26,10 @@ export function ContactsSection({ register, errors }: Props) {
       <CardHeader>
         <CardTitle>Team Contacts</CardTitle>
         <p className="mt-1 text-sm text-gray-500">
-          Task Manager / Requisitioner / Other POC pre-fill the NOAALink Worksheet
-          (Text4–Text12). ISSO and ITSO sign the IT Compliance in Acquisition
+          The Task Manager is the contact a new intake starts with and the one
+          the generated forms name; the Requisitioner and the Other POC are
+          kept here but are not placed on any generated form at present. ISSO
+          and ITSO sign the IT Compliance in Acquisition
           Checklist; ISSO appears on every checklist, ITSO replaces ISSO in the
           CISO row when the procurement total reaches $250,000.
         </p>

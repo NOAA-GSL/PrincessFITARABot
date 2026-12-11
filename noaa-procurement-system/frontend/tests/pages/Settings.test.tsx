@@ -36,6 +36,17 @@ describe('Settings page', () => {
     expect(screen.getByLabelText(/PPA title/i)).toHaveValue('PPA');
   });
 
+  it('describes the team contacts without the NOAALink Worksheet', async () => {
+    renderPage();
+    await screen.findByLabelText(NAME_LABEL, { selector: '#office-name' });
+    expect(screen.getByText(/Team Contacts/i)).toBeInTheDocument();
+    expect(screen.queryByText(/NOAALink/i)).not.toBeInTheDocument();
+    // The three contacts are still there to be edited.
+    for (const key of ['task_manager', 'requisitioner', 'other_poc']) {
+      expect(screen.getByLabelText(/phone/i, { selector: `#${key}-phone` })).toBeInTheDocument();
+    }
+  });
+
   it('Save button is disabled until the form is dirty', async () => {
     renderPage();
     const save = await screen.findByRole('button', { name: /save/i });

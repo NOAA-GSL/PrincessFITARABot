@@ -20,7 +20,7 @@ import { strictIsoDate, toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { NO_QUOTE_PRICES_MESSAGE, quoteTotal } from '@/lib/priceBasis';
-import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
+import { deriveItiaNumber } from '@/lib/deriveIntake';
 import type { UpdateIntakeRequest } from '@/api/intake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
@@ -247,26 +247,6 @@ export function QuickStartReview({
               <Input id="rev-del" type="date" {...intakeForm.register('delivery_schedule')} />
               <PreviouslyEntered stored={intake.delivery_schedule} />
             </FormField>
-          </Section>
-
-          <Section title="NOAALink category">
-            <div className="md:col-span-2">
-              <p className="text-sm text-gray-600 mb-2">Type of requirement (check all that apply)</p>
-              <div className="flex flex-wrap gap-4">
-                {NOAALINK_CATEGORIES.map(({ value, label }) => (
-                  <label key={value} htmlFor={`rev-nl-${value}`} className="flex items-center gap-2 text-sm">
-                    <input
-                      id={`rev-nl-${value}`}
-                      type="checkbox"
-                      value={value}
-                      className="h-4 w-4 rounded border-gray-300"
-                      {...intakeForm.register('noaalink_categories')}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </div>
           </Section>
 
           <Section title="Compliance">
