@@ -76,6 +76,29 @@ THIRD_PARTY_SITES = {
     "squareup.com": "Square",
     "square.site": "Square",
     "groupon.com": "Groupon",
+    "ebay.com": "eBay",
+    "walmart.com": "Walmart",
+    "etsy.com": "Etsy",
+    "newegg.com": "Newegg",
+    "aliexpress.com": "AliExpress",
+    "alibaba.com": "Alibaba",
+    "temu.com": "Temu",
+}
+# Marketplaces with a site of their own in other countries, by the label the
+# site is registered under and what stands right of it: "amazon.co.uk" and
+# "www.amazon.de" are Amazon's, "amazon.com.evil.example" (registered under
+# "evil") and "amazon.example" are not. The endings are listed, not guessed:
+# a site is called a marketplace only where the marketplace is known to
+# trade under that address.
+THIRD_PARTY_COUNTRY_SITES = {
+    "amazon": ("Amazon Marketplace", frozenset({
+        "ca", "com.mx", "com.br", "co.uk", "de", "fr", "it", "es", "nl", "se", "pl", "com.be", "com.tr", "ie",
+        "ae", "sa", "eg", "in", "co.jp", "com.au", "sg", "cn", "co.za",
+    })),
+    "ebay": ("eBay", frozenset({
+        "co.uk", "de", "fr", "it", "es", "ca", "com.au", "at", "ch", "ie", "nl", "pl", "be", "com.hk", "com.sg",
+        "com.my", "ph",
+    })),
 }
 
 
@@ -651,7 +674,23 @@ def third_party(link: object) -> str | None:
     for domain, name in THIRD_PARTY_SITES.items():
         if site == domain or site.endswith("." + domain):
             return name
+    for label, (name, endings) in THIRD_PARTY_COUNTRY_SITES.items():
+        if any(site == f"{label}.{ending}" or site.endswith(f".{label}.{ending}") for ending in endings):
+            return name
     return None
+
+
+def shared_platform(link: object) -> str | None:
+    """The platform a link's site is a subdomain of, where each subdomain is another party's (SHARED_SITES), or None.
+
+    "github.io" for acme-labels.github.io and for a.b.github.io; None for
+    github.io itself, which is the platform's own, and for a site that only
+    ends alike ("notgithub.io").
+    """
+    site = _site(link)
+    if site is None:
+        return None
+    return next((platform for platform in sorted(SHARED_SITES) if site.endswith("." + platform)), None)
 
 
 def item_answer(line: EstimateLine) -> dict[str, str]:

@@ -95,6 +95,32 @@ def test_website_and_third_party() -> None:
     assert vendor.third_party("https://cdwg.com/") is None
 
 
+@pytest.mark.parametrize(("link", "name"), [
+    ("https://www.ebay.com/itm/1", "eBay"), ("https://www.walmart.com/ip/1", "Walmart"),
+    ("https://www.etsy.com/listing/1", "Etsy"), ("https://www.newegg.com/p/1", "Newegg"),
+    ("https://www.aliexpress.com/item/1.html", "AliExpress"), ("https://www.alibaba.com/product-detail/1", "Alibaba"),
+    ("https://www.temu.com/1.html", "Temu"), ("https://business.walmart.com/ip/1", "Walmart"),
+    ("https://www.amazon.co.uk/dp/B0", "Amazon Marketplace"), ("https://amazon.de/dp/B0", "Amazon Marketplace"),
+    ("https://www.amazon.com.mx/dp/B0", "Amazon Marketplace"), ("https://smile.amazon.co.jp/dp/B0", "Amazon Marketplace"),
+    ("https://www.amazon.ca/dp/B0", "Amazon Marketplace"), ("https://www.ebay.co.uk/itm/1", "eBay"),
+    ("https://www.ebay.de/itm/1", "eBay"),
+])
+def test_the_marketplaces_people_buy_on_and_amazon_s_and_ebay_s_country_sites_are_third_parties(
+        link: str, name: str) -> None:
+    assert vendor.third_party(link) == name
+
+
+@pytest.mark.parametrize("link", [
+    "https://amazon.com.evil.example/dp/B0", "https://amazon.co.uk.evil.example/dp/B0", "https://amazon.example/",
+    "https://amazon.zz/", "https://amazon.co/", "https://notamazon.co.uk/", "https://amazon.co.uk.example.org/",
+    "https://evil.example/amazon.co.uk/", "https://amazon.co.uk@evil.example/", "https://ebay.example/",
+    "https://notebay.com/", "https://ebay.com.evil.example/", "https://walmart.com.evil.example/",
+    "https://mywalmart.com/", "https://etsy.example/", "https://newegg.com.example.org/", "https://temu.example/",
+])
+def test_a_site_that_only_resembles_a_marketplace_s_country_site_is_not_a_third_party(link: str) -> None:
+    assert vendor.third_party(link) is None
+
+
 def test_item_answer() -> None:
     assert vendor.item_answer(PRINTER) == {
         "description": "Thermal label printer", "part_number": "ZD421", "quantity": "1",

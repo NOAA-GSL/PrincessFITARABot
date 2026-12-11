@@ -279,6 +279,12 @@ SEC889_NOT_A_VENDOR = ("The Section 889 representation was not looked up in SAM.
 SEC889_ON_A_MARKETPLACE = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is "
                            "on {site}, the site of a marketplace or payment processor, where the seller is not "
                            "known to the agent. The cardholder must get the representation from the seller.")
+# A subdomain of a platform where each subdomain is another party's (vendor.SHARED_SITES): the platform's
+# name is not the seller's, whatever the source is called, and its registration says nothing of the seller.
+SEC889_ON_A_SHARED_PLATFORM = ("The Section 889 representation was not looked up in SAM.gov: the suggested source "
+                               "is a page on {site}, a platform that hosts other parties' sites, so the agent has "
+                               "no seller's registered name to look up. The cardholder must get the "
+                               "representation from the seller.")
 # By the date a person wrote in SAM_API_KEY_EXPIRES; nothing of the key itself.
 SAM_KEY_EXPIRING = ("The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
                     "PrincessFITARABot that it needs renewing.")
@@ -985,7 +991,8 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     never the name of a source on a mandatory source's own site, whether
     the check or the research gave it, and never that of a source on a
     marketplace's or payment processor's site, where the seller is another
-    than the company the site is named for. That the name
+    than the company the site is named for, nor that of a source at a
+    subdomain of a platform that hosts other parties' sites. That the name
     is shown does not make the registration found under it the vendor's;
     see ``_sec889_found``. Nothing is sent by a run that is no longer the
     preparation's own (``_Superseded`` is raised), nor once the application
@@ -1014,6 +1021,12 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     for link in (chosen.link, f"https://{site}/" if site else None):
         if vendor.third_party(link):
             run.note(SEC889_ON_A_MARKETPLACE.format(site=mandatory.plain_site(link)))
+            return SKIPPED
+    # Read the same way: a shop at a platform's subdomain is never looked up under the platform's name.
+    for link in (chosen.link, f"https://{site}/" if site else None):
+        platform = vendor.shared_platform(link)
+        if platform:
+            run.note(SEC889_ON_A_SHARED_PLATFORM.format(site=platform))
             return SKIPPED
     name = chosen.name if chosen.name_shown else ""
     if not sam.normalise(name):
