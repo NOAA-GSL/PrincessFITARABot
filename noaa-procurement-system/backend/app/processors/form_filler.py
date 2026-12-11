@@ -148,7 +148,7 @@ class NOAAFormFiller:
 
         # Cache for AI-generated narrative content (description / purpose_mission /
         # impact) — generated once per package and reused across forms (IAA-B,
-        # NOAALink, SON) so we don't make duplicate LLM calls or end up with
+        # SON) so we don't make duplicate LLM calls or end up with
         # inconsistent text across documents in the same package.
         self._ai_content_cache: dict[str, str] | None = None
 
@@ -157,7 +157,7 @@ class NOAAFormFiller:
 
         # Scrub the reselling vendor's name from quote-derived free text up
         # front (competitive procurements only). Every downstream consumer —
-        # the LLM narrative prompt, SON, FITARA, IGCE, NOAALink — reads these
+        # the LLM narrative prompt, SON, FITARA, IGCE — reads these
         # fields, so redacting at the source guarantees the vendor can't leak
         # through any of them. Sole-source justifications keep the name.
         self._redact_vendor_from_quote_fields()
@@ -953,7 +953,7 @@ class NOAAFormFiller:
     def _generate_iaa_ai_content(self) -> dict[str, str]:
         """Generate AI content for the three IAA Attachment B narrative sections.
 
-        Cached on self after the first call so other fillers (NOAALink, SON)
+        Cached on self after the first call so other fillers (SON)
         can reuse the description without a second LLM round-trip and without
         producing inconsistent text across documents in the same package.
 
@@ -1399,157 +1399,6 @@ class NOAAFormFiller:
 
         except Exception as e:
             logger.error(f"Failed to fill Section 508 ({error_detail(e)})")
-            return None
-
-    # NOAALink "type of requirement" category keywords. A procurement can span
-    # several (e.g. hardware + installation services), so inference returns all
-    # that match. Used only when the intake has no explicit noaalink_categories.
-    _NOAALINK_SOFTWARE_KW = (
-        "software", "subscription", "license", "licence", "saas", "cloud",
-        "application",
-    )
-    _NOAALINK_HARDWARE_KW = (
-        "hardware", "equipment", "appliance", "device", "server", "storage",
-        "ups", "battery", "workstation", "laptop", "desktop", "monitor",
-        "switch", "router", "cable", "rack", "drive", "chassis", "printer",
-        "scanner",
-    )
-    _NOAALINK_SERVICES_KW = (
-        "service", "installation", "install", "maintenance", "support",
-        "labor", "labour", "warranty", "training", "integration",
-    )
-
-    def _infer_noaalink_categories(self) -> list:
-        """Smart-default NOAALink categories from the procurement data.
-
-        Returns any of "Software", "Hardware", "Services" whose keywords appear
-        in the procurement name / product description / line items, plus a
-        requirement_kind signal. A service always includes Services; a supply
-        with no Software or Hardware match is Hardware.
-        """
-        parts = [
-            self.data.get("procurement_name") or "",
-            self.data.get("product_name") or "",
-            self.data.get("product_description") or "",
-        ]
-        for item in (self.data.get("line_items") or []):
-            if isinstance(item, dict):
-                parts.append(item.get("description") or "")
-        text = " ".join(parts).lower()
-
-        cats = []
-        if any(k in text for k in self._NOAALINK_SOFTWARE_KW):
-            cats.append("Software")
-        if any(k in text for k in self._NOAALINK_HARDWARE_KW):
-            cats.append("Hardware")
-        if any(k in text for k in self._NOAALINK_SERVICES_KW):
-            cats.append("Services")
-
-        if self._is_service():
-            if "Services" not in cats:
-                cats.append("Services")
-        elif "Software" not in cats and "Hardware" not in cats:
-            cats.append("Hardware")
-        return cats
-
-    def _noaalink_categories(self) -> set:
-        """Resolved NOAALink categories (lowercased) — explicit field wins,
-        else inferred smart defaults."""
-        explicit = self.data.get("noaalink_categories")
-        cats = explicit if explicit else self._infer_noaalink_categories()
-        return {str(c).strip().lower() for c in cats if str(c).strip()}
-
-    def fill_noaalink(self) -> Path | None:
-        """Fill NOAALink worksheet PDF."""
-        logger.info(f"Filling NOAALink for {self.req_num}")
-
-        template = self.templates_dir / "NOAALink_Worksheet_Form_Template.pdf"
-        if not _is_there(template):
-            template = self.templates_dir / "NOAALink_Worksheet.pdf"
-        if not _is_there(template):
-            logger.warning("NOAALink template not found")
-            return None
-
-        output = self.output_dir / f"NOAALink_Worksheet-{self.file_ref}.pdf"
-
-        try:
-            from fillpdf import fillpdfs
-
-            estimated_value = self.data.get("estimated_value", "")
-
-            office = defaults.office()
-            c = defaults.contacts()
-            tm, rq, op = c["task_manager"], c["requisitioner"], c["other_poc"]
-
-            noaalink_cats = self._noaalink_categories()
-
-            form_data = {
-                "Text2": office.get("line_office", ""),
-                "Text3": office.get("name", ""),
-                "Text4": tm["name"],
-                "Text5": tm["phone"],
-                "Text6": tm["email"],
-                "Text7": rq["name"],
-                "Text8": rq["phone"],
-                "Text9": rq["email"],
-                "Text10": op["name"],
-                "Text11": op["phone"],
-                "Text12": op["email"],
-                "Text13": self.data.get("procurement_name", ""),
-                # Requirement description — prefer the LLM-generated IAA
-                # description (4-5 sentence rich narrative grounded in the
-                # quote). Falls through to user-entered purpose, then quote
-                # product_description, then the templated IT description.
-                "Text14": (
-                    self.data.get("purpose")
-                    or self._generate_iaa_ai_content().get("description")
-                    or self.data.get("product_description")
-                    or self._generate_it_description()
-                    or self.data.get("procurement_name", "")
-                ),
-                "Text19": self.data.get("faaps_number", ""),
-                # ITIA + FISMA fall back to defaults so the per-team values
-                # always overwrite the template's <placeholder> defaults.
-                "Text20": self.data.get("itia_number", ""),
-                "Text22": self.data.get("fisma_id", "") or office.get("fisma_id", ""),
-                "Date25_af_date": self.data.get("time_constraint", self.data.get("base_year_start", "")),
-                "Text26": estimated_value,
-                "Text27": estimated_value,
-                "Text28": estimated_value,
-                "Text29": estimated_value,
-                "Text59": self.data.get("requisition_number", ""),
-                "Group2": "Choice1",  # New procurement
-                # Type-of-requirement category checkboxes (page 2):
-                #   Check Box15 = Software, 16 = Hardware, 17 = Services,
-                #   18 = Strategic Management Services (SMS). Driven by the
-                #   explicit noaalink_categories field or smart-default
-                #   inference — a procurement can span multiple categories.
-                "Check Box15": "Yes" if "software" in noaalink_cats else "",
-                "Check Box16": "Yes" if "hardware" in noaalink_cats else "",
-                "Check Box17": "Yes" if "services" in noaalink_cats else "",
-                "Check Box18": "Yes" if "sms" in noaalink_cats else "",
-            }
-
-            # Fields that have <placeholder> defaults in the template — we
-            # must always emit a string (even empty) so the placeholder
-            # text is overwritten. Other fields can be filtered for empties.
-            always_overwrite = {
-                "Text2", "Text3", "Text4", "Text5", "Text6",
-                "Text7", "Text8", "Text9", "Text10", "Text11", "Text12",
-                "Text20", "Text22",
-            }
-            form_data = {
-                k: ("" if v is None else v)
-                for k, v in form_data.items()
-                if (k in always_overwrite) or v
-            }
-
-            fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
-            logger.info(f"Created NOAALink: {output}")
-            return output
-
-        except Exception as e:
-            logger.error(f"Failed to fill NOAALink ({error_detail(e)})")
             return None
 
     def _generate_it_description(self) -> str:
@@ -2081,7 +1930,6 @@ class NOAAFormFiller:
                 f"Statement_Of_Need-{ref}.docx / .pdf",
                 f"Brand_Or_Sole_Source-{ref}.docx / .pdf (if applicable)",
                 f"Section508_Checklist-{ref}.pdf",
-                f"NOAALink_Worksheet-{ref}.pdf",
                 f"FITARA_Checklist-{ref}.pdf",
                 f"IT_Compliance_Checklist-{ref}.pdf",
             ]
@@ -2092,7 +1940,6 @@ class NOAAFormFiller:
                 ("IAA Attachment B", f"IAA_Attachment_B-{ref}.docx / .pdf"),
                 ("Brand/Sole Source", f"Brand_Or_Sole_Source-{ref}.docx / .pdf"),
                 ("Section 508", f"Section508_Checklist-{ref}.pdf"),
-                ("NOAALink", f"NOAALink_Worksheet-{ref}.pdf"),
                 ("FITARA Checklist", f"FITARA_Checklist-{ref}.pdf"),
                 ("IT Compliance Checklist", f"IT_Compliance_Checklist-{ref}.pdf"),
             ]

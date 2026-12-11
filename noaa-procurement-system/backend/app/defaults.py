@@ -91,7 +91,7 @@ def _migrate_legacy_keys(blob: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 
 def contacts() -> dict[str, dict[str, str]]:
-    """Return the three NOAALink contacts (task_manager, requisitioner, other_poc)."""
+    """Return the contacts by role (task_manager, requisitioner, other_poc, isso, itso)."""
     return load_defaults().get("contacts", {})
 
 
@@ -150,9 +150,13 @@ _FORMS_BY_PATH_FALLBACK: dict[str, Any] = {
 # each one under (the ``wants("...")`` calls in the packages route). These, spelt
 # exactly so, are the only names ``forms_by_path`` may list.
 DOCUMENT_NAMES: frozenset[str] = frozenset({
-    "IGCE", "Statement of Need", "IAA Attachment B", "Brand/Sole Source", "Section 508", "NOAALink",
+    "IGCE", "Statement of Need", "IAA Attachment B", "Brand/Sole Source", "Section 508",
     "FITARA Checklist", "IT Compliance Checklist", "Package Summary",
 })
+# Names ``forms_by_path`` could list once, of forms that are no longer made. A
+# ``defaults.json`` written then may still hold one: it is left out of the list
+# it stands in, and the rest of its entry is used as written.
+RETIRED_DOCUMENT_NAMES: frozenset[str] = frozenset({"NOAALink"})
 # The purchase paths an intake can have (IntakeData.purchase_path).
 PURCHASE_PATHS: tuple[str, ...] = ("micropurchase", "over_micropurchase")
 
@@ -175,9 +179,17 @@ def _entry_fault(entry: Any) -> str | None:
             return f"'{key}' is not a list"
         if not all(isinstance(name, str) for name in names):
             return f"'{key}' holds something that is not a document name"
-        if not all(name in DOCUMENT_NAMES for name in names):
+        if not all(name in DOCUMENT_NAMES or name in RETIRED_DOCUMENT_NAMES for name in names):
             return f"'{key}' holds a name that is not a document's (names must be spelt exactly, capitals included)"
     return None
+
+
+def _without_retired(entry: dict[str, Any]) -> dict[str, Any]:
+    """A usable entry as written, but for the names of forms that are no longer made; itself when it has none."""
+    if not any(name in RETIRED_DOCUMENT_NAMES for key in _LISTS for name in entry.get(key, ())):
+        return entry
+    return {key: [name for name in value if name not in RETIRED_DOCUMENT_NAMES] if key in _LISTS else value
+            for key, value in entry.items()}
 
 
 def _checked_forms(configured: Any) -> dict[str, Any]:
@@ -199,7 +211,12 @@ def _checked_forms(configured: Any) -> dict[str, Any]:
             continue
         fault = _entry_fault(entry)
         if fault is None:
-            forms[path] = entry
+            forms[path] = _without_retired(entry)
+            if forms[path] is not entry:
+                logger.warning(
+                    "defaults: forms_by_path entry %r names a form that is no longer made; "
+                    "that name is ignored and the rest of the entry is used", path,
+                )
         elif path in _FORMS_BY_PATH_FALLBACK:
             logger.warning("defaults: forms_by_path entry %r is ignored (%s); the built-in set for that path is used",
                            path, fault)
@@ -227,7 +244,10 @@ def forms_by_path() -> dict[str, Any]:
     settings that are anything else - ``null`` included - would quietly change
     which forms a package gets, so such an entry is ignored with a warning and
     the path keeps its built-in set (or, having none, is not limited). An entry
-    under a key that is not a purchase path is warned about too.
+    under a key that is not a purchase path is warned about too. The name of a
+    form that is no longer made (``RETIRED_DOCUMENT_NAMES``) is not such a
+    fault: the entry is used without that name, with a warning that names the
+    path and nothing else.
     """
     global _checked  # noqa: PLW0603 - one remembered result, replaced when the settings are read again
     configured = load_defaults().get("forms_by_path")

@@ -202,8 +202,8 @@ def test_a_template_that_cannot_be_looked_at_fails_the_form_and_one_that_is_miss
     (filler.templates_dir / "IGCE-template.xlsx").write_bytes(b"not looked into")
     fault = faults.fail(monkeypatch, "stat", lambda p: p.parent == filler.templates_dir)
     for fill in (filler.fill_igce, filler.fill_statement_of_need, filler.fill_iaa_attachment_b,
-                 filler.fill_brand_sole_source, filler.fill_section_508, filler.fill_noaalink, filler.fill_fitara,
+                 filler.fill_brand_sole_source, filler.fill_section_508, filler.fill_fitara,
                  filler.fill_it_compliance_checklist):
         with pytest.raises(OSError, match="Input/output error"):
             fill()
-    assert fault.calls == 8
+    assert fault.calls == 7

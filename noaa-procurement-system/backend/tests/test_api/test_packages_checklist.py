@@ -499,7 +499,7 @@ def test_a_card_package_never_has_a_fitara_checklist(
 
 FULL_SET = [
     "create_package_summary", "fill_fitara", "fill_iaa_attachment_b", "fill_igce",
-    "fill_it_compliance_checklist", "fill_noaalink", "fill_section_508", "fill_statement_of_need",
+    "fill_it_compliance_checklist", "fill_section_508", "fill_statement_of_need",
 ]
 
 

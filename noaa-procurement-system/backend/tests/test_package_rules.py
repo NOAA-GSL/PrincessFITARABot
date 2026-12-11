@@ -361,7 +361,7 @@ def test_a_forms_by_path_that_is_not_an_object_is_warned_about(
     {"micropurchase": CARD_BLOCK},
     {"micropurchase": {"always": []}},
     {"micropurchase": {"always": ["Package Summary"], "it": [], "_comment": "why"},
-     "over_micropurchase": {"always": ["IGCE", "IAA Attachment B", "Brand/Sole Source", "NOAALink"],
+     "over_micropurchase": {"always": ["IGCE", "IAA Attachment B", "Brand/Sole Source", "Package Summary"],
                             "it": ["FITARA Checklist", "IT Compliance Checklist", "Section 508", "Statement of Need"]}},
 ], ids=["no-block", "comment-only", "the-card-set", "no-forms", "every-name"])
 def test_a_well_formed_block_is_used_as_written_without_a_warning(

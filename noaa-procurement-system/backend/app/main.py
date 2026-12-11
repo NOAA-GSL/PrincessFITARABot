@@ -85,6 +85,9 @@ async def lifespan(app: FastAPI):
     try:
         if team_defaults.holds_example_placeholders():
             logger.warning("%s", EXAMPLE_DEFAULTS_IN_USE)
+        # Read here so that what is wrong with the form sets, a form that is no longer made among
+        # it, is said once as the application starts and not at the first package.
+        team_defaults.forms_by_path()
     except Exception as e:
         # Nothing is changed by it: the defaults are read again, and fail as before, where they are used.
         logger.warning("The defaults could not be checked for the example's placeholders (%s)", error_detail(e))

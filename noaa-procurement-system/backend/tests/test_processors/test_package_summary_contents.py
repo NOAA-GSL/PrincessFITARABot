@@ -24,9 +24,8 @@ TODAY = """# NOAA Procurement Package Summary
 2. Statement_Of_Need-PR-7.docx / .pdf
 3. Brand_Or_Sole_Source-PR-7.docx / .pdf (if applicable)
 4. Section508_Checklist-PR-7.pdf
-5. NOAALink_Worksheet-PR-7.pdf
-6. FITARA_Checklist-PR-7.pdf
-7. IT_Compliance_Checklist-PR-7.pdf
+5. FITARA_Checklist-PR-7.pdf
+6. IT_Compliance_Checklist-PR-7.pdf
 
 ---
 
@@ -90,7 +89,7 @@ def test_a_path_that_allows_more_lists_what_the_rules_then_give(filler_factory, 
 
     settings = json.loads(example_defaults.read_text())
     settings["forms_by_path"] = {"micropurchase": {
-        "always": ["IGCE", "IAA Attachment B", "Brand/Sole Source", "Section 508", "NOAALink", "Package Summary"]}}
+        "always": ["IGCE", "IAA Attachment B", "Brand/Sole Source", "Section 508", "FITARA Checklist", "Package Summary"]}}
     example_defaults.write_text(json.dumps(settings))
     defaults_module.invalidate_cache()
     sole = _summary(filler_factory, purchase_path="micropurchase", is_sole_source=True, is_it_purchase=False)
@@ -98,7 +97,7 @@ def test_a_path_that_allows_more_lists_what_the_rules_then_give(filler_factory, 
         "1. IGCE-PR-7.xlsx",
         "2. IAA_Attachment_B-PR-7.docx / .pdf",
         "3. Brand_Or_Sole_Source-PR-7.docx / .pdf",       # decided, so no "(if applicable)"
-        "4. NOAALink_Worksheet-PR-7.pdf",
+        "4. FITARA_Checklist-PR-7.pdf",
     ]
     # Allowed by the path is not enough: the sole-source and IT rules still decide.
     plain = _summary(filler_factory, purchase_path="micropurchase", is_sole_source=False, is_it_purchase=True)
@@ -106,7 +105,7 @@ def test_a_path_that_allows_more_lists_what_the_rules_then_give(filler_factory, 
         "1. IGCE-PR-7.xlsx",
         "2. IAA_Attachment_B-PR-7.docx / .pdf",
         "3. Section508_Checklist-PR-7.pdf",
-        "4. NOAALink_Worksheet-PR-7.pdf",
+        "4. FITARA_Checklist-PR-7.pdf",
     ]
 
 

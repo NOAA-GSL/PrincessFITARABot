@@ -53,4 +53,4 @@ def test_no_document_name_is_built_from_the_number_as_typed() -> None:
     """Every name goes through the one safe form of the number."""
     source = Path(form_filler.__file__).read_text()
     assert not re.findall(r'f"[A-Za-z0-9_]+-\{(?:self\.req_num|req)\}', source)
-    assert len(re.findall(r'self\.output_dir / f"[A-Za-z0-9_]+-\{self\.file_ref\}\.', source)) == 8
+    assert len(re.findall(r'self\.output_dir / f"[A-Za-z0-9_]+-\{self\.file_ref\}\.', source)) == 7

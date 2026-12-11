@@ -1040,12 +1040,6 @@ def generate_package_documents(
             if s508_path:
                 documents.append(create_document_record(s508_path, "Section 508", settings))
 
-        # Generate NOAALink Worksheet
-        if wants("NOAALink"):
-            noaalink_path = filler.fill_noaalink()
-            if noaalink_path:
-                documents.append(create_document_record(noaalink_path, "NOAALink", settings))
-
         # Generate FITARA Checklist
         if wants("FITARA Checklist"):
             fitara_path = filler.fill_fitara()

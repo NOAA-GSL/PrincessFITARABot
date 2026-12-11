@@ -10,7 +10,7 @@
   },
 
   "contacts": {
-    "_comment": "Defaults shown by the intake wizard and pre-filled into the NOAALink Worksheet (form fields Text4-Text12). Each colleague should put their own team's POCs here. `title` is used by blank/expanded forms (e.g. BRAND OR SOLE SOURCE).",
+    "_comment": "Your team's points of contact; each team should put its own here. The Task Manager is the contact a new intake starts with and the one the generated forms name. The Requisitioner and the Other POC are kept in the settings but are not placed on any generated form at present. `title` is used by blank/expanded forms (e.g. BRAND OR SOLE SOURCE).",
     "task_manager": {
       "name": "First Last",
       "title": "Task Manager",
@@ -65,7 +65,7 @@
   },
 
   "forms_by_path": {
-    "_comment": "Only used when the workflow app sets a purchase path on an intake (micropurchase or over_micropurchase). A path listed here gets just these documents: `always` for every request, plus `it` when it is an IT purchase. A path not listed gets the full package, except micropurchase, which has this set built in. Names must be written exactly as here, capitals included: IGCE, Statement of Need, IAA Attachment B, Brand/Sole Source, Section 508, NOAALink, FITARA Checklist, IT Compliance Checklist, Package Summary. An entry that is not an object with an `always` list (and optionally an `it` list) of those names, an unknown name, or a misspelt path is ignored with a warning in the log: the path then keeps its built-in set (micropurchase) or the full package.",
+    "_comment": "Only used when the workflow app sets a purchase path on an intake (micropurchase or over_micropurchase). A path listed here gets just these documents: `always` for every request, plus `it` when it is an IT purchase. A path not listed gets the full package, except micropurchase, which has this set built in. Names must be written exactly as here, capitals included: IGCE, Statement of Need, IAA Attachment B, Brand/Sole Source, Section 508, FITARA Checklist, IT Compliance Checklist, Package Summary. An entry that is not an object with an `always` list (and optionally an `it` list) of those names, an unknown name, or a misspelt path is ignored with a warning in the log: the path then keeps its built-in set (micropurchase) or the full package. The name of a form that is no longer made, left in a list written earlier, is ignored on its own with a warning that names the path: the rest of that entry is used.",
     "micropurchase": {
       "always": ["Statement of Need", "Package Summary", "IT Compliance Checklist"],
       "it": ["Section 508"]
