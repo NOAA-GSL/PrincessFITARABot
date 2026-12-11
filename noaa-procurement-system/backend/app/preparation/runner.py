@@ -996,8 +996,10 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     The client is asked on the event loop (it does not block), so no thread
     of the run's own is used and none is left behind.
     """
-    # On every preparation, whatever is looked up: by the date alone, as the warning at startup.
-    expiring = sam.key_expiry()
+    # On every preparation of an agent that has a key, whatever is looked up: by the date a person
+    # recorded for it, as the warning at startup. Of a key that is not set, nothing is said to expire.
+    client = sam.get_client()
+    expiring = sam.key_expiry() if client is not None else None
     if expiring:
         run.note((SAM_KEY_EXPIRED if expiring.past else SAM_KEY_EXPIRING).format(day=expiring.day.isoformat()))
     if chosen is None:
@@ -1017,7 +1019,6 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     if not sam.normalise(name):
         run.note(SEC889_NO_NAME.format(site=site))
         return SKIPPED
-    client = sam.get_client()
     if client is None:
         _not_read(run, name, "no_key")
         return SKIPPED
@@ -1034,7 +1035,6 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
             raise TimeoutError
         finding = await asyncio.wait_for(client.lookup_representation(name), wait)
     except TimeoutError as e:
-        run.cut.add("sec889")
         _not_read(run, name, "time")
         return error_outcome(e)
     except sam.SamError as e:

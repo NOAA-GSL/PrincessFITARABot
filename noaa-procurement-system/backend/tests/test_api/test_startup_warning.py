@@ -96,3 +96,17 @@ def test_no_warning_about_the_sam_key_without_an_expiry_date_or_well_before_it(
     with caplog.at_level(logging.DEBUG), TestClient(app):
         pass
     assert _key_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("key", [None, ""])
+@pytest.mark.parametrize("days_off", [14, 0, -1])
+def test_no_warning_about_the_expiry_of_a_sam_key_that_is_not_set(
+    temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, days_off: int,
+    key: str | None
+) -> None:
+    """A date left in the settings with no key beside it is the date of no key."""
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY", key)
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", datetime.now(UTC).date() + timedelta(days=days_off))
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert _key_warnings(caplog) == []

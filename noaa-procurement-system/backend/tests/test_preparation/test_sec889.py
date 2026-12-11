@@ -836,21 +836,54 @@ async def test_the_note_on_the_key_is_on_a_preparation_with_no_vendor_too(
     assert said_of_sam(prep)[0] == runner.SAM_KEY_EXPIRING.format(day=day.isoformat())
 
 
-async def test_the_note_on_the_key_goes_by_the_date_alone(
+async def test_the_note_on_the_key_is_on_a_preparation_that_suggests_no_vendor_at_all(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = Exception("no search")
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    day = (today() - timedelta(days=1)).date()
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    prep = await run(ready_to_run)
+    assert "vendor_website" not in prep.result["answers"] and looked.seen == []
+    assert said_of_sam(prep) == [runner.SAM_KEY_EXPIRED.format(day=day.isoformat())]
+    assert outcomes(prep)["sec889"] == "skipped"
+
+
+async def test_nothing_is_said_of_the_expiry_of_a_key_that_is_not_set(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A date left in the settings with no key beside it is the date of no key: only that there is none is said."""
+    one_vendor(preparing)
+    assert sam.get_client() is None
+    for days in (2, -30):
+        monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", (today() + timedelta(days=days)).date())
+        write_pending(ready_to_run, f"run-{days}")
+        prep = await run(ready_to_run, f"run-{days}")
+        assert said_of_sam(prep) == [not_read("no SAM.gov API key is set up for the agent, so nothing was looked up")]
+        assert "API key is recorded" not in json.dumps(prep.result)
+
+
+async def test_nothing_is_said_of_the_expiry_of_a_key_that_is_not_set_when_no_vendor_is_suggested_either(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = Exception("no search")
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", (today() + timedelta(days=2)).date())
+    prep = await run(ready_to_run)
+    assert "vendor_website" not in prep.result["answers"] and said_of_sam(prep) == []
+
+
+async def test_nothing_is_said_of_a_key_that_is_set_well_before_its_date(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
     one_vendor(preparing)
-    day = (today() + timedelta(days=2)).date()
-    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
-    prep = await run(ready_to_run)                  # no key is set: the date is said as it is recorded, as at startup
-    assert said_of_sam(prep) == [
-        runner.SAM_KEY_EXPIRING.format(day=day.isoformat()),
-        not_read("no SAM.gov API key is set up for the agent, so nothing was looked up")]
     Sam(monkeypatch, [record("Acme LLC", UEI)])
     monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", (today() + timedelta(days=40)).date())
-    write_pending(ready_to_run, "run-2")
-    prep = await run(ready_to_run, "run-2")
-    assert said_of_sam(prep) == [CLEAN]             # well before the date: nothing is said of the key
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [CLEAN]
 
 
 # ── the source, among fifty ──────────────────────────────────────────────────

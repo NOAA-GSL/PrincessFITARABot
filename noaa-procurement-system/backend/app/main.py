@@ -62,7 +62,8 @@ async def lifespan(app: FastAPI):
             service.MIN_TOKEN_LENGTH,
         )
 
-    expiring = sam.key_expiry()
+    # Of a key that is not set, nothing is said to expire.
+    expiring = sam.key_expiry() if settings.SAM_API_KEY else None
     if expiring:
         # Only the date, as the setting gives it: never the key.
         logger.warning("%s", expiring.sentence)
