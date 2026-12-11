@@ -1001,6 +1001,8 @@ def generate_package_documents(
         )
 
         documents = []
+        # A sentence for each Word document that is in the package in place of its PDF.
+        not_converted: list[str] = []
 
         def wants(name: str) -> bool:
             # A purchase path may limit the package to some of the documents, and
@@ -1018,16 +1020,19 @@ def generate_package_documents(
         if wants("Statement of Need"):
             son_path = filler.fill_statement_of_need()
             add_document_with_word_source(documents, son_path, "Statement of Need", settings)
+            not_converted += word_in_place_of_pdf(son_path, "Statement of Need")
 
         # Generate IAA Attachment B (Word source kept for editing + PDF)
         if wants("IAA Attachment B"):
             iaa_path = filler.fill_iaa_attachment_b()
             add_document_with_word_source(documents, iaa_path, "IAA Attachment B", settings)
+            not_converted += word_in_place_of_pdf(iaa_path, "IAA Attachment B")
 
         # Generate Brand/Sole Source (when the checklist rules say so; Word source kept for editing + PDF)
         if wants("Brand/Sole Source"):
             bss_path = filler.fill_brand_sole_source()
             add_document_with_word_source(documents, bss_path, "Brand/Sole Source", settings)
+            not_converted += word_in_place_of_pdf(bss_path, "Brand/Sole Source")
 
         # Generate Section 508 Checklist (IT purchases only, per the checklist rules)
         if wants("Section 508"):
@@ -1079,6 +1084,7 @@ def generate_package_documents(
             package_rules.validation_warnings(intake_data)
             + basis.quote_priced_warnings(intake_data)
             + _sourcing_warnings(Path(settings.OUTPUT_DIR), intake_data)
+            + not_converted
         )
 
         # Everything has been made: only now does the package's folder change,
@@ -1219,6 +1225,19 @@ def add_document_with_word_source(
             documents.append(
                 create_document_record(docx_path, f"{name} (Word)", settings)
             )
+
+
+# Said of a document that is handed on as the Word file it was filled in as: the conversion to
+# PDF could not be run, failed, or ended without a PDF.
+WORD_IN_PLACE_OF_PDF = ("{name} is in the package as a Word document (.docx) and not as a PDF: "
+                        "the conversion to PDF produced none.")
+
+
+def word_in_place_of_pdf(primary_path: Path | None, name: str) -> list[str]:
+    """The warning for a Word-based document whose package copy is the .docx, as a list; empty otherwise."""
+    if primary_path is not None and primary_path.suffix.lower() == ".docx":
+        return [WORD_IN_PLACE_OF_PDF.format(name=name)]
+    return []
 
 
 def documents_for_zip(documents: list) -> list:

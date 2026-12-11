@@ -518,3 +518,37 @@ def test_a_package_with_no_path_is_the_full_set(client: TestClient, temp_output_
     _priced_estimate(client)
     _generate(client)
     assert sorted(fake_filler.calls) == FULL_SET
+
+
+def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_warnings(
+        client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without LibreOffice, or when its conversion fails, the form filler hands on the .docx: the package says so."""
+    import zipfile
+
+    import app.processors.form_filler as form_filler
+    from app.api.routes.packages import word_in_place_of_pdf
+
+    class WordOnly(form_filler.NOAAFormFiller):
+        def fill_statement_of_need(self) -> Path:
+            path = self.output_dir / "Statement_Of_Need-PR-1.docx"
+            path.write_bytes(b"PK a Word file")
+            return path
+
+    monkeypatch.setattr(form_filler, "NOAAFormFiller", WordOnly)
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    said = "Statement of Need is in the package as a Word document (.docx) and not as a PDF: the conversion to PDF produced none."
+    assert pkg["validation_warnings"] == [NO_MANUFACTURER, said]
+    assert pkg["validation_passed"] is True and pkg["validation_issues"] == []
+    assert [doc["filename"] for doc in pkg["documents"] if doc["name"] == "Statement of Need"] == [
+        "Statement_Of_Need-PR-1.docx"]
+    with zipfile.ZipFile(temp_output_dir / "packages" / pkg["id"] / f"{pkg['id']}.zip") as made:
+        assert "Statement_Of_Need-PR-1.docx" in made.namelist()
+    # Only of a Word file that stands for the document: not of a PDF, nor of a form that was not made.
+    assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.pdf"), "IAA Attachment B") == []
+    assert word_in_place_of_pdf(None, "IAA Attachment B") == []
+    assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.DOCX"), "IAA Attachment B") == [
+        "IAA Attachment B is in the package as a Word document (.docx) and not as a PDF: the conversion to PDF "
+        "produced none."]
+
