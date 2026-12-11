@@ -179,8 +179,14 @@ wizard, the form fillers, and the web backend all read from it.
 first intake is made.** Without the file, or with one copied from the example
 and not filled in, the example's placeholders are what the forms carry
 ("NOAA <YOUR-LAB-NAME>", "First Last", "XXX-XXX-XXXX"). The backend says so
-once at startup, with a warning in the log, whenever the office's name or a
-contact's name is still the example's. An intake keeps the office's name, the
+once at startup, with a warning in the log that names no value, whenever any
+text under `office`, `contacts` or `iaa_attachment_b` (comments, the keys
+that begin with `_`, aside) holds text in angle brackets such as `<XXX>`,
+holds `XXX-XXX-XXXX`, or is the example's name "First Last". The warning
+goes by what the text looks like: an office that writes angle brackets of
+its own in one of those places gets it too. A `defaults.json` that holds
+none of the three sections (`{}`) is not warned about: the example does not
+stand in for what such a file lacks. An intake keeps the office's name, the
 FISMA ID and the contact (name, phone, email) it was made with: one made
 before the file was set up keeps the placeholders in those fields until they
 are changed in the wizard.
@@ -572,7 +578,7 @@ says.
 | 3 `research` | the model with web search, once per item | The existing price research, on a fresh estimate that replaces the intake's own. Gives `items` (with unit prices) and the price sources. | Each item left without a price gets a note that says which of these it was: no price was found, the research failed or ran out of time, or it was not completed. Prices found before the time ran out are kept. |
 | 4 `mandatory` | the model with web search, once per source and item | Checks the mandatory sources (below). Gives one sentence for each source that applied, and a price source where a source lists an item with a price. | Each search that failed, settled nothing or did not finish is said as that in the source's sentence, which is also a note. |
 | 5 `vendor` | nothing outside | Builds the table of price sources and suggests a vendor. Gives `price_sources`, `vendor_website`, `third_party`. | With no source that has a website and priced every item, no vendor is suggested; when there are price sources at all, a note says so. |
-| `sec889` | SAM.gov | Reads the suggested vendor's Section 889 representation (below). May give `sec889`. | A note says that the representation could not be read from SAM.gov and why; the answer is left to the requestor. |
+| `sec889` | SAM.gov | Reads the suggested vendor's Section 889 representation (below). May give `sec889`. | A note says what was read and what kept the tick back, or that the representation could not be read from SAM.gov and why; the answer is left to the requestor. For a source on a mandatory source's own site the step is skipped and says nothing. |
 | 6 `reasonable` | nothing outside | Writes `price_reasonable` from the price sources and step 4's sentences (below). | With no price source to list, or a statement that would not fit its field, there is none and a note says which. |
 | 7 `forms` | the package generator | Generates the package for the intake's purchase path, as the wizard would. | Skipped, with a note, when an item has no price. Otherwise a note says what happened: no time was left, the forms were still being generated when the preparation ended, they could not be generated, or a document is missing. A further note says when forms generated earlier are still stored and may not match the answers. |
 
@@ -705,7 +711,7 @@ gave nothing; nothing is filled in to stand for an answer that was not found.
 | `items` | Rows of `description`, `part_number`, `quantity`, `unit_price`, `link`. |
 | `price_sources` | Rows of `source`, `type`, `price`, `link`, `chosen` ("Yes" on the suggested one). At most 50. |
 | `vendor_website` | The front page of the suggested vendor's site. |
-| `third_party` | "Yes" when that site is a marketplace or payment processor on the bot's list (under [Section 889 from SAM.gov](#section-889-from-samgov)), else "No". |
+| `third_party` | "Yes" when that site is on the bot's list of sites where other sellers sell or payment is taken for them (under [Section 889 from SAM.gov](#section-889-from-samgov)), else "No". |
 | `sec889` | "Yes", and only under the rule below. |
 | `price_reasonable` | The statement, at most 2,000 characters. |
 
@@ -726,7 +732,7 @@ flags: of a result with more, the rest are not shown there):
 |------|---------|
 | `prohibited` | "This may include a prohibited item: ..." with the workflow app's own label. |
 | `extra_approval` | "This may need an extra approval: ..."; carries `key`, one of the keys received. |
-| `third_party` | The suggested vendor's site is a marketplace or payment processor: check who the seller is. |
+| `third_party` | "The suggested vendor's site is *name*, where other sellers sell or payment is taken for them. Check who the seller is before buying." |
 | `sec889` | SAM.gov holds a "Yes" to FAR 52.204-26 for the registration matched to the vendor, or marks it as excluded. |
 | `note` | Everything else: what was not done, not found or not checked, and what the requestor should look at. |
 
@@ -786,10 +792,11 @@ Two more calls leave the application:
   twice for a lookup (by `legalBusinessName`, then by `dbaName`), with the
   suggested vendor's name in small letters without punctuation or company
   suffix, `registrationStatus=A` and
-  `includeSections=entityRegistration,repsAndCerts`. The key goes in the
-  `X-Api-Key` header. Nothing else of the request is sent. The step comes
-  after every step that asks a model, and the forms' narratives are not
-  given what it found.
+  `includeSections=entityRegistration,coreData,repsAndCerts`. The key goes
+  in the `X-Api-Key` header. Nothing else of the request is sent: the
+  vendor's website is compared with what SAM.gov answers, and is not sent
+  to it. The step comes after every step that asks a model, and the forms'
+  narratives are not given what it found.
 - **The grounding-redirect lookup.** Vertex AI gives each page a search cited
   as an address on `vertexaisearch.cloud.google.com`. For each price the
   search vouched for, steps 3 and 4 ask that host, and only that host, over
@@ -858,19 +865,28 @@ and does it use, covered telecommunications equipment or services) are read
 from its SAM.gov registration. The lookup is made on both purchase paths,
 whether or not the purchase is IT. No model is involved.
 
-**The match is by name only.** The name looked up is the one the price
-research gave the vendor, and only when that name, its letters and digits
-compared, is the name part of the vendor's own site (`cdwg` in `cdwg.com`
-for "CDW-G"). SAM.gov is searched for that name, and a
-registration whose legal name equals it (case, punctuation and a company
-suffix aside) is taken. Nothing ties the registration to the website: a
-company of the same name is matched just as well. Every sentence about a
-registration therefore ends "It was matched to the suggested vendor by name
-only: check that it is the vendor.", and the person must do so before
-relying on it.
+**The match is by name; the tick also needs the website.** The name looked
+up is the one the price research gave the vendor, and only when that name,
+its letters and digits compared, is the first label of the source's site and
+the one the site is registered under (`cdwg` in `cdwg.com` for "CDW-G";
+`www.` aside). SAM.gov is searched for that name, and a registration whose
+legal name equals it (case, punctuation and a company suffix aside) is
+taken. A company of the same name is matched just as well, so the tick is
+given only when the website SAM.gov holds for that registration
+(`coreData.entityInformation.entityURL`) is on the suggested source's site
+too. Where the website was not compared (a warning, an answer or a date that
+kept the tick back first), the sentence ends "It was matched to the
+suggested vendor by name only: check that it is the vendor.", and the person
+must do so before relying on it.
 
 `answers.sec889` is set to "Yes" only when all of this holds:
 
+- the suggested source is not on a mandatory source's own site, not on a
+  third-party site, not at a subdomain of a platform that hosts other
+  parties' sites and not at such a platform's own address (all below);
+- the name the run shows for the source is borne by the first label of the
+  source's site, which is the label the site is registered under: `dell.com`
+  and `www.dell.com` for "Dell", never `shop.dell.com`;
 - exactly one active registration has the name as its legal name, and no
   other registration SAM.gov sent has it as its "doing business as" name;
 - SAM.gov's own count (`totalRecords`) is, for both searches, exactly the
@@ -880,13 +896,32 @@ relying on it.
   a well-formed UEI (12 capital letters or digits);
 - its exclusion flag was read and says it is not excluded;
 - both answers to FAR 52.204-26 were read and are "No";
-- its expiry date was read and is today (by UTC) or later.
+- its expiry date was read and is today (by UTC) or later;
+- the website SAM.gov holds for it is a web address that could be read, and
+  its site is the suggested source's site or a subdomain of it.
+
+The website is read however it was typed into SAM.gov: with or without
+`http://` or `https://`, with `www.`, in capitals, with a path, or with a
+full stop or a slash at its end. `http://www.cdwg.com` is the site of a
+source on `cdwg.com`. It is not the site of a source on `cdw.com`, of a
+look-alike (`cdwg.com.evil.example`, `cdwg.co`), or of a site above the
+source's own; and a subdomain of a shared site (`github.io`, `co.uk`) is
+never counted as that site's. Text that is no web address the agent could
+read a site from (another scheme, a user name in it, a space, a bare word,
+an address in numbers, no text at all) is no website. Only the site is ever
+shown of what SAM.gov holds, as letters, digits, dots and hyphens.
 
 `reasons.sec889` and a note then carry: "SAM.gov: *legal name* (UEI *...*)
 represents that it does not provide and does not use covered
 telecommunications equipment or services (FAR 52.204-26); SAM.gov lists its
 registration as active, expiring *date*. It was matched to the suggested
-vendor by name only: check that it is the vendor." The sentences say what
+vendor by name, and its website in SAM.gov, *site*, is the site of the
+suggested source." When the website is at a subdomain of the source's site,
+the last words are "..., and its website in SAM.gov, *site*, is part of the
+site of the suggested source (*source's site*)." With names and sites too
+long for the 500 characters of a flag, the same is said without the sites:
+"..., and its website in SAM.gov is the site of the suggested source." (or
+"is part of the site of the suggested source."). The sentences say what
 SAM.gov holds, never that the vendor complies.
 
 In every other case `sec889` is absent, the answer stays the requestor's to
@@ -899,12 +934,17 @@ give, and the result says why:
 | One answer, or the exclusion flag, could not be read | A note saying what was read and what was not, and "The Section 889 answer is left for you to give." |
 | Both "No", but the expiry date has passed | A note: "...; SAM.gov lists its registration with an expiry date of *date*, which has passed. The Section 889 answer is left for you to give." |
 | Both "No", but the expiry date could not be read | A note: "...; the expiry date of its registration could not be read from SAM.gov. The Section 889 answer is left for you to give." |
+| Everything as for the tick, but the website in SAM.gov is on another site | A note: "...; SAM.gov lists its registration as active, expiring *date*; SAM.gov lists its website as *site*, which is not the site of the suggested source (*source's site*). The Section 889 answer is left for you to give: check that it is the vendor." Too long for a flag with the sites in it: "...; SAM.gov lists a website for it that is not the site of the suggested source. The Section 889 answer is left for you to give: check that it is the vendor." |
+| Everything as for the tick, but SAM.gov holds no website for it, or none that could be read | A note: "...; SAM.gov lists its registration as active, expiring *date*; SAM.gov lists no website for it that could be read, so the agent could not check that it is the vendor. The Section 889 answer is left for you to give." |
 | Anything below | A note: "The Section 889 representation of *name* could not be read from SAM.gov: *why*. The cardholder must get it from the vendor." |
 
-Each flag and note of the first five rows speaks of a registration, and so
-ends, after the words given in the table, with "It was matched to the
-suggested vendor by name only: check that it is the vendor." The note of the
-last row speaks of none and does not.
+Each flag and note of the first five rows speaks of a registration whose
+website was not compared (a warning needs no website match, and a date or an
+answer that keeps the tick back is said before the website is looked at),
+and so ends, after the words given in the table, with "It was matched to the
+suggested vendor by name only: check that it is the vendor." The two rows on
+the website end as given. The note of the last row speaks of no registration
+and has none of these endings.
 
 The reasons given in that last note:
 
@@ -915,13 +955,18 @@ The reasons given in that last note:
   it sent the agent, so none could be taken as the vendor's with certainty";
 - "SAM.gov gave no count that could be read of the registrations it holds
   under that name or a similar one, so the agent cannot tell whether it was
-  sent them all, and none could be taken as the vendor's with certainty"
-  (also said of a count smaller than the number of records that came with
-  it);
+  sent them all, and none could be taken as the vendor's with certainty";
+- "SAM.gov gave a count of the registrations it holds under that name or a
+  similar one that is smaller than the number of entries it sent the agent,
+  so the agent cannot tell whether it was sent them all, and none could be
+  taken as the vendor's with certainty";
 - "one or more of the entries SAM.gov sent for that name could not be read
-  as registrations, so none could be taken as the vendor's with certainty"
-  (also said when two records carry one identifier and do not say the
-  same);
+  as registrations, so none could be taken as the vendor's with certainty";
+- "SAM.gov sent two or more entries with the same Unique Entity ID under
+  that name that do not say the same, so the agent cannot tell which of them
+  is the registration, and none could be taken as the vendor's with
+  certainty" (the website counts: two entries of one identifier with
+  different websites do not say the same);
 - "the one registration SAM.gov returned under that name could not be read";
 - "the one active registration under that name, *legal name* (UEI *...*),
   holds no answer to FAR 52.204-26 that could be read";
@@ -939,25 +984,26 @@ The reasons given in that last note:
 - "the lookup failed";
 - "PrincessFITARABot was stopping, so nothing was looked up".
 
-In four cases nothing is looked up, nothing is sent to SAM.gov, and a note
-says so:
+In these cases nothing is looked up and nothing is sent to SAM.gov. The
+first says nothing at all; each of the others has a note:
 
 - The suggested source is on a mandatory source's own site (GSA Advantage,
-  AbilityOne, UNICOR): "The Section 889 representation was not looked up in
-  SAM.gov: the suggested source is on *site*, a mandatory source's own site,
-  so the agent has no vendor's registered name to look up. The cardholder
-  must get the representation from the seller."
-- It is on the site of a marketplace or payment processor (the list the
-  `third_party` answer goes by: `amazon.com`, `paypal.com`, `squareup.com`,
-  `square.site`, `groupon.com`, `ebay.com`, `walmart.com`, `etsy.com`,
-  `newegg.com`, `aliexpress.com`, `alibaba.com`, `temu.com` and their
-  subdomains, and the listed sites of Amazon and eBay in other countries,
-  such as `amazon.co.uk`, `amazon.de` and `ebay.co.uk`, told by the label
-  the site is registered under: `amazon.com.evil.example` is not one): "The
-  Section 889 representation was not looked up in SAM.gov: the suggested
-  source is on *site*, the site of a marketplace or payment processor, where
-  the seller is not known to the agent. The cardholder must get the
-  representation from the seller."
+  AbilityOne, UNICOR), whether the mandatory-source check or the price
+  research found it there. The step's outcome is `skipped`, and there is no
+  note, no warning and no tick.
+- It is on a third-party site, where other sellers sell or payment is taken
+  for them (the list the `third_party` answer goes by: `amazon.com`,
+  `paypal.com`, `squareup.com`, `square.site`, `groupon.com`, `ebay.com`,
+  `walmart.com`, `etsy.com`, `newegg.com`, `aliexpress.com`, `alibaba.com`,
+  `temu.com`, `aliexpress.us`, `walmart.ca`, `walmart.com.mx`, `newegg.ca`
+  and their subdomains, and the listed sites of Amazon and eBay in other
+  countries, such as `amazon.co.uk`, `amazon.com.au`, `ebay.co.uk` and
+  `ebay.ph`, told by the label the site is registered under:
+  `amazon.com.evil.example` is not one): "The Section 889 representation was
+  not looked up in SAM.gov: the suggested source is on *site*, a site where
+  sellers other than the company it is named for also sell, or through which
+  payment is taken, so the agent does not know who the seller is. The
+  cardholder must get the representation from the seller."
 - It is at a subdomain of a platform that hosts other parties' sites
   (`myshopify.com`, `squarespace.com`, `wordpress.com`, `github.io`,
   `wixsite.com`, `amazonaws.com` and the like; the list is `SHARED_SITES` in
@@ -965,13 +1011,19 @@ says so:
   889 representation was not looked up in SAM.gov: the suggested source is a
   page on *platform*, a platform that hosts other parties' sites, so the
   agent has no seller's registered name to look up. The cardholder must get
-  the representation from the seller." The platform's own site
-  (`squarespace.com` itself) is looked up like any vendor's. The
-  `third_party` answer does not go by this list.
+  the representation from the seller." The `third_party` answer does not go
+  by this list.
 - The run has the vendor's website and no company name for it that it relies
   on: "The suggested vendor's Section 889 representation was not looked up
   in SAM.gov: the agent has the vendor's website (*site*) but no company
   name for it that it relies on. The cardholder must get it from the vendor."
+  That is so when the site does not bear the name the research gave; when
+  the source is at a subdomain, whatever the site above it is called
+  (`acme-labels.vercel.app`, `sites.google.com`, and a vendor's own
+  `shop.dell.com` too: who holds a subdomain is not told by the site above
+  it); and when the source is at the own address of a platform on the list
+  above (`web.app`, `pages.dev`, `squarespace.com`), which is never looked
+  up under the word it is made of.
 
 With no vendor suggested the step is skipped and says nothing of a lookup.
 The note on the key's expiry date (below) is added before that is looked at:
@@ -995,13 +1047,18 @@ administrator of PrincessFITARABot that it needs renewing."). Both are said
 only while a key is set. Nothing checks the date against SAM.gov: write the
 new one when the key is renewed.
 
-Not verified against SAM.gov itself: how many registrations it sends at
-once, that `totalRecords` counts every match, and what it answers when
-nothing matches. If that answer lacks the list or the count, every vendor
-that is not registered reads "could not be reached, or what it answered
-could not be read" or "gave no count": true, and never a tick. The address
-given as the source, `https://sam.gov/entity/<UEI>/coreData`, was not
-checked against the live site either.
+Seen in one live lookup on 2026-12-11 (one name, both searches, with the
+sections above): the answer holds `totalRecords`, a whole number, beside the
+list `entityData`; a search that matches nothing is answered with HTTP 200,
+`totalRecords` 0 and an empty list, so a vendor that is not registered reads
+as not found; and the website is the text field
+`coreData.entityInformation.entityURL` (it came as `http://www.` and a
+site). Still not verified against SAM.gov itself: what it answers for a name
+with more registrations than one answer holds, that is how many it sends at
+once and whether `totalRecords` then counts every match. Whatever it does,
+a count that is not exactly the number of records sent gives no tick. The
+address given as the source, `https://sam.gov/entity/<UEI>/coreData`, was
+not checked against the live site either.
 
 #### Mandatory sources and the fair-and-reasonable statement
 
@@ -1154,13 +1211,24 @@ research only. A preparation does not read it.
 - The mandatory-source check is a web search. It misses whatever a source
   shows only behind a sign-in or a search engine has not indexed, and it
   never establishes that a source does not sell an item.
-- The Section 889 match is by name only (above), and SAM.gov's paging and
-  count were not verified against the live service.
-- The lists of marketplaces and payment processors, and of platforms that
-  host other parties' sites, are short and fixed. A `third_party` of "No"
-  says only that the site is not on the first: how the vendor takes payment
-  was not checked. A marketplace or a platform on neither list is looked up
-  in SAM.gov under the name its site bears, like any vendor.
+- The Section 889 match is by name, borne out for the tick by the website
+  SAM.gov holds for the registration (above). That website is what whoever
+  registered typed, and the name is the one the price research gave: a
+  vendor the research names otherwise than its registration does is not
+  found, and one whose registration lists no website, or another of its
+  sites, is not ticked. What SAM.gov answers for a name with more
+  registrations than one answer holds was not verified against the live
+  service; a lookup never asks for a further page.
+- A vendor whose prices were found only at a subdomain of its site
+  (`shop.dell.com`) is not looked up: the note says that the agent has no
+  company name for it that it relies on.
+- The lists of third-party sites, and of platforms that host other parties'
+  sites, are short and fixed. A `third_party` of "No" says only that the
+  site is not on the first: how the vendor takes payment was not checked. A
+  marketplace on neither list whose address is its own name
+  (`example-market.com`) is looked up in SAM.gov under that name, like any
+  vendor, and is ticked when the one registration of that name is clean and
+  lists that site: who sells there is not known to the agent.
 - An item's unit price is the estimate's (it counts every source found for
   the item), while its link is to the cheapest source's page.
 - A price from a source whose web address could not be used is counted in
@@ -1197,8 +1265,9 @@ research only. A preparation does not read it.
 - The service API has no delete: what is stored for a request stays until it
   is deleted in the wizard (see The Intake Calls).
 - Without LibreOffice, or when its conversion fails, a Word-based document
-  is in the package as `.docx`. The package's warnings say so; nothing else
-  about the package changes.
+  is in the package as `.docx`. The package's warnings say so ("*name* is in
+  the package as a Word document (.docx) and not as a PDF: no PDF could be
+  made of it."); nothing else about the package changes.
 - The estimate's "Field Delegate" cell holds what the intake names in the
   wizard's field of that name, and is blank when it names nobody: the
   workflow app sends none.
