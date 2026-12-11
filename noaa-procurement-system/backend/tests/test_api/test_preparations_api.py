@@ -238,6 +238,9 @@ def test_a_clean_match_in_sam_is_read_as_the_tick_its_reason_and_a_source(
     reason = body["reasons"]["sec889"]
     assert reason.startswith("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does "
                              "not use covered telecommunications equipment or services (FAR 52.204-26)")
+    assert reason.endswith("; SAM.gov lists its registration as active, expiring 2027-03-01. It was matched to the "
+                           "suggested vendor by name, and its website in SAM.gov, acme.com, is the site of the "
+                           "suggested source.")
     assert len(reason) <= 500 and {"kind": "note", "text": reason} in body["flags"]
     assert body["sources"][-1] == {"title": "SAM.gov entity record",
                                    "url": "https://sam.gov/entity/ACME00000001/coreData"}

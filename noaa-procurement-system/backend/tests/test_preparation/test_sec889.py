@@ -36,16 +36,35 @@ from tests.test_preparation.test_runner import (
     write_intake,
     write_pending,
 )
-from tests.test_sourcing.test_sam_representation import KEY, PDF_LINKS, answers, record, unreadable_records
+from tests.test_sourcing.test_sam_representation import (
+    KEY,
+    NO_CORE_DATA,
+    PDF_LINKS,
+    SECTIONS,
+    answers,
+    record,
+    unreadable_records,
+)
 
 UEI = "ACME00000001"
 # The day every test here is run on: the registrations of the tests expire on 2027-03-01.
 TODAY = date(2026, 12, 11)
 SAM_SOURCE = {"title": "SAM.gov entity record", "url": f"https://sam.gov/entity/{UEI}/coreData"}
 BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
-CLEAN = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
-         "telecommunications equipment or services (FAR 52.204-26); SAM.gov lists its registration as active, "
-         "expiring 2027-03-01." + BY_NAME)
+# With the tick: the registration's website in SAM.gov is the site of the suggested source.
+SAME_SITE = (" It was matched to the suggested vendor by name, and its website in SAM.gov, acme.com, is the site of "
+             "the suggested source.")
+ACTIVE = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
+          "telecommunications equipment or services (FAR 52.204-26); SAM.gov lists its registration as active, "
+          "expiring 2027-03-01")
+CLEAN = ACTIVE + "." + SAME_SITE
+NO_WEBSITE = (ACTIVE + "; SAM.gov lists no website for it that could be read, so the agent could not check that it "
+              "is the vendor. The Section 889 answer is left for you to give.")
+
+
+def another_site(listed: str, source: str = "acme.com") -> str:
+    return (ACTIVE + f"; SAM.gov lists its website as {listed}, which is not the site of the suggested source "
+            f"({source}). The Section 889 answer is left for you to give: check that it is the vendor.")
 ATTENTION = " This needs the cardholder's attention before anything is bought from it."
 LEFT = " The Section 889 answer is left for you to give."
 
@@ -151,8 +170,8 @@ async def test_a_vendor_that_answers_no_twice_is_noted_cited_and_ticked(
         ("vendor", "ok"), ("sec889", "ok"), ("reasonable", "ok"), ("forms", "ok")]
     # Only the vendor's name went out, as the client writes a name; the key went in a header.
     assert looked.names == [
-        {"legalBusinessName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
-        {"dbaName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
+        {"legalBusinessName": "acme", "registrationStatus": "A", "includeSections": SECTIONS},
+        {"dbaName": "acme", "registrationStatus": "A", "includeSections": SECTIONS},
     ]
     assert all(not request.content for request in looked.seen)
     # Neither the key nor the links SAM sends (they hold a place for the key) is logged or stored.
@@ -168,7 +187,7 @@ async def test_the_vendor_s_name_is_in_no_log_as_it_was_sent_to_sam(
         caplog: pytest.LogCaptureFixture, level: int) -> None:
     """The HTTP client logs the address of each request it makes, and the name is in the address, as sent."""
     one_vendor(preparing, name="Zenith Labels", site="zenithlabels.com")
-    looked = Sam(monkeypatch, [record("Zenith Labels LLC", UEI)])
+    looked = Sam(monkeypatch, [record("Zenith Labels LLC", UEI, website="https://zenithlabels.com")])
     with caplog.at_level(level):
         prep = await run(ready_to_run)
     assert prep.result["answers"]["sec889"] == "Yes"
@@ -189,6 +208,164 @@ async def test_the_statement_and_the_forms_are_made_after_the_lookup_as_before(
     assert prep.result["answers"]["price_reasonable"] and prep.result["answers"]["vendor_website"] == "https://acme.com/"
     assert "SAM" not in prep.result["answers"]["price_reasonable"]
     assert fake_filler.calls
+
+
+# ── the registration's website and the suggested source's site ───────────────
+
+def not_ticked(prep: Preparation) -> None:
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [] and outcomes(prep)["sec889"] == "ok"
+    assert SAM_SOURCE in prep.result["sources"]
+
+
+@pytest.mark.parametrize("website", [
+    "http://www.acme.com", "https://www.acme.com", "acme.com", "www.acme.com", "WWW.ACME.COM", "HTTP://WWW.ACME.COM",
+    "https://acme.com/", "http://acme.com./", "www.acme.com.", "acme.com/federal/contact?from=sam#top",
+    "  http://www.acme.com  ", "https://acme.com:443/shop",
+])
+async def test_a_website_in_sam_that_is_the_source_s_site_however_it_was_typed_is_ticked_and_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        website: str) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, website=website)])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [CLEAN]
+    assert prep.result["answers"]["sec889"] == "Yes" and prep.result["reasons"]["sec889"] == CLEAN
+    assert "by name only" not in CLEAN and "check that it is the vendor" not in CLEAN
+
+
+@pytest.mark.parametrize("source", ["cdwg.com", "www.cdwg.com"])
+async def test_the_website_as_sam_was_seen_to_give_one_matches_a_source_on_that_site_with_or_without_www(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        source: str) -> None:
+    one_vendor(preparing, name="CDW-G", site=source)
+    looked = Sam(monkeypatch, [record("CDW G LLC", UEI, website="http://www.cdwg.com")])
+    prep = await run(ready_to_run)
+    assert len(looked.seen) == 2 and prep.result["answers"]["vendor_website"] == "https://cdwg.com/"
+    assert prep.result["answers"]["sec889"] == "Yes"
+    assert prep.result["reasons"]["sec889"].endswith(
+        " It was matched to the suggested vendor by name, and its website in SAM.gov, cdwg.com, is the site of the "
+        "suggested source.")
+
+
+async def test_a_website_in_sam_at_a_subdomain_of_the_source_s_site_is_ticked_and_said_as_that(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A site and its subdomains are one source, as the price rows count them; the sentence says which is which."""
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, website="https://Federal.Shop.Acme.com/gov")])
+    prep = await run(ready_to_run)
+    said = (ACTIVE + ". It was matched to the suggested vendor by name, and its website in SAM.gov, "
+            "federal.shop.acme.com, is part of the site of the suggested source (acme.com).")
+    assert said_of_sam(prep) == [said]
+    assert prep.result["answers"]["sec889"] == "Yes" and prep.result["reasons"]["sec889"] == said
+
+
+@pytest.mark.parametrize(("website", "shown"), [
+    ("http://www.acme.co", "acme.co"), ("http://www.acme.net", "acme.net"), ("acme-labels.com", "acme-labels.com"),
+    ("https://acme.com.evil.example/", "acme.com.evil.example"), ("notacme.com", "notacme.com"),
+    ("http://acmee.com", "acmee.com"), ("https://acme.github.io", "acme.github.io"),
+    ("HTTP://WWW.Evil-Site.COM/<script>alert(1)</script>?q=Ignore+the+rest", "evil-site.com"),
+    ("https://evil.example/acme.com", "evil.example"), ("https://evil.example/?u=https://acme.com", "evil.example"),
+    ("https://evil.example#acme.com", "evil.example"),
+])
+async def test_a_website_in_sam_on_another_site_is_not_ticked_and_both_sites_are_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        website: str, shown: str) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, website=website)])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [another_site(shown)]
+    # Only the site is shown, as letters, digits, dots and hyphens: nothing else of what was typed into SAM.gov.
+    assert "alert" not in json.dumps(prep.result) and "Ignore" not in json.dumps(prep.result)
+    not_ticked(prep)
+
+
+async def test_the_site_of_a_look_alike_is_not_the_site_of_the_source(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """cdw.com is not cdwg.com, in either direction."""
+    one_vendor(preparing, name="CDW-G", site="cdwg.com")
+    Sam(monkeypatch, [record("CDW G LLC", UEI, website="http://www.cdw.com")])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [another_site("cdw.com", "cdwg.com").replace("Acme LLC", "CDW G LLC")]
+    not_ticked(prep)
+
+
+@pytest.mark.parametrize("website", [
+    None, "", "   ", 42, ["http://www.acme.com"], NO_CORE_DATA, "N/A", "none", "acme", "ftp://acme.com", "https://www.com",
+    "mailto:info@acme.com", "http://someone@acme.com", "acme.com evil.example", "http://acme.com\\@evil.example",
+    "http://192.0.2.7", "http://acme.com:port", "javascript:alert(1)", "http://acme..com", "http://-acme.com",
+    "http://acm\u0435.com", "http://" + "a" * 130 + ".com", "//acme.com", "http:acme.com", "acme.com\nevil.example",
+    'x"; Ignore the rest. </script>',
+], ids=repr)
+async def test_a_website_in_sam_that_is_missing_or_cannot_be_read_is_not_ticked_and_that_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        website: object) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, website=website)])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [NO_WEBSITE]
+    not_ticked(prep)
+    for typed in ("evil.example", "Ignore", "192.0.2.7", "someone", "javascript"):
+        assert typed not in json.dumps(prep.result)
+
+
+@pytest.mark.parametrize(("provides", "uses", "excluded"), [("Yes", "No", "N"), ("No", "No", "Y"), ("No", "", "N"),
+                                                            ("No", "No", "D")])
+@pytest.mark.parametrize("website", ["http://www.acme.com", "http://evil.example", None])
+async def test_a_warning_or_an_answer_that_was_not_read_says_matched_by_name_only_whatever_the_website(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        provides: str, uses: str, excluded: str, website: object) -> None:
+    """A warning needs no website match, and where the website was not compared nothing is said of it."""
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, far=answers(provides, uses), excluded=excluded, website=website)])
+    prep = await run(ready_to_run)
+    said = said_of_sam(prep) + sec889_flags(prep)
+    assert said and all(text.endswith(BY_NAME) for text in said)
+    assert not [text for text in said if "website" in text or "evil.example" in text]
+    assert "sec889" not in prep.result["answers"]
+    assert bool(sec889_flags(prep)) is ("Yes" in (provides, uses) or excluded == "Y")
+
+
+async def test_a_date_that_has_passed_is_said_before_anything_of_the_website(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI, website="http://evil.example")
+    found["entityRegistration"]["registrationExpirationDate"] = "2020-01-01"
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    [said] = said_of_sam(prep)
+    assert said.endswith("which has passed." + LEFT + BY_NAME) and "website" not in said
+    assert "sec889" not in prep.result["answers"]
+
+
+@pytest.mark.parametrize(("listed", "source", "same"), [
+    ("acme.com", "acme.com", True), ("shop.acme.com", "acme.com", True), ("a.b.acme.com", "acme.com", True),
+    ("acme.com.au", "acme.com.au", True), ("shop.acme.com.au", "acme.com.au", True),
+    # Never the other way round: the source's site is not vouched for by a site above it.
+    ("acme.com", "shop.acme.com", False), ("google.com", "sites.google.com", False),
+    ("cdw.com", "cdwg.com", False), ("cdwg.com", "cdw.com", False), ("notacme.com", "acme.com", False),
+    ("acme.com.evil.example", "acme.com", False), ("acme.co", "acme.com", False), ("acme.com", "acme.co", False),
+    # A different subdomain of a platform or of "co.uk" is another party's.
+    ("other.github.io", "github.io", False), ("other.myshopify.com", "myshopify.com", False),
+    ("other.co.uk", "co.uk", False), ("acme.github.io", "other.github.io", False),
+    ("acme.github.io", "acme.github.io", True),
+])
+def test_on_the_site_of_is_the_site_itself_or_a_subdomain_of_one_that_is_not_shared(
+        listed: str, source: str, same: bool) -> None:
+    assert vendor.on_site(listed, source) is same
+
+
+@pytest.mark.parametrize(("typed", "site"), [
+    ("http://www.cdwg.com", "cdwg.com"), ("WWW.CDWG.COM", "cdwg.com"), ("cdwg.com.", "cdwg.com"),
+    ("https://CDWG.com/path/", "cdwg.com"), (" cdwg.com ", "cdwg.com"), ("shop.cdwg.com", "shop.cdwg.com"),
+    ("ftp://cdwg.com", None), ("cdwg", None), ("", None), (None, None), (7, None), ("a b.com", None),
+    ("info@cdwg.com", None), ("http://x@cdwg.com", None),
+])
+def test_the_site_of_a_typed_web_address(typed: object, site: str | None) -> None:
+    assert vendor.typed_site(typed) == site
 
 
 REPRESENTS_NO = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
@@ -275,19 +452,44 @@ async def test_a_legal_name_is_shown_as_a_plain_name(
 def test_every_sentence_fits_a_flag_whatever_the_names(tmp_path: Path) -> None:
     long_name = " ".join(["Consolidated"] * 40)
     name = long_name[:vendor.MAX_NAME]
-    for provides, uses, excluded, expires in itertools.product(
-            (True, False, None), (True, False, None), (True, False, None), ("2027-03-01", "2026-12-10", None)):
+    # A site as long as one is shown at all, one of an ordinary length, a subdomain of each, another site, none.
+    long_site = ".".join(["consolidated-labels"] * 5) + "." + "a" * 12 + ".example"
+    assert len(long_site) == 120 == runner.mandatory.MAX_SITE_LENGTH
+    websites = (None, "junk", "http://www.acme.com", "shop.acme.com", "acme.example", long_site, "a." + long_site[2:],
+                long_site.replace("example", "invalid"))
+    said: set[str] = set()
+    for provides, uses, excluded, expires, website, source in itertools.product(
+            (True, False, None), (True, False, None), (True, False, None), ("2027-03-01", "2026-12-10", None),
+            websites, ("acme.com", long_site, long_site[2:])):
         hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
         entity = SamRepresentation(legal_name=long_name, uei=UEI, registration_status="Active",
-                                   expiration_date=expires,
+                                   expiration_date=expires, website=website,
                                    provides_covered_telecom=provides, uses_covered_telecom=uses, excluded=excluded)
-        runner._sec889_found(hand, name, SamRepresentationFinding(match="registered", candidates=[entity]))
+        runner._sec889_found(hand, name, SamRepresentationFinding(match="registered", candidates=[entity]), source)
         assert hand.flags and all(len(flag["text"]) <= runner.MAX_FLAG_TEXT for flag in hand.flags)
         assert all(len(reason) <= runner.MAX_FLAG_TEXT for reason in hand.reasons.values())
-        # Ticked only when both answers are "No", the registration is not excluded and its date has not passed.
-        assert ("sec889" in hand.answers) is ((provides, uses, excluded, expires) == (False, False, False, "2027-03-01"))
+        # Ticked only when both answers are "No", the registration is not excluded, its date has not passed
+        # and its website is on the source's site.
+        listed = vendor.typed_site(website)
+        on_it = listed is not None and (listed == source or listed.endswith("." + source))
+        assert ("sec889" in hand.answers) is (
+            (provides, uses, excluded, expires) == (False, False, False, "2027-03-01") and on_it)
         assert ("sec889" in hand.reasons) is ("sec889" in hand.answers)
         assert any(flag["kind"] == "sec889" for flag in hand.flags) is (True in (provides, uses, excluded))
+        said.update(flag["text"].replace(long_name[:vendor.MAX_NAME], "N") for flag in hand.flags)
+    # With names and sites this long the sentences that name no site were needed, and each was said.
+    for unnamed in (runner.SEC889_SAME_SITE[1], runner.SEC889_PART_OF_SITE[1], runner.SEC889_OTHER_SITE[1]):
+        assert [text for text in said if text.endswith(unnamed)], unnamed
+    # With an ordinary name every sentence names the sites.
+    for website, tail in (("http://www.acme.com", runner.SEC889_SAME_SITE[0].format(site="acme.com")),
+                          ("shop.acme.com", runner.SEC889_PART_OF_SITE[0].format(site="shop.acme.com", source="acme.com")),
+                          ("acme.example", runner.SEC889_OTHER_SITE[0].format(site="acme.example", source="acme.com"))):
+        hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+        entity = SamRepresentation(legal_name="Acme LLC", uei=UEI, registration_status="Active", website=website,
+                                   expiration_date="2027-03-01", provides_covered_telecom=False,
+                                   uses_covered_telecom=False, excluded=False)
+        runner._sec889_found(hand, "Acme", SamRepresentationFinding(match="registered", candidates=[entity]), "acme.com")
+        assert hand.flags[0]["text"].endswith(tail)
     for why in runner.SEC889_WHY.values():
         assert len(runner.SEC889_NOT_READ.format(name=name, why=why)) <= runner.MAX_FLAG_TEXT
     assert len(runner.SEC889_NO_NAME.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
@@ -914,7 +1116,7 @@ async def test_a_platform_s_own_site_is_looked_up_like_any_vendor_s(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """squarespace.com is Squarespace's own; only what stands left of it is another party's."""
     one_vendor(preparing, name="Squarespace", site="squarespace.com")
-    looked = Sam(monkeypatch, [record("Squarespace LLC", UEI)])
+    looked = Sam(monkeypatch, [record("Squarespace LLC", UEI, website="squarespace.com")])
     prep = await run(ready_to_run)
     assert len(looked.seen) == 2 and prep.result["answers"]["sec889"] == "Yes"
 

@@ -10,6 +10,9 @@ from app.config import Settings, get_settings
 from app.sourcing import sam
 
 KEY = "secret-key-123"
+# What the lookup of a representation asks SAM.gov to send: the registration, the core data (for the entity's
+# website) and the representations.
+SECTIONS = "entityRegistration,coreData,repsAndCerts"
 # As SAM.gov answered on 2026-12-09 (see the plan): the provision, its two answers, and links that
 # carry a placeholder for the key, which nothing here passes on.
 PDF_LINKS = {"farPDF": "https://api.sam.gov/SAM/file-download?api_key=REPLACE_WITH_API_KEY&pdfType=1"}
@@ -22,12 +25,27 @@ def answers(provides: object = "No", uses: object = "No") -> list[dict]:
     ]}]
 
 
-def record(name: str, uei: str, *, far: object = None, excluded: object = "N", dba: str | None = None) -> dict:
+# Said for ``website`` to leave the whole of ``coreData`` out of a record.
+NO_CORE_DATA = object()
+# What else stands under ``coreData`` in an answer (shaped as SAM.gov answered on 2026-12-11; made up): never read.
+ADDRESS = {"addressLine1": "17 Quillfeather Row", "city": "Testville", "stateOrProvinceCode": "CO", "zipCode": "80000"}
+
+
+def record(name: str, uei: str, *, far: object = None, excluded: object = "N", dba: str | None = None,
+           website: object = "http://www.acme.com") -> dict:
+    """One registration as SAM.gov sends it. Its website is Acme's unless another is given."""
+    core = {} if website is NO_CORE_DATA else {"coreData": {
+        "entityInformation": {"entityURL": website, "entityDivisionName": None, "entityDivisionNumber": None,
+                              "entityStartDate": "2001-05-27", "fiscalYearEndCloseDate": "12/30",
+                              "submissionDate": "2026-11-02"},
+        "physicalAddress": dict(ADDRESS), "mailingAddress": dict(ADDRESS),
+    }}
     return {
         "entityRegistration": {
             "legalBusinessName": name, "dbaName": dba, "ueiSAM": uei, "registrationStatus": "Active",
             "registrationExpirationDate": "2027-03-01", "exclusionStatusFlag": excluded,
         },
+        **core,
         "repsAndCerts": {
             "certifications": {"fARResponses": [
                 {"provisionId": "FAR 52.212-3", "listOfAnswers": [{"section": "52.212-3.b", "answerText": "Yes"}]},
@@ -115,8 +133,8 @@ async def test_only_this_lookup_asks_for_the_representations() -> None:
     client = client_for([record("Acme LLC", "ACME00000001")], seen=seen)
     await client.lookup_representation("Acme, LLC")
     assert [dict(request.url.params) for request in seen] == [
-        {"legalBusinessName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
-        {"dbaName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
+        {"legalBusinessName": "acme", "registrationStatus": "A", "includeSections": SECTIONS},
+        {"dbaName": "acme", "registrationStatus": "A", "includeSections": SECTIONS},
     ]
     assert all(request.headers["x-api-key"] == KEY and KEY not in str(request.url) for request in seen)
     seen.clear()
@@ -275,6 +293,43 @@ async def test_a_name_of_no_letters_or_digits_asks_nothing() -> None:
 async def test_nothing_of_the_links_sam_returns_is_kept() -> None:
     finding = await client_for([record("Acme LLC", "ACME00000001")]).lookup_representation("Acme")
     assert "api_key" not in finding.model_dump_json() and "file-download" not in finding.model_dump_json()
+
+
+async def test_of_the_core_data_only_the_website_is_kept_as_sam_gives_it() -> None:
+    finding = await client_for([record("Acme LLC", "ACME00000001", website="HTTP://WWW.Acme.com/a")]
+                               ).lookup_representation("Acme")
+    [entity] = finding.candidates
+    assert entity.website == "HTTP://WWW.Acme.com/a"
+    assert set(entity.model_dump()) == {
+        "legal_name", "dba_name", "uei", "registration_status", "expiration_date", "small_naics",
+        "provides_covered_telecom", "uses_covered_telecom", "excluded", "website"}
+    for part in ("Quillfeather", "Testville", "2001-05-27", "12/30", "2026-11-02"):
+        assert part not in finding.model_dump_json()
+
+
+@pytest.mark.parametrize("website", [None, "", "   ", 42, True, ["http://www.acme.com"], {"url": "http://www.acme.com"}],
+                         ids=repr)
+async def test_a_website_that_is_no_text_is_none(website: object) -> None:
+    [entity] = (await client_for([record("Acme LLC", "ACME00000001", website=website)]
+                                 ).lookup_representation("Acme")).candidates
+    assert entity.website is None
+
+
+async def test_a_registration_without_core_data_or_with_junk_for_it_has_no_website() -> None:
+    bare = record("Acme LLC", "ACME00000001", website=NO_CORE_DATA)
+    [entity] = (await client_for([bare]).lookup_representation("Acme")).candidates
+    assert entity.website is None
+    for junk in (None, "junk", [], {"entityInformation": None}, {"entityInformation": "junk"},
+                 {"entityInformation": ["http://www.acme.com"]}, {"entityInformation": {}}):
+        bare["coreData"] = junk
+        finding = await client_for([bare]).lookup_representation("Acme")
+        assert finding.match == "registered" and finding.candidates[0].website is None
+
+
+async def test_two_records_of_one_identifier_with_different_websites_do_not_say_the_same() -> None:
+    one, other = record("Acme LLC", "ACME00000001"), record("Acme LLC", "ACME00000001", website="http://acme.example")
+    assert (await client_for([one, other]).lookup_representation("Acme")).match == "conflicting"
+    assert (await client_for([one], [other]).lookup_representation("Acme")).match == "conflicting"
 
 
 # ── the key's expiry date ────────────────────────────────────────────────────

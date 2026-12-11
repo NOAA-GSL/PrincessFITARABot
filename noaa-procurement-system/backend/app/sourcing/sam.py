@@ -25,12 +25,22 @@ is "Y" or "N". repsAndCerts.pdfLinks carries a placeholder for the key and
 is never read. The sourcing checks do not ask for that section, and what
 they store is unchanged.
 
+The same lookup asks for ``coreData`` as well, for one field of it: the web
+address the entity gave for itself. Verified live 2026-12-11 (one lookup,
+both searches, ``includeSections=entityRegistration,coreData,repsAndCerts``):
+the field is coreData.entityInformation.entityURL, a string such as
+"http://www.example.com"; ``totalRecords`` is a whole number beside
+``entityData``; and a search that matches nothing is answered with HTTP 200,
+``totalRecords`` 0 and an empty list under ``entityData``. Nothing else of
+``coreData`` (addresses, dates, business types) is read or kept.
+
 A representation is what a compliance answer may rest on, so that lookup
 takes nothing for granted that the sourcing lookup does: SAM's
 ``totalRecords`` must say, for both searches, that the registrations sent
-are all it holds (NOT verified live: how many SAM sends at once, and that
-``totalRecords`` counts every match; no further page is asked for, a lookup
-staying at two requests); every record sent must be readable; the answer
+are all it holds (NOT verified live: how SAM answers a name with more
+registrations than one answer holds, that is how many it sends at once and
+that ``totalRecords`` then counts every match; no further page is asked
+for, a lookup staying at two requests); every record sent must be readable; the answer
 must hold a list under ``entityData``; and nothing is answered from a cache.
 """
 import logging
@@ -77,7 +87,7 @@ MAX_CACHE_ENTRIES = 1000
 
 # What a lookup asks SAM to send: the sourcing checks, and the Section 889 representation.
 SOURCING_SECTIONS = "entityRegistration,assertions"
-REPRESENTATION_SECTIONS = "entityRegistration,repsAndCerts"
+REPRESENTATION_SECTIONS = "entityRegistration,coreData,repsAndCerts"
 # The provision an entity answers for Section 889, and where its two answers stand.
 SEC889_PROVISION = "far 52.204-26"
 SEC889_PROVIDES, SEC889_USES = "52.204-26.c.1", "52.204-26.c.2"
@@ -161,12 +171,20 @@ def _sec889_answers(record: dict) -> tuple[bool | None, bool | None]:
     return provides, uses
 
 
-def _representation(record: dict) -> dict[str, bool | None]:
-    """What a registration says for Section 889, for a lookup that asked for it."""
+def _website(record: dict) -> str | None:
+    """The web address the entity gave for itself, as SAM holds it, or None when it gave no text for one."""
+    core = record.get("coreData")
+    information = core.get("entityInformation") if isinstance(core, dict) else None
+    address = information.get("entityURL") if isinstance(information, dict) else None
+    return address if isinstance(address, str) and address.strip() else None
+
+
+def _representation(record: dict) -> dict[str, bool | str | None]:
+    """What a registration says for Section 889, and its website, for a lookup that asked for them."""
     reg = record.get("entityRegistration") or {}
     provides, uses = _sec889_answers(record)
     return {"provides_covered_telecom": provides, "uses_covered_telecom": uses,
-            "excluded": _yes_no(reg.get("exclusionStatusFlag"), "y", "n")}
+            "excluded": _yes_no(reg.get("exclusionStatusFlag"), "y", "n"), "website": _website(record)}
 
 
 def _entity(record: object, kind: type[E], more: Callable[[dict], dict[str, object]] | None = None) -> E | None:

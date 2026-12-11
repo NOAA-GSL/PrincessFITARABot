@@ -42,11 +42,17 @@ class SamRepresentation(SamEntity):
     52.204-26: whether it provides covered telecommunications equipment or
     services, and whether it uses them. Each is None when SAM gave no
     answer that could be read. ``excluded`` is SAM's exclusion flag, None
-    when that could not be read. Never stored with the sourcing checks.
+    when that could not be read. ``website`` is the web address the
+    entity gave for itself (coreData.entityInformation.entityURL), as SAM
+    holds it: text that whoever registered typed, never shown as it stands
+    and never read as an address before it has been put through
+    app.preparation.vendor.typed_site; None when SAM gave no text for it.
+    Never stored with the sourcing checks.
     """
     provides_covered_telecom: bool | None = None
     uses_covered_telecom: bool | None = None
     excluded: bool | None = None
+    website: str | None = None
 
 
 class SamRepresentationFinding(BaseModel):

@@ -666,6 +666,36 @@ def website(link: object) -> str | None:
     return _front_page(site) if site else None
 
 
+def typed_site(value: object) -> str | None:
+    """The site of a web address as a person typed it into a record, or None when it is not one that can be read.
+
+    For text that came from outside (SAM.gov's ``entityURL``): with or
+    without "http://" or "https://", in either letter case, with "www.", a
+    path or a full stop at its end. What comes back is a site as ``_site``
+    gives one (lower-case letters, digits, dots and hyphens, no "www."),
+    fit to show; the text itself never is. Another scheme, a user name, a
+    space, a bare word, an address in numbers: None.
+    """
+    if not isinstance(value, str):
+        return None
+    address = value.strip()
+    if not _WEB_ADDRESS.match(address):
+        if "://" in address or not address:
+            return None
+        address = "https://" + address
+    return _site(address)
+
+
+def on_site(site: str, of: str) -> bool:
+    """Whether ``site`` is the site ``of`` or a subdomain of it, as a row counts a page (_home).
+
+    A site and its subdomains are one source; the subdomains of a shared
+    site ("github.io", "co.uk") are other parties'. One way only: a site
+    above ``of`` is not on it. "cdw.com" is not on "cdwg.com".
+    """
+    return site == of or (site.endswith("." + of) and not _shared(of))
+
+
 def third_party(link: object) -> str | None:
     """The marketplace or payment processor a link is on, or None."""
     site = _site(link)

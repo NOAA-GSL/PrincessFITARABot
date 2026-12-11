@@ -220,12 +220,16 @@ FORMS_NOT_KNOWN = ("Whether forms generated earlier are stored could not be read
 # The Section 889 representation, as the suggested vendor gave it in its SAM.gov registration
 # (FAR 52.204-26). Every sentence says what SAM.gov holds, never that the vendor complies; and
 # the registration is the one whose legal name is the vendor's name, which is not proof that
-# it is the vendor's: each sentence about a registration says so (SEC889_BY_NAME).
+# it is the vendor's: each sentence about a registration says how it was matched. The tick is
+# given only when the website SAM.gov holds for the registration is on the suggested source's
+# site as well (SEC889_SAME_SITE, SEC889_PART_OF_SITE); every other sentence says that the match
+# is by name only (SEC889_BY_NAME), or what of the website kept the tick back.
 SEC889_HEAD = "SAM.gov: {legal} (UEI {uei})"
 SEC889_REPRESENTS = (" represents that it {said} covered telecommunications equipment or services "
                      "(FAR 52.204-26)")
-# Said with the tick, and only of a registration read just now whose expiry date is today or later.
-SEC889_ACTIVE = "; SAM.gov lists its registration as active, expiring {day}."
+# Only of a registration read just now whose expiry date is today or later. A full stop and
+# the match follow it with the tick; what of the website kept the tick back follows it without.
+SEC889_ACTIVE = "; SAM.gov lists its registration as active, expiring {day}"
 # Not that it is active, nor that it is not: what SAM.gov lists, and the answer is left to the person.
 SEC889_DATE_PASSED = "; SAM.gov lists its registration with an expiry date of {day}, which has passed."
 SEC889_NO_DATE = "; the expiry date of its registration could not be read from SAM.gov."
@@ -235,6 +239,25 @@ SEC889_EXCLUDED = " is marked in SAM.gov as having an active exclusion."
 SEC889_ATTENTION = " This needs the cardholder's attention before anything is bought from it."
 SEC889_LEFT = " The Section 889 answer is left for you to give."
 SEC889_BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
+# With the tick. {site} is the registration's website in SAM.gov as a site (vendor.typed_site): never the
+# text SAM.gov holds. The second of each pair is for names and sites too long for a flag with the first.
+SEC889_SAME_SITE = (" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is the "
+                    "site of the suggested source.",
+                    " It was matched to the suggested vendor by name, and its website in SAM.gov is the site of "
+                    "the suggested source.")
+# The website is at a subdomain of the source's site: one source, as the price rows count sites.
+SEC889_PART_OF_SITE = (" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is "
+                       "part of the site of the suggested source ({source}).",
+                       " It was matched to the suggested vendor by name, and its website in SAM.gov is part of "
+                       "the site of the suggested source.")
+# Everything else is as for the tick, and the website does not bear the match out: no tick.
+SEC889_CHECK = " The Section 889 answer is left for you to give: check that it is the vendor."
+SEC889_OTHER_SITE = ("; SAM.gov lists its website as {site}, which is not the site of the suggested source "
+                     "({source})." + SEC889_CHECK,
+                     "; SAM.gov lists a website for it that is not the site of the suggested source." + SEC889_CHECK)
+# No text for a website, or text that is no web address the agent could read a site from.
+SEC889_NO_SITE = ("; SAM.gov lists no website for it that could be read, so the agent could not check that it is "
+                  "the vendor." + SEC889_LEFT)
 # Nothing that could be said of a registration. {name} is the name that was, or would have been, looked up.
 SEC889_NOT_READ = ("The Section 889 representation of {name} could not be read from SAM.gov: {why}. "
                    "The cardholder must get it from the vendor.")
@@ -925,19 +948,27 @@ def _expires(entity: SamRepresentation) -> date | None:
         return None
 
 
-def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> str:
+def _fitting(first: str, second: str) -> str:
+    """``first`` when a flag holds it whole, else ``second``, which says the same without a site's name."""
+    return first if len(first) <= MAX_FLAG_TEXT else second
+
+
+def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding, source: str) -> str:
     """Say what the lookup of ``name`` found, and tick ``sec889`` on a clean single match. Returns the outcome.
 
-    The tick is given only when exactly one active registration has the
-    name as its legal name and no other could equally be the vendor (the
-    client's "registered", which it gives only when SAM.gov's own count says
-    that all it holds under the name was sent, and all of it could be read),
-    SAM.gov does not mark it as excluded, both answers to FAR 52.204-26 are
-    "No", and the registration's expiry date was read and is today
-    (``sam.today``) or later. A "Yes" and an exclusion are each a warning
-    (kind ``sec889``). In every other case the answer is left out,
-    and a note says what was read and what was not. The registration's page
-    is cited whenever something it holds is said.
+    ``source`` is the site of the suggested source. The tick is given only
+    when exactly one active registration has the name as its legal name and
+    no other could equally be the vendor (the client's "registered", which
+    it gives only when SAM.gov's own count says that all it holds under the
+    name was sent, and all of it could be read), SAM.gov does not mark it
+    as excluded, both answers to FAR 52.204-26 are "No", the registration's
+    expiry date was read and is today (``sam.today``) or later, and the
+    website SAM.gov holds for it is a web address that could be read
+    (``vendor.typed_site``) whose site is the source's site or a subdomain
+    of it (``vendor.on_site``). A "Yes" and an exclusion are each a warning
+    (kind ``sec889``), whatever the website. In every other case the answer
+    is left out, and a note says what was read and what was not. The
+    registration's page is cited whenever something it holds is said.
     """
     if finding.match != "registered" or len(finding.candidates) != 1:
         # "registered" with any other number of candidates is no finding the client gives: as several.
@@ -973,7 +1004,19 @@ def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> st
             text += SEC889_NO_DATE if expires is None else SEC889_DATE_PASSED.format(day=expires.isoformat())
             run.note(text + SEC889_LEFT + SEC889_BY_NAME)
             return OK
-        text += SEC889_ACTIVE.format(day=expires.isoformat()) + SEC889_BY_NAME
+        text += SEC889_ACTIVE.format(day=expires.isoformat())
+        # What whoever registered typed for a website, read as a site or not at all: only the site is shown.
+        listed = vendor.typed_site(entity.website)
+        if listed is None:
+            run.note(text + SEC889_NO_SITE)
+            return OK
+        if not source or not vendor.on_site(listed, source):
+            named, unnamed = SEC889_OTHER_SITE
+            run.note(_fitting(text + named.format(site=listed, source=source), text + unnamed)
+                     if source else text + unnamed)
+            return OK
+        named, unnamed = SEC889_SAME_SITE if listed == source else SEC889_PART_OF_SITE
+        text = _fitting(text + "." + named.format(site=listed, source=source), text + "." + unnamed)
         run.note(text)
         # What the workflow app's tick takes as ticked.
         run.answers["sec889"] = "Yes"
@@ -1066,7 +1109,7 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
         logger.warning("The SAM.gov lookup for a preparation failed: %s", type(e).__name__)
         _not_read(run, name, "failed")
         return error_outcome(e)
-    return _sec889_found(run, name, finding)
+    return _sec889_found(run, name, finding, site)
 
 
 async def _sec889(run: _Run, chosen: vendor.PriceRow | None) -> None:

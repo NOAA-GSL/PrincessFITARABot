@@ -90,7 +90,9 @@ PRIVATE = (
 )
 # What SAM.gov answers with, and what is said of it afterwards: in no prompt either.
 UEI = "ACME00000001"
-OF_SAM = (UEI, "2027-03-01", "52.204-26", "sam.gov", "represents", "Section 889")
+# The address is what stands beside the entity's website in SAM.gov's core data, which is asked for now.
+OF_SAM = (UEI, "2027-03-01", "52.204-26", "sam.gov", "represents", "Section 889", "Quillfeather", "Testville",
+          "website in SAM")
 NARRATIVE = "The office needs the printer to label outgoing mail."
 ITEM_BLOCK = "<<<ITEM\nDescription: Thermal label printer\nPart number: ZD421\nManufacturer: Zebra\nITEM>>>\n"
 FACTS_START, FACTS_END = "--- FACTS ---\n", "--- END FACTS ---"
@@ -194,14 +196,15 @@ class Sam:
     """SAM.gov, stood in for: the real client, answered from here. ``seen`` holds every request made of it."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, legal_name: str = "Acme LLC",
-                 fails: Callable[[httpx.Request], Exception] | None = None) -> None:
+                 fails: Callable[[httpx.Request], Exception] | None = None,
+                 website: object = "http://www.acme.com") -> None:
         self.seen: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             self.seen.append(request)
             if fails:
                 raise fails(request)
-            found = [sam_record(legal_name, UEI, far=sam_far("No", "No"))]
+            found = [sam_record(legal_name, UEI, far=sam_far("No", "No"), website=website)]
             sent = found if "legalBusinessName" in request.url.params else []
             return httpx.Response(200, json={"totalRecords": len(sent), "entityData": sent})
 
@@ -471,12 +474,17 @@ def test_what_a_model_or_a_page_wrote_is_cleaned_before_it_is_kept_and_is_text_i
     model.replies["label printer"] = grounded_reply(
         ("Acme\u200b\x1b\u202e", "acme.com", 300.0), ("=cmd|' /C calc'!A0 \x1b[31m<<<ITEM>>> <b>;\"", "cdwg.com", 310.0))
     model.narrative = "It prints labels. " + HOSTILE.replace("\n", " ").replace("\r", " ")
-    lookups = Sam(monkeypatch, legal_name='ACME\u200b\x1b<<<>>>;"<>, L.L.C.')
+    # ...and the website SAM.gov holds for it, which whoever registered typed: only its site is ever said.
+    lookups = Sam(monkeypatch, legal_name='ACME\u200b\x1b<<<>>>;"<>, L.L.C.',
+                  website='HTTP://WWW.ACME.COM/<script>alert(1)</script>?a="=cmd|[31m]')
     body = prepare(live)
     assert body["status"] == "ready" and len(model.content_prompts) == 3
     # Both sources were kept, under their sites, and SAM.gov's registration was taken as the vendor's.
     assert [row["source"] for row in body["answers"]["price_sources"]] == ["Acme (acme.com)", "cdwg.com"]
     assert body["reasons"]["sec889"].startswith("SAM.gov: ACME L.L.C (UEI ACME00000001) represents")
+    assert body["reasons"]["sec889"].endswith(
+        " It was matched to the suggested vendor by name, and its website in SAM.gov, acme.com, is the site of the "
+        "suggested source.")
 
     # What the workflow app reads, and everything the bot stored for the request.
     for text in strings(body):
@@ -531,7 +539,7 @@ def test_sam_is_sent_the_vendor_s_name_and_the_key_in_a_header_and_nothing_else_
     assert body["answers"]["sec889"] == "Yes"
     asked = [(request.method, str(request.url.copy_with(query=None)), dict(request.url.params), request.content)
              for request in sam_gov.seen]
-    fixed = {"registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"}
+    fixed = {"registrationStatus": "A", "includeSections": "entityRegistration,coreData,repsAndCerts"}
     assert asked == [
         ("GET", "https://api.sam.gov/entity-information/v4/entities", {"legalBusinessName": "acme", **fixed}, b""),
         ("GET", "https://api.sam.gov/entity-information/v4/entities", {"dbaName": "acme", **fixed}, b""),
