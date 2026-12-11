@@ -1,0 +1,402 @@
+"""What leaves the bot when a purchase is prepared, by the whole path through the service's calls.
+
+A preparation asks a model (to split the request into items and to read
+what kind of purchase it is), a model with web search (prices, and the
+mandatory sources), SAM.gov (the suggested vendor's Section 889
+representation) and, on the purchase-order path, a model again from inside
+the form filler (the narratives of IAA Attachment B). Every test here asks
+through ``POST /api/service/preparations`` and lets the run do all of it.
+
+The model is a stand-in that records every prompt it is given, by every
+method the application has: JSON-only calls, searches, and the text for a
+document, which it formats as the providers do before they send it. The
+forms are made by the real form filler from the real templates; only the
+conversion to PDF is left out. SAM.gov is the real client over a transport
+that answers from the test. Nothing here leaves the machine.
+
+What is pinned:
+
+- nothing of the person or of the request's routing is in any prompt: not
+  the owner, not the reference (which is also the intake's id and the
+  requisition number), not the return link, not the service's token, not
+  the purchase path, not the office's contacts;
+- what each prompt does hold, to the character;
+- SAM.gov is sent the vendor's name and nothing else of the request, the
+  key in a header only, and nothing it answers is in a prompt;
+- logs name an error of the model or of SAM.gov by its type: its text can
+  hold the prompt, the key or the request.
+"""
+import json
+import logging
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import defaults as defaults_module
+from app.config import get_settings
+from app.main import app
+from app.preparation import itemise, mandatory, reading
+from app.preparation.common import DATA_NOTE
+from app.processors import form_filler
+from app.research import prompt as research_prompt
+from app.sourcing import sam
+from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
+from tests.test_preparation.test_runner import ITEMS_REPLY, READ, mandatory_replies
+from tests.test_sourcing.test_sam_representation import answers as sam_far
+from tests.test_sourcing.test_sam_representation import record as sam_record
+
+URL = "/api/service/preparations"
+TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
+# Each of these is in no prompt. The words are made up so that none is part of a rule's own text.
+TOKEN = "t0ken-zqxj-service-0123456789-abcdefghij"
+SAM_KEY = "samkey-vbnm-7781-secret"
+OWNER = "Quentin.Zabriskie@noaa.gov"
+REF = "PROC-2026-0931"
+RETURN = "https://workflow.example.gov/procurement/931"
+OFFICE, ABBREVIATION = "NOAA Tidewater Research Laboratory", "TRL"
+CONTACT = {"name": "Ignatius Wolfram", "phone": "757-555-0188", "email": "ignatius.wolfram@noaa.gov"}
+WHAT, WHY = "A label printer for the mail room", "The old one failed."
+BODY: dict[str, Any] = {
+    "external_ref": REF, "owner_email": OWNER, "what": WHAT, "why": WHY,
+    "estimated_cost": 420.0, "purchase_path": "over_micropurchase", "return_url": RETURN,
+    "prohibited_items": ["Food or bottled water", "Entertainment, gifts or awards"],
+    "extra_approvals": [{"key": "training", "label": "Training course"}],
+    "is_it_purchase": None,
+}
+# Of the person, the routing, the office's people and the keys: what no prompt may hold, in any case of letters.
+PRIVATE = (
+    "quentin", "zabriskie", "@", "noaa.gov", REF, "0931", "workflow.example", "/procurement", "931",
+    TOKEN, "zqxj", SAM_KEY, "vbnm", "micropurchase", "micro-purchase",
+    "ignatius", "wolfram", "757-555", "requisition",
+)
+# What SAM.gov answers with, and what is said of it afterwards: in no prompt either.
+UEI = "ACME00000001"
+OF_SAM = (UEI, "2027-03-01", "52.204-26", "sam.gov", "represents", "Section 889")
+NARRATIVE = "The office needs the printer to label outgoing mail."
+ITEM_BLOCK = "<<<ITEM\nDescription: Thermal label printer\nPart number: ZD421\nManufacturer: Zebra\nITEM>>>\n"
+FACTS_START, FACTS_END = "--- FACTS ---\n", "--- END FACTS ---"
+
+
+class Recorder(FakeAgentProvider):
+    """The model: every prompt it is given, by every method the application could call.
+
+    ``content_prompts`` are the calls for a document's text. They are kept
+    as the providers send them (app.llm.gemini, bedrock, ollama): the
+    template formatted with its context, so what str.format makes of typed
+    braces is seen here as a model would see it, or fails here as it would
+    there. ``error`` makes every call fail with what it returns for the
+    prompt, as a provider's error that repeats what it was sent.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.content_prompts: list[str] = []
+        self.other_calls: list[str] = []
+        self.narrative: str = NARRATIVE
+        self.error: Callable[[str], Exception] | None = None
+        self.content_error: Callable[[str], Exception] | None = None
+
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> Any:
+        if self.error:
+            self.prompts.append(prompt)
+            raise self.error(prompt)
+        return await super().search(prompt, http_timeout_seconds=http_timeout_seconds)
+
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        if self.error:
+            self.json_prompts.append(prompt)
+            raise self.error(prompt)
+        return await super().generate_json(prompt, max_tokens=max_tokens)
+
+    async def generate_content(self, template: str, context: dict[str, Any], max_tokens: int = 1000) -> str:
+        prompt = template.format(**context)
+        self.content_prompts.append(prompt)
+        failure = self.error or self.content_error
+        if failure:
+            raise failure(prompt)
+        return self.narrative
+
+    async def extract_quote_data(self, pdf_text: str) -> Any:
+        self.other_calls.append(pdf_text)
+        raise AssertionError("a preparation reads no quote")
+
+    async def analyze_compliance(self, document_text: str, compliance_type: str) -> Any:
+        self.other_calls.append(document_text)
+        raise AssertionError("a preparation analyses no document")
+
+    def everything(self) -> list[str]:
+        """Every prompt of every kind."""
+        return [*self.json_prompts, *self.prompts, *self.content_prompts, *self.other_calls]
+
+
+@pytest.fixture
+def model(monkeypatch: pytest.MonkeyPatch) -> Recorder:
+    """The one model of a test: the run's, and the form filler's, which asks the factory for its own."""
+    recorder = Recorder()
+    monkeypatch.setattr("app.preparation.runner.get_provider", lambda: recorder)
+    monkeypatch.setattr("app.llm.factory.get_llm_provider", lambda: recorder)
+    recorder.json_replies[itemise.ITEMISE_TASK] = ITEMS_REPLY
+    recorder.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(recorder)
+    # One price, on a site that bears the vendor's name: the vendor is suggested, and looked up in SAM.gov.
+    recorder.replies["label printer"] = grounded_reply(("Acme", "acme.com", 300.0))
+    return recorder
+
+
+@pytest.fixture
+def office(example_defaults: Path) -> None:
+    """The office and its people, as an office would have set them: the forms name them, a prompt names the office."""
+    values = json.loads(example_defaults.read_text())
+    values["office"].update(name=OFFICE, abbreviation=ABBREVIATION)
+    for contact in values["contacts"].values():
+        if isinstance(contact, dict):
+            contact.update(CONTACT)
+    example_defaults.write_text(json.dumps(values))
+    defaults_module.invalidate_cache()
+
+
+@pytest.fixture
+def real_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real form filler on the real templates. No PDF is made of a Word document: that starts LibreOffice."""
+    monkeypatch.setattr(get_settings(), "TEMPLATES_DIR", str(TEMPLATES))
+    monkeypatch.setattr(form_filler.NOAAFormFiller, "_convert_to_pdf", lambda self, docx_path: None)
+
+
+@pytest.fixture
+def live(temp_output_dir: Path, office: None, real_forms: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """The application started with the service API on, and stopped afterwards."""
+    monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", TOKEN)
+    monkeypatch.setattr(get_settings(), "RETURN_URL_PREFIX", "https://workflow.example.gov/")
+    with TestClient(app) as started:
+        yield started
+
+
+class Sam:
+    """SAM.gov, stood in for: the real client, answered from here. ``seen`` holds every request made of it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, legal_name: str = "Acme LLC",
+                 fails: Callable[[httpx.Request], Exception] | None = None) -> None:
+        self.seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.seen.append(request)
+            if fails:
+                raise fails(request)
+            found = [sam_record(legal_name, UEI, far=sam_far("No", "No"))]
+            return httpx.Response(200, json={"entityData": found if "legalBusinessName" in request.url.params else []})
+
+        client = sam.SamClient(SAM_KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)
+
+
+@pytest.fixture
+def sam_gov(monkeypatch: pytest.MonkeyPatch) -> Sam:
+    return Sam(monkeypatch)
+
+
+def prepare(client: TestClient, token: str = TOKEN, **changes: object) -> dict:
+    """Ask for a preparation and wait for what the workflow app reads once it is no longer pending."""
+    body = {**BODY, **changes}
+    headers = {"X-Service-Token": token}
+    assert client.post(URL, json=body, headers=headers).status_code == 202
+    deadline = time.monotonic() + 30
+    while True:
+        read = client.get(f"{URL}/{body['external_ref']}", headers=headers).json()
+        if read.get("status") != "pending":
+            return read
+        assert time.monotonic() < deadline, "the preparation never ended"
+        time.sleep(0.01)
+
+
+def package(output_dir: Path, ref: str = REF) -> dict:
+    return json.loads((output_dir / "packages" / f"pkg-{ref}" / "package.json").read_text())
+
+
+def made(output_dir: Path, ref: str = REF) -> set[str]:
+    return {document["name"] for document in package(output_dir, ref)["documents"]}
+
+
+def facts(prompt: str) -> tuple[str, str, str]:
+    """A form filler's prompt as what stands before its facts, the facts, and what stands after them."""
+    assert prompt.count(FACTS_START) == 1 and prompt.count(FACTS_END) == 1, prompt
+    before, rest = prompt.split(FACTS_START)
+    inside, after = rest.split(FACTS_END)
+    return before, inside, after
+
+
+def no_private(texts: list[str], private: tuple[str, ...] = PRIVATE) -> None:
+    for text in texts:
+        lowered = text.lower()
+        for word in private:
+            assert word.lower() not in lowered, (word, text[:300])
+
+
+# ── what a prompt holds ─────────────────────────────────────────────────────
+
+def expected_facts(title: str, total: str, items: list[str]) -> str:
+    """The facts the form filler gives a model for a purchase that came by the service: no quote, no vendor."""
+    return (
+        f"Procurement title: {title}\n"
+        f"Product / model: {title}\n"
+        "Product description (from quote): Not separately provided.\n"
+        "Period of performance: N/A\n"
+        f"Estimated value: ${total}\n"
+        f"Office: {OFFICE} ({ABBREVIATION})\n"
+        "Renewal status: This is a new acquisition.\n"
+        "Line items:\n" + "".join(f"  - {item}\n" for item in items)
+    )
+
+
+@pytest.mark.parametrize("path", ["micropurchase", "over_micropurchase"])
+def test_nothing_of_the_person_or_of_the_routing_is_in_any_prompt_and_each_holds_exactly_the_purchase(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path, path: str) -> None:
+    body = prepare(live, purchase_path=path)
+    assert body["status"] == "ready" and body["answers"]["sec889"] == "Yes"
+    # Every kind of call was made: both JSON calls, the research and two mandatory sources, SAM.gov,
+    # and on the purchase-order path the three narratives of IAA Attachment B.
+    full = path == "over_micropurchase"
+    assert len(model.json_prompts) == 2 and len(model.prompts) == 3 and len(sam_gov.seen) == 2
+    assert len(model.content_prompts) == (3 if full else 0) and model.other_calls == []
+    assert ("IAA Attachment B" in made(temp_output_dir)) is full and "Statement of Need" in made(temp_output_dir)
+    no_private(model.everything())
+    no_private(model.everything(), OF_SAM)
+
+    # Step 1 is given what is wanted, and step 2 that, the reason, the amount and the workflow app's two lists.
+    by_task = {prompt.split("\n", 1)[0]: prompt for prompt in model.json_prompts}
+    assert by_task[itemise.ITEMISE_TASK] == itemise._RULES + "\n" + DATA_NOTE + f"<<<REQUEST\nWhat: {WHAT}\nREQUEST>>>\n"
+    assert by_task[reading.READ_TASK] == reading._RULES + (
+        "\nThe estimated total is $420.00.\n"
+        "\n" + reading.LISTS_NOTE +
+        "\nProhibited items, by number:\n1. Food or bottled water\n2. Entertainment, gifts or awards\n"
+        "\nKinds of purchase that need an extra approval, by key:\n- training: Training course\n\n"
+        + DATA_NOTE + f"<<<REQUEST\nWhat: {WHAT}\nWhy: {WHY}\nREQUEST>>>\n")
+    # Steps 3 and 4, the searches: the item as step 1 named it, and the mandatory source's own name and site.
+    research = [prompt for prompt in model.prompts if not prompt.startswith(mandatory.MANDATORY_TASK)]
+    assert research == [research_prompt._RULES + research_prompt._ITEM_INTRO + ITEM_BLOCK]
+    checks = sorted(prompt for prompt in model.prompts if prompt.startswith(mandatory.MANDATORY_TASK))
+    assert checks == sorted(
+        mandatory.MANDATORY_TASK + "\n\n" + f"Mandatory source to check: {name}, {about}.\n"
+        + f"The source's own site: {site}\n" + f"In your sentence, write the site name as: {name}\n"
+        + mandatory._RULES_TEXT + mandatory._ITEM_INTRO + ITEM_BLOCK
+        for name, about, site in (
+            ("AbilityOne", mandatory.RULES_BY_KEY["abilityone"].about, "abilityone.gov"),
+            ("UNICOR", mandatory.RULES_BY_KEY["unicor"].about, "unicor.gov")))
+    # Step 7, the form filler: the title, the office, the estimate's total and its items, and nothing typed besides.
+    for prompt in model.content_prompts:
+        before, inside, after = facts(prompt)
+        assert inside == expected_facts(WHAT, "300.00", ["Thermal label printer (qty 1)"])
+        for typed in (WHAT, WHY, "Thermal", OFFICE, "300"):
+            assert typed not in before + after
+
+
+def test_two_people_asking_for_the_same_purchase_send_a_model_and_sam_the_same(
+        live: TestClient, model: Recorder, sam_gov: Sam, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner, reference, return link and token all differ; not one character of what is sent does."""
+    sent: list[tuple[list[str], list[str], list[str], list[tuple[str, dict]]]] = []
+    other_token = "another-t0ken-wxyz-9876543210-zyxwvutsrq"
+    for token, changes in ((TOKEN, {}), (other_token, {
+            "external_ref": "REQ.77_b", "owner_email": "someone.else@noaa.gov",
+            "return_url": "https://workflow.example.gov/elsewhere/77"})):
+        monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", token)
+        begun = (len(model.json_prompts), len(model.prompts), len(model.content_prompts), len(sam_gov.seen))
+        # The lookup of a name is kept for a day: forgotten here, so that the second request asks again.
+        sam.get_client()._representations.clear()
+        assert prepare(live, token, **changes)["status"] == "ready"
+        sent.append((sorted(model.json_prompts[begun[0]:]), sorted(model.prompts[begun[1]:]),
+                     model.content_prompts[begun[2]:],
+                     [(str(request.url), dict(request.headers)) for request in sam_gov.seen[begun[3]:]]))
+    first, second = sent
+    assert [len(part) for part in first] == [2, 3, 3, 2]
+    assert first == second
+
+
+# ── SAM.gov ─────────────────────────────────────────────────────────────────
+
+def test_sam_is_sent_the_vendor_s_name_and_the_key_in_a_header_and_nothing_else_of_the_request(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path) -> None:
+    body = prepare(live)
+    assert body["answers"]["sec889"] == "Yes"
+    asked = [(request.method, str(request.url.copy_with(query=None)), dict(request.url.params), request.content)
+             for request in sam_gov.seen]
+    fixed = {"registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"}
+    assert asked == [
+        ("GET", "https://api.sam.gov/entity-information/v4/entities", {"legalBusinessName": "acme", **fixed}, b""),
+        ("GET", "https://api.sam.gov/entity-information/v4/entities", {"dbaName": "acme", **fixed}, b""),
+    ]
+    for request in sam_gov.seen:
+        headers = dict(request.headers)
+        # The key is in its header and nowhere else; the other headers are the HTTP client's own.
+        assert headers.pop("x-api-key") == SAM_KEY and SAM_KEY not in str(request.url)
+        assert set(headers) == {"host", "accept", "accept-encoding", "connection", "user-agent"}
+        assert headers["user-agent"].startswith("python-httpx/")
+        no_private([str(request.url), json.dumps(headers)],
+                   tuple(word for word in PRIVATE if word not in (SAM_KEY, "vbnm")) + ("label", "printer", "mail", "420", "300"))
+    # Nothing SAM.gov answered is in a prompt, the form filler's included: those are made after the lookup.
+    assert len(model.content_prompts) == 3
+    no_private(model.everything(), OF_SAM)
+    # The key is in nothing the workflow app reads and in nothing the bot keeps.
+    kept = "".join(path.read_text(errors="replace") for path in temp_output_dir.rglob("*") if path.suffix in {".json", ".md"})
+    assert SAM_KEY not in json.dumps(body) and SAM_KEY not in kept and "api_key" not in kept and UEI in kept
+    # Nor is the service's token, which came in a header: the request is kept whole, and is no part of it.
+    assert TOKEN not in kept and OWNER.lower() in kept and RETURN in kept
+
+
+# ── logs, and what is stored of an error ────────────────────────────────────
+
+LEAK = "provider-error-text-qwpz"
+
+
+def echoing(prompt: str) -> Exception:
+    """A provider's error as some are: it repeats the request it refused, and the address it was sent to."""
+    return RuntimeError(f"{LEAK}: 400 for https://model.example/v1?key={SAM_KEY} with prompt {prompt!r}")
+
+
+def kept_text(output_dir: Path) -> str:
+    """Everything the bot wrote that is text: records, notes and the package's summary."""
+    return "".join(path.read_text(errors="replace") for path in output_dir.rglob("*")
+                   if path.is_file() and path.suffix in {".json", ".md", ".txt", ".lock"})
+
+
+def assert_logs_say_no_more_than_a_type(caplog: pytest.LogCaptureFixture) -> None:
+    for record in caplog.records:
+        message = record.getMessage()
+        if record.name.startswith("app."):
+            assert not record.exc_info, message                # a traceback ends with the error's text
+        # Not the error's text, nor what the prompt held, nor a key, nor whose request it is.
+        for private in (LEAK, "mail room", "old one failed", "Thermal", SAM_KEY, TOKEN, "zabriskie", RETURN,
+                        "model.example"):
+            assert private.lower() not in message.lower(), (private, record.name, message[:300])
+
+
+def test_a_model_that_fails_on_every_call_is_logged_and_stored_by_the_type_of_its_error(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path,
+        caplog: pytest.LogCaptureFixture) -> None:
+    model.error = echoing
+    with caplog.at_level(logging.DEBUG):
+        body = prepare(live)
+    assert body == {"status": "failed", "message": "The agent could not be reached. Try again."}
+    assert len(model.json_prompts) == 2 and model.prompts
+    assert_logs_say_no_more_than_a_type(caplog)
+    said = [record.getMessage() for record in caplog.records if record.name.startswith("app.") and "RuntimeError" in record.getMessage()]
+    assert len(said) >= 3, said
+    steps = json.loads((temp_output_dir / "preparations" / f"prep-{REF}.json").read_text())["steps"]
+    assert {step["step"]: step["outcome"] for step in steps}["itemise"] == "error:RuntimeError"
+    assert LEAK not in kept_text(temp_output_dir) and SAM_KEY not in kept_text(temp_output_dir)
+
+
+def test_a_lookup_in_sam_that_fails_is_logged_by_the_type_of_its_error(
+        live: TestClient, model: Recorder, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        temp_output_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
+    Sam(monkeypatch, fails=lambda request: httpx.ConnectError(f"{LEAK}: cannot reach {request.url}?api_key={SAM_KEY}"))
+    with caplog.at_level(logging.DEBUG):
+        body = prepare(live)
+    assert body["status"] == "ready" and "sec889" not in body["answers"]
+    assert any("could not be read from SAM.gov: SAM.gov could not be reached" in flag["text"] for flag in body["flags"])
+    assert_logs_say_no_more_than_a_type(caplog)
+    assert any(record.name == "app.sourcing.sam" and "ConnectError" in record.getMessage() for record in caplog.records)
+    assert LEAK not in kept_text(temp_output_dir) + json.dumps(body) and SAM_KEY not in kept_text(temp_output_dir)
