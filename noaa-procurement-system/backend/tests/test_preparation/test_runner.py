@@ -65,11 +65,6 @@ NO_PRICE_ON_ABILITYONE = mandatory.outcome_sentence("AbilityOne", 1, 0)
 CSP_ON_ITS_PORTAL = mandatory.not_searchable_sentence(CSP)
 
 
-def not_looked_up(site: str) -> str:
-    """What is said of Section 889 when the suggested source is on a mandatory source's own site (see test_sec889)."""
-    return runner.SEC889_NOT_A_VENDOR.format(site=site)
-
-
 def searched_and_found_nothing(name: str) -> SearchResult:
     """As the search service reports a search for the source that gave no price."""
     return SearchResult(text=NOTHING, search_queries=[f"{name} price"])
@@ -282,9 +277,10 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     ]
     # The purchase is IT hardware, so CSP Enterprises applies. It is not searched for: the requestor is sent
     # to its ordering portal, as the workflow app shows it, a note among the flags. The search for UNICOR
-    # found no price, and that is said. AbilityOne is no vendor's registered name: nothing was asked of SAM.gov.
-    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence},
-                               {"kind": "note", "text": not_looked_up("abilityone.gov")}]
+    # found no price, and that is said. AbilityOne is no vendor's registered name: nothing was asked of SAM.gov,
+    # and of a mandatory source's own site nothing is said of Section 889 either.
+    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence}]
+    assert outcomes(prep)["sec889"] == "skipped"
     assert "sec889" not in result["answers"]
     assert CSP_ON_ITS_PORTAL == (
         "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its "
@@ -586,7 +582,7 @@ async def test_some_steps_failing(ready_to_run: Path, preparing: FakeAgentProvid
     assert prep.result["reasons"] == {"purchase_kind": reading.NO_SERVICE_WORD_REASON,
                                       "third_party": runner.THIRD_PARTY_REASON}
     assert notes(prep) == [runner.ITEMS_GUESSED, runner.NOT_READ, mandatory.not_read_sentence(),
-                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR, not_looked_up("gsaadvantage.gov")]
+                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
     assert [(s.step, s.outcome) for s in prep.steps][:2] == [("itemise", "error:RuntimeError"), ("read", "no_answer")]
     # Not read and not settled, so the intake's IT answer stays unset and the package is the non-IT card set.
     assert read_intake(ready_to_run)["is_it_purchase"] is None
@@ -735,7 +731,7 @@ async def test_unicor_found_with_a_price_is_a_mandatory_source_like_the_others(
         "UNICOR (unicor.gov) at $405.00 is suggested because it is a mandatory source. "
         f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} "
         "UNICOR lists the item with a price (checked by web search).")
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, not_looked_up("unicor.gov")]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE]
     assert {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/"} in prep.result["sources"]
 
 
@@ -938,7 +934,7 @@ async def test_a_mandatory_check_out_of_time_keeps_what_it_found_and_says_what_i
     not_checked = "UNICOR was not checked: the check ran out of time."
     # What the check had found for AbilityOne is kept, and the findings and the sentences are of one result:
     # AbilityOne is the mandatory source its sentence says it is, and UNICOR is said not to have been checked.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked, not_looked_up("abilityone.gov")]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market", "Mandatory source"]
     assert answers["price_reasonable"] == (
@@ -974,7 +970,7 @@ async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said
     not_checked = "AbilityOne and UNICOR were not checked: the check ran out of time."
     # Whatever it had found went with it: no finding, no mandatory row, no such reason. CSP Enterprises was
     # never to be searched for: the time running out is not said of it, and its sentence is as ever.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked, not_looked_up("gsaadvantage.gov")]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market"]
     assert answers["price_reasonable"] == (

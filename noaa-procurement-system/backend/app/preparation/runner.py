@@ -302,9 +302,6 @@ _SAM_ERRORS = {sam.KEY_REFUSED: "refused", sam.NO_SUCH_ADDRESS: "address", sam.L
 SEC889_NO_NAME = ("The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent "
                   "has the vendor's website ({site}) but no company name for it that it relies on. The "
                   "cardholder must get it from the vendor.")
-SEC889_NOT_A_VENDOR = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
-                       "{site}, a mandatory source's own site, so the agent has no vendor's registered name "
-                       "to look up. The cardholder must get the representation from the seller.")
 # The sites the third-party answer goes by (vendor.THIRD_PARTY_SITES): whoever sells there is not the
 # company the site is named for, and that company's registration says nothing of the seller.
 SEC889_ON_A_MARKETPLACE = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is "
@@ -1040,7 +1037,9 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     Only the vendor's name is sent, and only a name the run shows beside
     the vendor's site (``name_shown``): never how the source is shown,
     never the name of a source on a mandatory source's own site, whether
-    the check or the research gave it, and never that of a source on a
+    the check or the research gave it (that is skipped and says nothing:
+    every other case in which nothing is looked up has a note), and never
+    that of a source on a
     marketplace's or payment processor's site, where the seller is another
     than the company the site is named for, nor that of a source at a
     subdomain of a platform that hosts other parties' sites; and only for
@@ -1069,7 +1068,8 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     if chosen.rule_key is not None or any(mandatory.is_source_site(rule, site) for rule in mandatory.RULES):
         # "GSA Advantage", "AbilityOne", "UNICOR": what the source is called, by the check or by
         # the research, is not who sells there, and a company may be registered under that name.
-        run.note(SEC889_NOT_A_VENDOR.format(site=site))
+        # Skipped without a word: nothing is looked up for a mandatory source's own site, and no
+        # note says so.
         return SKIPPED
     # As the third-party answer reads it (_apply_prices): the page the row links to, then the site it stands for.
     for link in (chosen.link, f"https://{site}/" if site else None):

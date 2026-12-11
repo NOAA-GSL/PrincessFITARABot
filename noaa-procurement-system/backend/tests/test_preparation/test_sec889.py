@@ -493,7 +493,7 @@ def test_every_sentence_fits_a_flag_whatever_the_names(tmp_path: Path) -> None:
     for why in runner.SEC889_WHY.values():
         assert len(runner.SEC889_NOT_READ.format(name=name, why=why)) <= runner.MAX_FLAG_TEXT
     assert len(runner.SEC889_NO_NAME.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
-    assert len(runner.SEC889_NOT_A_VENDOR.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
+    assert len(runner.SEC889_ON_A_SHARED_PLATFORM.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
     assert len(runner.SEC889_ON_A_MARKETPLACE.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
 
 
@@ -948,35 +948,44 @@ async def test_a_name_the_site_does_not_bear_is_not_sent_and_that_is_said(
     assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
 
 
-def not_a_vendor(site: str) -> str:
-    return ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
-            f"{site}, a mandatory source's own site, so the agent has no vendor's registered name to look up. "
-            "The cardholder must get the representation from the seller.")
+def silently_skipped(prep: Preparation, looked: Sam) -> None:
+    """On a mandatory source's own site the step is skipped and says nothing: no note, no warning, no tick."""
+    assert looked.seen == []
+    assert said_of_sam(prep) == [] and sec889_flags(prep) == []
+    assert not [text for text in notes(prep) if "889" in text or "not looked up" in text]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert outcomes(prep)["sec889"] == "skipped"
 
 
-async def test_a_mandatory_source_is_not_looked_up_by_the_name_the_check_gives_it(
+async def test_a_mandatory_source_is_not_looked_up_by_the_name_the_check_gives_it_and_nothing_is_said(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
     answer_everything(preparing)                    # AbilityOne lists the item, and is suggested
     looked = Sam(monkeypatch, [record("AbilityOne", UEI)])
     prep = await run(ready_to_run)
     assert prep.result["answers"]["vendor_website"] == "https://abilityone.gov/"
-    assert looked.seen == []
-    assert said_of_sam(prep) == [not_a_vendor("abilityone.gov")]
-    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+    silently_skipped(prep, looked)
 
 
-async def test_a_source_the_research_found_on_a_mandatory_sources_site_is_not_looked_up_either(
-        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
-        monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("name", "site", "registered"), [
+    ("UNICOR", "shop.unicor.gov", "Unicor LLC"), ("UNICOR", "unicor.gov", "Unicor LLC"),
+    ("GSA Advantage", "gsaadvantage.gov", "GSA Advantage LLC"), ("AbilityOne", "abilityone.gov", "AbilityOne Inc."),
+])
+async def test_a_source_the_research_found_on_a_mandatory_sources_site_is_not_looked_up_either_and_nothing_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        name: str, site: str, registered: str) -> None:
     """Whatever the research calls it: a company may be registered under "GSA Advantage" or "UNICOR"."""
-    one_vendor(preparing, name="UNICOR", site="shop.unicor.gov")
-    looked = Sam(monkeypatch, [record("Unicor LLC", UEI)])
+    one_vendor(preparing, name=name, site=site)
+    looked = Sam(monkeypatch, [record(registered, UEI, website=f"https://{site}")])
     prep = await run(ready_to_run)
-    assert prep.result["answers"]["vendor_website"] == "https://shop.unicor.gov/"
-    assert looked.seen == []
-    assert said_of_sam(prep) == [not_a_vendor("shop.unicor.gov")]
-    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+    assert prep.result["answers"]["vendor_website"] == f"https://{site}/"
+    silently_skipped(prep, looked)
+
+
+def test_no_sentence_is_kept_for_a_source_on_a_mandatory_source_s_own_site() -> None:
+    assert not hasattr(runner, "SEC889_NOT_A_VENDOR")
+    said = [value for name, value in vars(runner).items() if name.startswith("SEC889_") and isinstance(value, str)]
+    assert said and not [text for text in said if "mandatory source" in text]
 
 
 def on_a_marketplace(site: str) -> str:
