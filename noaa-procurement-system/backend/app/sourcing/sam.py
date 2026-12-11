@@ -206,9 +206,10 @@ class RepresentationsRead:
     """One search of the representation lookup: what was read, and whether that is all SAM holds.
 
     ``unread`` when a record SAM sent could not be read as a registration.
-    ``count`` is "all" when SAM's ``totalRecords`` is a count no greater
-    than the records it sent, "more" when it is greater, and "uncounted"
-    when it is missing or no count (a whole number, zero or more).
+    ``count`` is "all" when SAM's ``totalRecords`` is the number of records
+    it sent, "more" when it is greater, and "uncounted" when it is missing,
+    no count (a whole number, zero or more) or less than the records sent:
+    a count that contradicts what came with it counts nothing.
     """
     entities: list[SamRepresentation]
     unread: bool
@@ -229,7 +230,7 @@ def read_representations(payload: object) -> RepresentationsRead:
     if isinstance(total, bool) or not isinstance(total, int) or total < 0:
         count: Literal["all", "more", "uncounted"] = "uncounted"
     else:
-        count = "more" if total > len(records) else "all"
+        count = "more" if total > len(records) else "all" if total == len(records) else "uncounted"
     read = [_entity(record, SamRepresentation, _representation) for record in records]
     entities = [entity for entity in read if entity is not None]
     return RepresentationsRead(entities, len(entities) < len(records), count)
@@ -272,13 +273,20 @@ def match_representation(name: str, searches: list[RepresentationsRead]) -> SamR
     more than it sent for either search, gave no count for one, or sent a
     record that could not be read, that is the finding, and it has no
     candidates, for one that was not read may be the vendor's as well.
+    Two records with one identifier that do not say the same are not read
+    either: which of them is the registration is not known, and the rule
+    would keep the last and drop the other without a word.
     """
     for incomplete in ("more", "uncounted"):
         if any(search.count == incomplete for search in searches):
             return SamRepresentationFinding(match=incomplete)
     if any(search.unread for search in searches):
         return SamRepresentationFinding(match="unread")
-    found, candidates = _decide(name, [entity for search in searches for entity in search.entities])
+    entities = [entity for search in searches for entity in search.entities]
+    first: dict[str, SamRepresentation] = {}
+    if any(first.setdefault(entity.uei, entity) != entity for entity in entities):
+        return SamRepresentationFinding(match="unread")
+    found, candidates = _decide(name, entities)
     return SamRepresentationFinding(match=found, candidates=candidates)
 
 

@@ -466,6 +466,31 @@ async def test_no_count_at_all_for_the_trading_names_is_said_and_nothing_is_tick
     nothing_of_a_registration(prep)
 
 
+
+
+async def test_a_count_of_none_beside_a_record_is_no_count_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A count that contradicts what was sent does not say that everything was sent."""
+    one_vendor(preparing)
+    sam_answering(monkeypatch, {"totalRecords": 0, "entityData": [record("Acme LLC", UEI)]})
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(runner.SEC889_WHY["uncounted"])]
+    nothing_of_a_registration(prep)
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["the excluded one first", "the excluded one last"])
+async def test_an_excluded_record_beside_a_clean_one_of_the_same_identifier_is_not_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        first: bool) -> None:
+    one_vendor(preparing)
+    sent = [record("Acme LLC", UEI, excluded="Y", far=answers("Yes", "Yes")), record("Acme LLC", UEI)]
+    Sam(monkeypatch, sent if first else sent[::-1])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(runner.SEC889_WHY["unread"])]
+    nothing_of_a_registration(prep)
+    assert outcomes(prep)["sec889"] == "no_answer"
 @pytest.mark.parametrize("unreadable", unreadable_records(),
                          ids=["a number for a date", "no identifier", "no name", "no registration", "text", "nothing"])
 async def test_a_record_beside_the_match_that_cannot_be_read_is_said_and_nothing_is_ticked(

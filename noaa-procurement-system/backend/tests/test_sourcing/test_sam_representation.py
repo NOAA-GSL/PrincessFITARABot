@@ -343,3 +343,41 @@ def test_past_its_expiry_the_key_is_said_to_have_expired(monkeypatch: pytest.Mon
     expires(monkeypatch, date(2020, 1, 1))
     assert sam.key_expiry(date(2026, 12, 10)).sentence == (
         "The SAM.gov API key is recorded as having expired on 2020-01-01 (SAM_API_KEY_EXPIRES): it needs renewing.")
+
+
+@pytest.mark.parametrize("total", [0, 1], ids=["none beside one record", "one beside two records"])
+async def test_a_count_below_the_records_that_came_with_it_counts_nothing(total: int) -> None:
+    """ "all" is what SAM's count says when it is the number of records sent, and only then."""
+    sent = [record("Acme LLC", "ACME00000001"), record("Acme Parts LLC", "ACMEPARTS001")][:total + 1]
+    finding = await answering({"totalRecords": total, "entityData": sent}).lookup_representation("Acme")
+    assert finding.match == "uncounted" and finding.candidates == []
+    assert sam.read_representations({"totalRecords": total, "entityData": sent}).count == "uncounted"
+    assert sam.read_representations({"totalRecords": len(sent), "entityData": sent}).count == "all"
+    assert sam.read_representations({"totalRecords": len(sent) + 1, "entityData": sent}).count == "more"
+    # The trading names alike.
+    one = {"totalRecords": 1, "entityData": [record("Acme LLC", "ACME00000001")]}
+    finding = await answering(one, {"totalRecords": 0, "entityData": [record("Acme LLC", "ACME00000001")]}
+                              ).lookup_representation("Acme")
+    assert finding.match == "uncounted"
+
+
+@pytest.mark.parametrize("other", [
+    record("Acme LLC", "ACME00000001", excluded="Y"), record("Acme LLC", "ACME00000001", far=answers("Yes", "No")),
+    record("Acme Holdings LLC", "ACME00000001"),
+], ids=["excluded in one", "a yes in one", "another name"])
+async def test_two_records_of_one_identifier_that_do_not_say_the_same_are_not_read(other: dict) -> None:
+    """Neither order makes the later one the registration: nothing is read, and there is no candidate."""
+    clean = record("Acme LLC", "ACME00000001")
+    for sent in ([other, clean], [clean, other]):
+        finding = await client_for(sent).lookup_representation("Acme")
+        assert finding.match == "unread" and finding.candidates == []
+    # One in each of the two searches alike.
+    finding = await client_for([clean], [other]).lookup_representation("Acme")
+    assert finding.match == "unread" and finding.candidates == []
+
+
+async def test_one_registration_sent_twice_and_alike_is_the_one_registration() -> None:
+    """By its legal name and again by its trading name: the same record, read once."""
+    same = record("Acme LLC", "ACME00000001", dba="Acme")
+    finding = await client_for([same], [same]).lookup_representation("Acme")
+    assert finding.match == "registered" and [found.uei for found in finding.candidates] == ["ACME00000001"]
