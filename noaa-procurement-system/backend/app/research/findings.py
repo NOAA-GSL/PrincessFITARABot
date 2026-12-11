@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from app.llm.base import SearchCitation, SearchResult
 from app.models.estimate import EstimateLine, PriceSource, SourceType
+from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
 
@@ -319,7 +320,9 @@ def build_sources(
                 id=uuid4().hex[:12],
                 found_by="agent",
                 source_type=_source_type(site.domain, line),
-                name=sentence.site[:MAX_NAME_LENGTH],
+                # The name is the model's text and is stored: nothing that cannot be seen, and
+                # no marker of a block. A name of nothing else is no name, and no source.
+                name=clean(sentence.site, MAX_NAME_LENGTH, normalise=False),
                 reference=_front_page(site.citation),
                 unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,
