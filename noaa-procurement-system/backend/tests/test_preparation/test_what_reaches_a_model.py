@@ -36,6 +36,7 @@ import re
 import time
 import unicodedata
 import zipfile
+from datetime import date
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -198,10 +199,13 @@ class Sam:
             if fails:
                 raise fails(request)
             found = [sam_record(legal_name, UEI, far=sam_far("No", "No"))]
-            return httpx.Response(200, json={"entityData": found if "legalBusinessName" in request.url.params else []})
+            sent = found if "legalBusinessName" in request.url.params else []
+            return httpx.Response(200, json={"totalRecords": len(sent), "entityData": sent})
 
         client = sam.SamClient(SAM_KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
         monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)
+        # The registration here expires on 2027-03-01: the day is held, so that it has not passed.
+        monkeypatch.setattr(sam, "today", lambda: date(2026, 12, 11))
 
 
 @pytest.fixture
@@ -332,8 +336,6 @@ def test_two_people_asking_for_the_same_purchase_send_a_model_and_sam_the_same(
             "return_url": "https://workflow.example.gov/elsewhere/77"})):
         monkeypatch.setattr(get_settings(), "SERVICE_API_TOKEN", token)
         begun = (len(model.json_prompts), len(model.prompts), len(model.content_prompts), len(sam_gov.seen))
-        # The lookup of a name is kept for a day: forgotten here, so that the second request asks again.
-        sam.get_client()._representations.clear()
         assert prepare(live, token, **changes)["status"] == "ready"
         sent.append((sorted(model.json_prompts[begun[0]:]), sorted(model.prompts[begun[1]:]),
                      model.content_prompts[begun[2]:],
