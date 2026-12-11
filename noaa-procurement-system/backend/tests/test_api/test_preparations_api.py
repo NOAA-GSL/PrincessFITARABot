@@ -591,6 +591,43 @@ def test_what_was_changed_in_the_wizard_stays_through_both_of_the_workflow_app_s
         assert title_and_reason(temp_output_dir) == (kept[0] or title, kept[1] or why)
 
 
+def test_a_wizard_save_without_the_name_and_the_purpose_leaves_both_and_their_record_so_a_later_title_follows(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """The wizard's first step, saved from a page opened before the title changed: it sends neither field.
+
+    Nothing of the title that came since is undone, the intake still
+    records both as the service's own, and the next title and reason
+    follow as if the page had never been saved.
+    """
+    app_asks(live, BODY["what"])
+    page = live.get(f"/api/intake/{REF}").json()["data"]              # opened here; nobody types in it
+    assert (page["procurement_name"], page["purpose"]) == (BODY["what"], BODY["why"])
+    app_asks(live, NEW_WHAT, NEW_WHY)
+    record = wrote(temp_output_dir)
+    saved = live.put(f"/api/intake/{REF}", json={"requisition_number": page["requisition_number"],
+                                                 "contract_type": "FFP", "office": "GSL", "current_step": 2})
+    assert saved.status_code == 200
+    assert stored_intake(temp_output_dir)["office"] == "GSL"
+    assert title_and_reason(temp_output_dir) == (NEW_WHAT, NEW_WHY)
+    assert wrote(temp_output_dir) == record
+    assert record["procurement_name"] == NEW_WHAT and record["purpose"] == NEW_WHY
+    app_asks(live, "A third title", "A third reason.")
+    assert title_and_reason(temp_output_dir) == ("A third title", "A third reason.")
+
+
+def test_a_wizard_save_that_sends_back_the_name_and_the_purpose_the_page_was_opened_with_ends_the_following(
+        live: TestClient, temp_output_dir: Path) -> None:
+    """Why the wizard must not send what nobody changed: the service cannot tell it from a change made by hand."""
+    app_asks(live, BODY["what"])
+    page = live.get(f"/api/intake/{REF}").json()["data"]
+    app_asks(live, NEW_WHAT, NEW_WHY)
+    saved = live.put(f"/api/intake/{REF}", json={"procurement_name": page["procurement_name"],
+                                                 "purpose": page["purpose"], "current_step": 2})
+    assert saved.status_code == 200
+    app_asks(live, "A third title", "A third reason.")
+    assert title_and_reason(temp_output_dir) == (BODY["what"], BODY["why"])
+
+
 def test_a_request_refused_while_one_is_under_way_changes_neither_title_nor_reason(
         live: TestClient, temp_output_dir: Path) -> None:
     asked_once(live)

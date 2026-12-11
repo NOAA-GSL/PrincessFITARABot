@@ -34,8 +34,18 @@ export interface IntakeFormValues {
   background?: string;
 }
 
+/**
+ * Which of the two fields the workflow app may also write were changed in this
+ * form, against the values it was opened with. A value typed back as it was
+ * counts as not changed.
+ */
+export interface IntakeFormEdited {
+  procurement_name: boolean;
+  purpose: boolean;
+}
+
 interface IntakeFormProps {
-  onSubmit: (values: IntakeFormValues) => void | Promise<void>;
+  onSubmit: (values: IntakeFormValues, edited: IntakeFormEdited) => void | Promise<void>;
   initial?: Partial<IntakeData>;
   isSubmitting?: boolean;
 }
@@ -51,7 +61,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
   const isNew = !initial?.requirement_kind;
   const [userPicked, setUserPicked] = useState(false);
 
-  const { register, handleSubmit, watch, setValue, trigger, formState: { errors, isSubmitted } } = useForm<IntakeFormValues>({
+  const { register, handleSubmit, watch, setValue, trigger, formState: { errors, isSubmitted, dirtyFields } } = useForm<IntakeFormValues>({
     defaultValues: {
       requisition_number: initial?.requisition_number ?? '',
       procurement_name: initial?.procurement_name ?? '',
@@ -109,6 +119,9 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
     // Stored text the date input could not show stays as stored unless a date
     // replaces it: a blank is left out of the save rather than sent over it.
     const keepStoredDelivery = !delivery_schedule && !!previouslyEntered(initial?.delivery_schedule);
+    // Read from the form's own record of what differs from the values it was
+    // opened with: the intake as loaded may have changed since, the form has not.
+    const edited = { procurement_name: !!dirtyFields.procurement_name, purpose: !!dirtyFields.purpose };
     return onSubmit({
       ...rest,
       ...(keepStoredDelivery ? {} : { delivery_schedule }),
@@ -118,7 +131,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       // left in them is not sent.
       no_period_of_performance: noPeriod,
       option_years: service && !noPeriod ? values.option_years : (initial?.option_years ?? 0),
-    });
+    }, edited);
   }
 
   return (

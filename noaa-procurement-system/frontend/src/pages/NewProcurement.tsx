@@ -12,7 +12,7 @@ import { useQuote } from '@/hooks/useQuotes';
 import { quoteHasPrices } from '@/lib/priceBasis';
 import { reportMutationError } from '@/lib/queryClient';
 import { StepIndicator } from '@/components/wizard/StepIndicator';
-import { IntakeForm, IntakeFormValues } from '@/components/wizard/IntakeForm';
+import { IntakeForm, IntakeFormEdited, IntakeFormValues } from '@/components/wizard/IntakeForm';
 import { ComplianceForm, ComplianceFormValues } from '@/components/wizard/ComplianceForm';
 import { ItemsStep } from '@/components/wizard/ItemsStep';
 import { EstimateStep } from '@/components/wizard/EstimateStep';
@@ -81,10 +81,16 @@ export default function NewProcurement() {
     return <Navigate to={currentStepToUrl(intakeId, 2)} replace />;
   }
 
-  async function handleIntakeSubmit(values: IntakeFormValues) {
+  async function handleIntakeSubmit(values: IntakeFormValues, edited: IntakeFormEdited) {
     const {
-      requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason, ...rest
+      requisition_number, procurement_name, purpose, contract_type, requirement_kind, requirement_kind_reason, ...rest
     } = values;
+    // The workflow app writes the name and the purpose of an intake it made, for
+    // as long as nobody has changed them here. A save that sent them back as the
+    // page loaded them would undo a title that came since, and would read as a
+    // change made by hand. So they go with the save of an intake that is there
+    // only when they were changed on this page; a new intake is sent both.
+    const isNew = !intakeId;
     try {
       let id = intakeId;
       if (!id) {
@@ -103,7 +109,9 @@ export default function NewProcurement() {
       // whatever this update carries (null = the person chose).
       const updated = await intakeApi.update(id, {
         ...rest,
-        requisition_number, procurement_name, contract_type, requirement_kind, requirement_kind_reason,
+        requisition_number, contract_type, requirement_kind, requirement_kind_reason,
+        ...(isNew || edited.procurement_name ? { procurement_name } : {}),
+        ...(isNew || edited.purpose ? { purpose } : {}),
         current_step: 2,
       }).catch((err: unknown) => {
         // A direct call never reaches the mutation cache's onError.
