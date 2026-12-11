@@ -198,6 +198,9 @@ class NOAAFormFiller:
             tm = defaults.contacts()["task_manager"]
             self._set_cell(summary, "C9", tm.get("name", ""))
             self._set_cell(summary, "C10", tm.get("phone", ""))
+            # The field delegate the intake names, if it names one. Set either way: the cell
+            # would otherwise keep the template's "<Field Delegate Name Goes Here (if used)>".
+            self._set_cell(summary, "C11", self.data.get("field_delegate") or "")
 
             # Period of performance: dates for a service, N/A plus the delivery
             # date for a supply.
@@ -849,10 +852,27 @@ class NOAAFormFiller:
             # --- Generate AI content for the three narrative placeholders ---
             ai_content = self._generate_iaa_ai_content()
 
-            # Pattern for the AI placeholder: the full one including example text, or the plain
-            # one. One pattern for both, so that a paragraph is gone through once and a narrative
-            # that was put in is never itself looked through for a placeholder.
-            ai_pattern = re.compile(r"<Needs to be generated - Example Text:[^>]*>|<Needs to be generated>", re.DOTALL)
+            # One pattern for everything the template asks to have put in, and a paragraph is
+            # gone through with it once, as the template wrote it: nothing that was put in, a
+            # narrative, a title or an office's name, is itself looked through for a
+            # placeholder. A title that says "<End Date>" or "<Needs to be generated>" keeps
+            # saying it, and so does a narrative.
+            #
+            # The AI placeholder first: the full one with its example text, then the plain
+            # one. The example text holds placeholders of its own ("<Organization Name>
+            # currently uses ..."), so it ends at the ">" that is not one of theirs: read
+            # only as far as the first ">", it ended inside whatever was put in for one of
+            # them that itself held a ">", and the rest of the example stayed in the
+            # document. The pattern after it reads an example that is not written so, as far
+            # as its first ">", as before. Then the standard placeholders, the longest
+            # first, so that one which begins like another is not cut short by it.
+            ai_pattern = re.compile(
+                r"<Needs to be generated - Example Text:(?:[^<>]|<[^<>]*>)*>"
+                r"|<Needs to be generated - Example Text:[^>]*>"
+                r"|<Needs to be generated>"
+                + "".join("|" + re.escape(old) for old in sorted(replacements, key=len, reverse=True)),
+                re.DOTALL,
+            )
 
             def _classify_ai_section(label: str) -> str:
                 """Pick which AI section (description/purpose_mission/impact) belongs
@@ -875,21 +895,15 @@ class NOAAFormFiller:
 
             def _replace_in_para(para, ai_section: str):
                 """Apply standard replacements + AI content replacement to one paragraph."""
-                text = para.text
+                fill = ai_content.get(ai_section, "[CONTENT NEEDED]") if ai_section else "[CONTENT NEEDED]"
 
-                # Apply standard replacements
-                for old, new in replacements.items():
-                    if old in text:
-                        text = text.replace(old, new)
-
-                # Apply AI content replacements
-                if "<Needs to be generated" in text:
-                    fill = ai_content.get(ai_section, "[CONTENT NEEDED]") if ai_section else "[CONTENT NEEDED]"
+                def put(found: re.Match) -> str:
                     # As it stands: given as it is, a backslash in it would be read as part of the
                     # pattern's own writing (a group to put in), and the form would not be made.
-                    # The standard replacements were made above, before the narrative is in the
-                    # text: a narrative that says "<End Date>" keeps saying it.
-                    text = ai_pattern.sub(lambda _: fill, text)
+                    asked = found.group(0)
+                    return fill if asked.startswith("<Needs to be generated") else replacements[asked]
+
+                text = ai_pattern.sub(put, para.text)
 
                 if text != para.text:
                     # Where text enters the document: a title or a templated narrative written

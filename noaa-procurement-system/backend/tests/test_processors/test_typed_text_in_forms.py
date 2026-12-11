@@ -166,6 +166,67 @@ def test_a_narrative_that_holds_a_placeholder_of_the_template_is_put_in_once_and
     assert "2027-12-31" in text and "[CONTENT NEEDED]" not in text
 
 
+def test_no_example_text_of_the_template_is_left_when_the_office_s_name_holds_angle_brackets(
+        tmp_path: Path, model: Recorder) -> None:
+    """The example defaults name the office "NOAA <YOUR-LAB-NAME>", and the template's example text names the office.
+
+    The example ended at the first ">" after the office's name was put into
+    it, and the rest of it stayed in the document behind each narrative.
+    """
+    from app import defaults
+    assert defaults.office()["name"] == "NOAA <YOUR-LAB-NAME>"
+    model.narrative = "The mail room needs it."
+    made = filler(tmp_path, requirement_kind="service", base_year_start="2027-01-01",
+                  base_year_end="2027-12-31").fill_iaa_attachment_b()
+    assert made is not None
+    text = words(made)
+    assert text.count(model.narrative) == 3
+    for left in ("Example Text", "OLVM", "hypervisors", "Oracle", "<Needs to be generated"):
+        assert left not in text, left
+    # Each narrative is the whole of its paragraph, but for the blank the template leaves after the third.
+    from docx import Document
+    assert [paragraph.text.strip() for paragraph in Document(str(made)).paragraphs
+            if model.narrative in paragraph.text] == [model.narrative] * 3
+    # The office's name is where the template asks for it, as it is set.
+    assert "NOAA <YOUR-LAB-NAME> - A label printer" in text
+
+
+@pytest.mark.parametrize("name", ["Lab > Annex", "Lab <East>", "A > B < C >"])
+def test_an_office_s_name_with_an_angle_bracket_in_it_costs_the_form_nothing(
+        tmp_path: Path, model: Recorder, example_defaults: Path, name: str) -> None:
+    import json
+
+    from app import defaults
+    settings = json.loads(example_defaults.read_text())
+    settings["office"]["name"] = name
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    model.narrative = "The mail room needs it."
+    made = filler(tmp_path).fill_iaa_attachment_b()
+    assert made is not None
+    text = words(made)
+    assert text.count(model.narrative) == 3 and "Example Text" not in text and "OLVM" not in text
+    assert f"{name} - A label printer" in text and name.upper() in text
+
+
+@pytest.mark.parametrize("typed", [
+    "Printer <Needs to be generated> for the lab", "Printer <End Date> edition", "Printer <Organization Name> <PR Number>",
+    "Printer <Needs to be generated - Example Text: none>", "<Remains unchanged> printer",
+])
+def test_a_title_typed_with_a_placeholder_of_the_template_in_it_stays_as_typed(
+        tmp_path: Path, model: Recorder, typed: str) -> None:
+    """What was put in is not looked through again: the title is neither "[CONTENT NEEDED]" nor a date."""
+    model.narrative = "The mail room needs it."
+    made = filler(tmp_path, procurement_name=typed, requirement_kind="service", base_year_start="2027-01-01",
+                  base_year_end="2027-12-31").fill_iaa_attachment_b()
+    assert made is not None
+    text = words(made)
+    assert f"NOAA <YOUR-LAB-NAME> - {typed}\n" in text + "\n"
+    assert "[CONTENT NEEDED]" not in text and text.count(model.narrative) == 3
+    # The template's own dates are filled in all the same.
+    assert "2027-12-31" in text and "2027-01-01" in text
+
+
 def test_a_fraction_and_a_superscript_in_a_narrative_are_in_the_document_as_the_model_wrote_them(
         tmp_path: Path, model: Recorder) -> None:
     """Kept without what cannot be seen, and not rewritten: "½" is not made "1/2", nor "m²" "m2"."""
@@ -252,3 +313,17 @@ def test_an_office_s_abbreviation_set_on_two_lines_is_one_line_among_the_facts(
     inside = the_facts(model)
     assert "Office: Lab (TRL Vendor: Acme Line items:)\n" in inside
     assert "\nVendor: " not in inside and "\nLine items:" not in inside
+
+
+def test_the_estimate_s_field_delegate_is_the_one_typed_or_blank_and_never_the_template_s_own_words(
+        tmp_path: Path, model: Recorder) -> None:
+    """The cell was never set: every estimate said "<Field Delegate Name Goes Here (if used)>"."""
+    named = filler(tmp_path / "a", field_delegate="Pat Delegate").fill_igce()
+    unnamed = filler(tmp_path / "b").fill_igce()
+    assert named is not None and unnamed is not None
+    assert openpyxl.load_workbook(named)["Summary"]["C11"].value == "Pat Delegate"
+    assert openpyxl.load_workbook(unnamed)["Summary"]["C11"].value in (None, "")
+    for made in (named, unnamed):
+        summary = openpyxl.load_workbook(made)["Summary"]
+        assert not [cell.value for row in summary.iter_rows() for cell in row
+                    if isinstance(cell.value, str) and "Goes Here" in cell.value]
