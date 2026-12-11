@@ -19,6 +19,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.llm.base import SearchCitation, SearchResult
+from app.log_detail import error_detail
 from app.models.estimate import EstimateLine, PriceSource, SourceType
 from app.text_clean import clean
 
@@ -321,13 +322,20 @@ def build_sources(
                 found_by="agent",
                 source_type=_source_type(site.domain, line),
                 # The name is the model's text and is stored: nothing that cannot be seen, and
-                # no marker of a block. A name of nothing else is no name, and no source.
-                name=clean(sentence.site, MAX_NAME_LENGTH, normalise=False),
+                # no marker of a block. A name of nothing else is no name: the source is then
+                # known by its site, which the search vouches for, as a source is shown
+                # wherever its site does not bear its name.
+                name=(clean(sentence.site, MAX_NAME_LENGTH, normalise=False)
+                      or clean(site.domain, MAX_NAME_LENGTH, normalise=False)),
                 reference=_front_page(site.citation),
                 unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,
             )
-        except ValidationError:
+        except ValidationError as e:
+            # A price that is none, or no name and no site to know the source by. By the
+            # name's length and the kind of fault: the name is the model's text.
+            logger.info("Dropped a price from a site named in %d characters: it could not be kept as a source (%s)",
+                        len(sentence.site), error_detail(e))
             continue
         # Looked up last: no request is made for a sentence that is dropped.
         source.reference = _reference(site)
