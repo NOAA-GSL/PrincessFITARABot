@@ -7,7 +7,27 @@ data:
   APP_ENV: "production"
   LOG_LEVEL: "INFO"
   LLM_PROVIDER: "gemini"
-  # agent | off. "agent" needs LLM_PROVIDER=gemini.
+  # What LLM_PROVIDER "gemini" needs (Google Vertex AI). As these templates stand
+  # none of it is set: the provider cannot start, /api/health/ready reads
+  # "degraded", the wizard's price research is manual, and every prepared
+  # purchase fails with "No web search is configured for the agent."
+  # Uncomment and give your own project; the value here is a placeholder that
+  # names no project.
+  # VERTEX_PROJECT_ID: "REPLACE-WITH-YOUR-GCP-PROJECT-ID"
+  # The region and the model, with their defaults:
+  # VERTEX_LOCATION: "us-central1"
+  # GEMINI_MODEL: "gemini-2.5-flash"
+  # Credentials are not in this config map and not in secrets.example.yaml. Use
+  # one of:
+  #   1) Workload identity: give the backend's pod a Kubernetes service account
+  #      that is bound to a Google service account allowed to use Vertex AI.
+  #      Nothing is set here then.
+  #   2) A service account's key file: put the JSON into a Secret of its own,
+  #      mount it into the backend's pod as a file (a volume and a volumeMount
+  #      added to backend-deployment.yaml), and name that file here:
+  # GOOGLE_APPLICATION_CREDENTIALS: "/var/secrets/google/key.json"
+  # agent | off, for the wizard's price research only ("agent" needs
+  # LLM_PROVIDER=gemini). A prepared purchase does not read it.
   RESEARCH_MODE: "agent"
   # Uncomment to switch to Bedrock — pair with the matching key in secrets.yaml
   # LLM_PROVIDER: "bedrock"
@@ -41,7 +61,9 @@ data:
   # People who see every intake and may change Settings (a JSON list).
   # ADMIN_EMAILS: '["someone@example.gov"]'
   # The shared secret for /api/service, SERVICE_API_TOKEN, is in secrets.yaml.
-  # A return link is accepted only when it starts with this (must end with "/").
+  # REQUIRED beside the workflow app: its FRONTEND_URL followed by "/". The
+  # workflow app sends a return link with every intake and preparation it posts,
+  # and one that does not start with this value is refused (HTTP 422).
   # RETURN_URL_PREFIX: "https://workflow.example.gov/"
   # Optional. How the workflow app's references begin. When set, the wizard
   # refuses to start a new intake, or to file a quote, under a number that begins
@@ -58,7 +80,9 @@ data:
   # "Prepare this purchase" (POST /api/service/preparations). Needs
   # SERVICE_API_TOKEN and LLM_PROVIDER=gemini (the only provider with web search).
   # The whole unattended run's limit, in seconds, counted from the request. Past
-  # it the preparation reads as failed and can be asked for again:
+  # it the preparation reads as failed and can be asked for again. A number from
+  # 30 to 540 (the workflow app takes a preparation as lost after 600 seconds);
+  # any other value stops the application from starting:
   # PREPARATION_TIMEOUT_SECONDS: "180"
   # Items researched per request (at least 1); a request naming more gets a note:
   # PREPARATION_MAX_ITEMS: "10"

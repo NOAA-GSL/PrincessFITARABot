@@ -6,6 +6,12 @@ metadata:
   labels:
     app: noaa-procurement-backend
 spec:
+  # More than one replica needs storage that every replica can mount at once:
+  # the volumes claimed below are ReadWriteOnce, which pods on different nodes
+  # cannot share, and the replicas must all see one output directory (packages,
+  # preparations and their lock files are kept there, on a filesystem where
+  # flock works between them). With these claims as they are, run ONE replica
+  # (replicas: 1), or change the claims to shared storage (ReadWriteMany) first.
   replicas: 2
   selector:
     matchLabels:
