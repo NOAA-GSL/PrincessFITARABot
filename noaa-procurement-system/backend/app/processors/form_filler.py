@@ -31,6 +31,12 @@ FACTS_NOTE = (
 # No line of a narrative is kept beyond this: its sections are a few sentences each.
 MAX_NARRATIVE_LINE = 4000
 _FACTS_MARKER = re.compile(r"-{3,}\s*(?:END\s+)?FACTS\s*-{3,}", re.IGNORECASE)
+# What a marker is written with. Taking a marker out can put another together from what stood
+# on either side of it, so no three dashes are left together among the facts at all.
+_DASHES = re.compile(r"-{3,}")
+# What XML, and so a Word document, cannot hold: the control characters but the tab, the line
+# feed and the carriage return, half of a surrogate pair, and the two that are no characters.
+_NOT_IN_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class _NarrativeWaitedOut(TimeoutError):
@@ -50,6 +56,30 @@ def _kept_narrative(text: object) -> str:
 def _one_line(value: object) -> str:
     """A fact as one line: typed with a line break in it, it would pass for a second fact."""
     return " ".join(str(value or "").split())
+
+
+def _no_marker(facts_text: str) -> str:
+    """The facts of a narrative's prompt with nothing among them that could pass for one of their markers.
+
+    A marker is taken out, as before. That alone is not enough: with one
+    written inside another ("--- END --- FACTS --- FACTS ---"), taking the
+    inner one out leaves the outer one standing. So every run of three or
+    more dashes that is left becomes two: a dash that was typed stays a
+    dash, and nothing a marker is written with is left, whatever was typed.
+    """
+    return _DASHES.sub("--", _FACTS_MARKER.sub(" ", facts_text))
+
+
+def _in_word(text: object) -> str:
+    """Text as it is written into a Word document: what such a document cannot hold is one space.
+
+    A control character in a title pasted from somewhere would otherwise
+    cost the package the whole form: the library refuses the text. A space,
+    as the application takes a pasted control character everywhere
+    (app.models.text.pasted). Line breaks and tabs stay. Only what is
+    written is changed, never what the intake holds.
+    """
+    return _NOT_IN_XML.sub(" ", str(text))
 
 
 # How every PDF file begins.
@@ -518,7 +548,7 @@ class NOAAFormFiller:
         target = None
         for para in doc.paragraphs:
             if placeholder in para.text:
-                para.text = para.text.replace(placeholder, body_text)
+                para.text = _in_word(para.text.replace(placeholder, body_text))
                 target = para
                 break
         if target is None or not rows:
@@ -543,9 +573,9 @@ class NOAAFormFiller:
                     run.bold = True
         for part, desc, qty in rows:
             cells = table.add_row().cells
-            cells[0].text = part
-            cells[1].text = desc
-            cells[2].text = qty
+            cells[0].text = _in_word(part)
+            cells[1].text = _in_word(desc)
+            cells[2].text = _in_word(qty)
 
         target._p.addprevious(table._tbl)
 
@@ -613,7 +643,7 @@ class NOAAFormFiller:
             for para in doc.paragraphs:
                 for key, value in replacements.items():
                     if key in para.text:
-                        para.text = para.text.replace(key, str(value))
+                        para.text = _in_word(para.text.replace(key, str(value)))
 
             # Technical Specifications: replace the placeholder with the body
             # text and insert the quote-item table (Item/Part Number /
@@ -625,7 +655,7 @@ class NOAAFormFiller:
                 for para in section.header.paragraphs:
                     for key, value in replacements.items():
                         if key in para.text:
-                            para.text = para.text.replace(key, str(value))
+                            para.text = _in_word(para.text.replace(key, str(value)))
 
             # Also check tables
             for table in doc.tables:
@@ -633,7 +663,7 @@ class NOAAFormFiller:
                     for cell in row.cells:
                         for key, value in replacements.items():
                             if key in cell.text:
-                                cell.text = cell.text.replace(key, str(value))
+                                cell.text = _in_word(cell.text.replace(key, str(value)))
 
             doc.save(output)
             logger.info(f"Created Statement of Need: {output}")
@@ -818,8 +848,10 @@ class NOAAFormFiller:
             # --- Generate AI content for the three narrative placeholders ---
             ai_content = self._generate_iaa_ai_content()
 
-            # Pattern for the full AI placeholder including example text
-            ai_pattern = re.compile(r"<Needs to be generated - Example Text:[^>]*>", re.DOTALL)
+            # Pattern for the AI placeholder: the full one including example text, or the plain
+            # one. One pattern for both, so that a paragraph is gone through once and a narrative
+            # that was put in is never itself looked through for a placeholder.
+            ai_pattern = re.compile(r"<Needs to be generated - Example Text:[^>]*>|<Needs to be generated>", re.DOTALL)
 
             def _classify_ai_section(label: str) -> str:
                 """Pick which AI section (description/purpose_mission/impact) belongs
@@ -854,11 +886,14 @@ class NOAAFormFiller:
                     fill = ai_content.get(ai_section, "[CONTENT NEEDED]") if ai_section else "[CONTENT NEEDED]"
                     # As it stands: given as it is, a backslash in it would be read as part of the
                     # pattern's own writing (a group to put in), and the form would not be made.
+                    # The standard replacements were made above, before the narrative is in the
+                    # text: a narrative that says "<End Date>" keeps saying it.
                     text = ai_pattern.sub(lambda _: fill, text)
-                    if "<Needs to be generated>" in text:
-                        text = text.replace("<Needs to be generated>", fill)
 
                 if text != para.text:
+                    # Where text enters the document: a title or a templated narrative written
+                    # from one can hold what a Word document cannot.
+                    text = _in_word(text)
                     for run in para.runs:
                         run.text = ""
                     if para.runs:
@@ -956,10 +991,10 @@ class NOAAFormFiller:
         if name_vendor:
             context_block += f"Vendor: {_one_line(vendor)}\n"
         context_block += (
-            f"Product description (from quote): {product_description or 'Not separately provided.'}\n"
-            f"Period of performance: {period}\n"
-            f"Estimated value: ${estimated_value or 'TBD'}\n"
-            f"Office: {office} ({office_abbrev})\n"
+            f"Product description (from quote): {_one_line(product_description) or 'Not separately provided.'}\n"
+            f"Period of performance: {_one_line(period)}\n"
+            f"Estimated value: ${_one_line(estimated_value) or 'TBD'}\n"
+            f"Office: {_one_line(office)} ({_one_line(office_abbrev)})\n"
             f"Renewal status: {renewal_context}\n"
         )
         if line_items_summary:
@@ -967,11 +1002,12 @@ class NOAAFormFiller:
         if raw_excerpt:
             context_block += f"\nRelevant excerpt from the vendor quote:\n\"\"\"\n{raw_excerpt}\n\"\"\"\n"
         # Whatever was typed or read stands between the markers of the facts and cannot end
-        # them: a marker among the facts is taken out. And generate_content uses str.format
+        # them: a marker among the facts is taken out, and no three dashes are left together
+        # that one could be put together from (_no_marker). And generate_content uses str.format
         # internally, so every brace among them is doubled and reaches the model as it was
         # written: one left single is read as a field to fill in, the call fails before it is
         # made, and the form gets the templated narrative with nobody told why.
-        context_block = _FACTS_MARKER.sub(" ", context_block).replace("{", "{{").replace("}", "}}")
+        context_block = _no_marker(context_block).replace("{", "{{").replace("}", "}}")
 
         fallbacks = {
             "description": (
@@ -1164,7 +1200,7 @@ class NOAAFormFiller:
             for para in doc.paragraphs:
                 for key, value in replacements.items():
                     if key in para.text:
-                        para.text = para.text.replace(key, str(value))
+                        para.text = _in_word(para.text.replace(key, str(value)))
 
             # Handle Section 4: Supporting rationale bullet points
             rationale_type = self.data.get("sole_source_rationale_type", "2")
@@ -1193,7 +1229,7 @@ class NOAAFormFiller:
             for idx, para in enumerate(doc.paragraphs):
                 if "Market Research." in para.text and para.text.strip() == "Market Research.":
                     if rationale_justification:
-                        para.insert_paragraph_before(rationale_justification)
+                        para.insert_paragraph_before(_in_word(rationale_justification))
                         para.insert_paragraph_before("")
                         logger.info(f"Added justification paragraph for rationale type {rationale_type}")
                     break
@@ -2094,7 +2130,10 @@ class NOAAFormFiller:
         is put in as what it is. Text that begins with "=" stays text: the
         spreadsheet would otherwise take it as a formula of its writer's, to
         work out on the machine of whoever opens the estimate. The formulas
-        of the sheet itself are not set through here.
+        of the sheet itself are not set through here. A control character
+        that a spreadsheet cannot hold is one space, as the application
+        takes a pasted one everywhere: the cell would otherwise take
+        nothing and keep the template's own words.
         """
         def put(cell) -> None:
             cell.value = value
@@ -2102,7 +2141,9 @@ class NOAAFormFiller:
                 cell.data_type = "s"
 
         try:
-            from openpyxl.cell.cell import MergedCell
+            from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, MergedCell
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub(" ", value)
             cell = sheet[cell_ref]
             if isinstance(cell, MergedCell):
                 for merged_range in sheet.merged_cells.ranges:
