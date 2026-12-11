@@ -201,19 +201,23 @@ def parse_entities(payload: object) -> list[SamEntity]:
     return [entity for entity in (_entity(record, SamEntity) for record in records or []) if entity is not None]
 
 
+RepresentationCount = Literal["all", "more", "miscounted", "uncounted"]
+
+
 @dataclass(frozen=True)
 class RepresentationsRead:
     """One search of the representation lookup: what was read, and whether that is all SAM holds.
 
     ``unread`` when a record SAM sent could not be read as a registration.
     ``count`` is "all" when SAM's ``totalRecords`` is the number of records
-    it sent, "more" when it is greater, and "uncounted" when it is missing,
-    no count (a whole number, zero or more) or less than the records sent:
-    a count that contradicts what came with it counts nothing.
+    it sent, "more" when it is greater, "miscounted" when it is less (a
+    count that contradicts what came with it counts nothing), and
+    "uncounted" when it is missing or no count (a whole number, zero or
+    more).
     """
     entities: list[SamRepresentation]
     unread: bool
-    count: Literal["all", "more", "uncounted"]
+    count: RepresentationCount
 
 
 def read_representations(payload: object) -> RepresentationsRead:
@@ -228,9 +232,9 @@ def read_representations(payload: object) -> RepresentationsRead:
         raise SamError(UNREACHABLE)
     total = payload.get("totalRecords")
     if isinstance(total, bool) or not isinstance(total, int) or total < 0:
-        count: Literal["all", "more", "uncounted"] = "uncounted"
+        count: RepresentationCount = "uncounted"
     else:
-        count = "more" if total > len(records) else "all" if total == len(records) else "uncounted"
+        count = "more" if total > len(records) else "all" if total == len(records) else "miscounted"
     read = [_entity(record, SamRepresentation, _representation) for record in records]
     entities = [entity for entity in read if entity is not None]
     return RepresentationsRead(entities, len(entities) < len(records), count)
@@ -270,14 +274,15 @@ def match_representation(name: str, searches: list[RepresentationsRead]) -> SamR
     """As ``match``, by the same rule, for registrations read with their representations.
 
     The rule is put only to a reading known to be whole: when SAM holds
-    more than it sent for either search, gave no count for one, or sent a
-    record that could not be read, that is the finding, and it has no
-    candidates, for one that was not read may be the vendor's as well.
-    Two records with one identifier that do not say the same are not read
+    more than it sent for either search, gave no count for one or a count
+    below what it sent, or sent a record that could not be read, that is
+    the finding, and it has no candidates, for one that was not read may be
+    the vendor's as well. Two records with one identifier that do not say
+    the same are a finding of their own ("conflicting"), without candidates
     either: which of them is the registration is not known, and the rule
     would keep the last and drop the other without a word.
     """
-    for incomplete in ("more", "uncounted"):
+    for incomplete in ("more", "uncounted", "miscounted"):
         if any(search.count == incomplete for search in searches):
             return SamRepresentationFinding(match=incomplete)
     if any(search.unread for search in searches):
@@ -285,7 +290,7 @@ def match_representation(name: str, searches: list[RepresentationsRead]) -> SamR
     entities = [entity for search in searches for entity in search.entities]
     first: dict[str, SamRepresentation] = {}
     if any(first.setdefault(entity.uei, entity) != entity for entity in entities):
-        return SamRepresentationFinding(match="unread")
+        return SamRepresentationFinding(match="conflicting")
     found, candidates = _decide(name, entities)
     return SamRepresentationFinding(match=found, candidates=candidates)
 

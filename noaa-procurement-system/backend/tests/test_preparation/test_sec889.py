@@ -11,13 +11,14 @@ import logging
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import httpx
 import pytest
 
 import app.main  # noqa: F401  (the application's own logging levels: see the test of what is logged)
 from app.config import get_settings
-from app.models.sourcing import SamRepresentation, SamRepresentationFinding
+from app.models.sourcing import SamRepresentation, SamRepresentationFinding, SamRepresentationMatch
 from app.preparation import runner, store, vendor
 from app.preparation.models import Preparation, now_iso
 from app.sourcing import sam
@@ -411,6 +412,13 @@ async def test_anything_but_one_exact_match_is_said_and_nothing_is_ticked(
     assert outcomes(prep)["sec889"] == "no_answer"
 
 
+def test_every_finding_the_lookup_can_give_has_a_sentence_of_its_own() -> None:
+    found = set(get_args(SamRepresentationMatch)) - {"registered"}
+    assert found == {"ambiguous", "not_found", "more", "uncounted", "miscounted", "unread", "conflicting"}
+    assert found <= set(runner.SEC889_WHY)
+    assert len({runner.SEC889_WHY[match] for match in found}) == len(found)
+
+
 def nothing_of_a_registration(prep: Preparation) -> None:
     assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
     assert "sec889" not in prep.result["reasons"]
@@ -468,14 +476,21 @@ async def test_no_count_at_all_for_the_trading_names_is_said_and_nothing_is_tick
 
 
 
-async def test_a_count_of_none_beside_a_record_is_no_count_and_nothing_is_ticked(
-        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    """A count that contradicts what was sent does not say that everything was sent."""
+@pytest.mark.parametrize(("total", "sent"), [(0, [record("Acme LLC", UEI)]),
+                                             (1, [record("Acme LLC", UEI), record("Acme Parts LLC", "ACMEPARTS001")])],
+                         ids=["none beside one record", "one beside two records"])
+async def test_a_count_below_the_entries_sent_is_said_as_that_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        total: int, sent: list[dict]) -> None:
+    """A count that contradicts what was sent does not say that everything was sent; and it is a count that was given."""
     one_vendor(preparing)
-    sam_answering(monkeypatch, {"totalRecords": 0, "entityData": [record("Acme LLC", UEI)]})
+    sam_answering(monkeypatch, {"totalRecords": total, "entityData": sent})
     prep = await run(ready_to_run)
-    assert said_of_sam(prep) == [not_read(runner.SEC889_WHY["uncounted"])]
+    assert said_of_sam(prep) == [not_read(
+        "SAM.gov gave a count of the registrations it holds under that name or a similar one that is smaller than "
+        "the number of entries it sent the agent, so the agent cannot tell whether it was sent them all, and none "
+        "could be taken as the vendor's with certainty")]
+    assert "gave no count that could be read" not in said_of_sam(prep)[0]
     nothing_of_a_registration(prep)
     assert outcomes(prep)["sec889"] == "no_answer"
 
@@ -488,9 +503,15 @@ async def test_an_excluded_record_beside_a_clean_one_of_the_same_identifier_is_n
     sent = [record("Acme LLC", UEI, excluded="Y", far=answers("Yes", "Yes")), record("Acme LLC", UEI)]
     Sam(monkeypatch, sent if first else sent[::-1])
     prep = await run(ready_to_run)
-    assert said_of_sam(prep) == [not_read(runner.SEC889_WHY["unread"])]
+    assert said_of_sam(prep) == [not_read(
+        "SAM.gov sent two or more entries with the same Unique Entity ID under that name that do not say the same, "
+        "so the agent cannot tell which of them is the registration, and none could be taken as the vendor's with "
+        "certainty")]
+    assert "could not be read as registrations" not in said_of_sam(prep)[0]
     nothing_of_a_registration(prep)
     assert outcomes(prep)["sec889"] == "no_answer"
+
+
 @pytest.mark.parametrize("unreadable", unreadable_records(),
                          ids=["a number for a date", "no identifier", "no name", "no registration", "text", "nothing"])
 async def test_a_record_beside_the_match_that_cannot_be_read_is_said_and_nothing_is_ticked(

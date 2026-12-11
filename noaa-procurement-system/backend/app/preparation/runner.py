@@ -258,8 +258,16 @@ SEC889_WHY = {
     "uncounted": ("SAM.gov gave no count that could be read of the registrations it holds under that name or a "
                   "similar one, so the agent cannot tell whether it was sent them all, and none could be taken as "
                   "the vendor's with certainty"),
+    # A count was given and read, and it is below what came with it: not "no count".
+    "miscounted": ("SAM.gov gave a count of the registrations it holds under that name or a similar one that is "
+                   "smaller than the number of entries it sent the agent, so the agent cannot tell whether it was "
+                   "sent them all, and none could be taken as the vendor's with certainty"),
     "unread": ("one or more of the entries SAM.gov sent for that name could not be read as registrations, so none "
                "could be taken as the vendor's with certainty"),
+    # Each was read; they are of one identifier and differ.
+    "conflicting": ("SAM.gov sent two or more entries with the same Unique Entity ID under that name that do not say "
+                    "the same, so the agent cannot tell which of them is the registration, and none could be taken "
+                    "as the vendor's with certainty"),
     "unreadable": "the one registration SAM.gov returned under that name could not be read",
     "no_answers": ("the one active registration under that name, {legal} (UEI {uei}), holds no answer to "
                    "FAR 52.204-26 that could be read"),

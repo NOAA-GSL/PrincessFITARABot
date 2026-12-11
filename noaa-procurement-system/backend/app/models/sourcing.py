@@ -8,9 +8,12 @@ from app.models.text import TextBody
 
 SamMatch = Literal["registered", "ambiguous", "not_found"]
 # What the lookup of a representation can also find: SAM holds more registrations than it sent
-# ("more"), it gave no count of them to tell by ("uncounted"), or something it sent among them
-# could not be read ("unread"). In none of them is one registration known to be the only one.
-SamRepresentationMatch = Literal["registered", "ambiguous", "not_found", "more", "uncounted", "unread"]
+# ("more"), it gave no count of them to tell by ("uncounted"), it gave a count smaller than the
+# number of entries it sent ("miscounted"), something it sent among them could not be read
+# ("unread"), or two entries with one identifier do not say the same ("conflicting"). In none of
+# them is one registration known to be the only one.
+SamRepresentationMatch = Literal["registered", "ambiguous", "not_found", "more", "uncounted", "miscounted", "unread",
+                                 "conflicting"]
 
 
 class SamEntity(BaseModel):
@@ -51,7 +54,8 @@ class SamRepresentationFinding(BaseModel):
 
     "registered" is given only when SAM's own count says that everything it
     holds under the name was sent, and all of it could be read. There are
-    no candidates for "more", "uncounted" and "unread".
+    no candidates for "more", "uncounted", "miscounted", "unread" and
+    "conflicting".
     """
     match: SamRepresentationMatch
     candidates: list[SamRepresentation] = Field(default_factory=list)
