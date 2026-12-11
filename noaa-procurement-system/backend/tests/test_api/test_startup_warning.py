@@ -38,7 +38,9 @@ def _token_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]
     return [r for r in caplog.records if "SERVICE_API_TOKEN" in r.getMessage()]
 
 
-@pytest.mark.parametrize("setting", ["hunter2-is-too-short", "  hunter2-is-too-short\n", "x", "z" * 31])
+# No token here is a letter or a word that a startup message of another kind could hold: the
+# test looks for the token in everything logged, and the defaults in use decide what else is said.
+@pytest.mark.parametrize("setting", ["hunter2-is-too-short", "  hunter2-is-too-short\n", "Zq7", "z" * 31])
 def test_a_warning_when_the_service_token_is_too_short_to_use(
     temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, setting: str
 ) -> None:
