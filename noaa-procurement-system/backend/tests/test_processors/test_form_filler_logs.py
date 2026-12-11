@@ -135,3 +135,25 @@ def test_a_cell_that_cannot_be_set_is_logged_by_the_type_of_the_error_and_the_ce
     said = [record.getMessage() for record in caplog.records if "Could not set cell" in record.getMessage()]
     assert said == ["Could not set cell C6 (ValueError)"]
     assert "zqxj" not in caplog.text and sheet["C6"].value is None
+
+
+def test_the_it_compliance_checklist_is_logged_without_the_signer_s_name_and_without_the_amount(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture, example_defaults: Path) -> None:
+    """The line said "CISO=<name>" and "total_with_fee=$...": a person's name and what the purchase costs."""
+    import json
+
+    from app import defaults
+    settings = json.loads(example_defaults.read_text())
+    settings["contacts"]["isso"]["name"] = "Ignatius Wolfram"
+    settings["contacts"]["itso"]["name"] = "Hortensia Quill"
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    form = NOAAFormFiller({"requisition_number": "REQ-1", "procurement_name": "Printer", "estimated_value": "4321.99",
+                           "is_it_purchase": True}, tmp_path / "out", TEMPLATES)
+    with caplog.at_level(logging.DEBUG):
+        made = form.fill_it_compliance_checklist()
+    assert made is not None
+    assert "Created IT Compliance Checklist: " in caplog.text
+    for unsaid in ("Wolfram", "Quill", "CISO=", "4321", "4,321", "4,451", "total_with_fee"):
+        assert unsaid not in caplog.text, unsaid
+

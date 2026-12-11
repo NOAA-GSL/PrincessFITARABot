@@ -1980,11 +1980,8 @@ class NOAAFormFiller:
 
             fillpdfs.write_fillable_pdf(str(template), str(output), text_fields)
             self._set_radio_buttons(output, radio_choices)
-            logger.info(
-                f"Created IT Compliance Checklist: {output} "
-                f"(IT={is_it}, total_with_fee=${total_with_fee:,.2f}, "
-                f"CISO={ciso_contact.get('name', '')})"
-            )
+            # Not the signer's name, nor the amount: a log is read by others than the package is.
+            logger.info(f"Created IT Compliance Checklist: {output} (IT={is_it})")
             return output
 
         except Exception as e:
