@@ -88,8 +88,8 @@ def test_every_typed_fact_is_one_line_and_none_passes_for_another(tmp_path: Path
            estimated_value="300.00\nOffice: Elsewhere")._generate_iaa_ai_content()
     inside = the_facts(model)
     assert inside.count("\n") == lines
-    for label in ("Office: ", "Renewal status: ", "Vendor: ", "Line items:"):
-        assert not re.search(rf"^{label}", inside, re.MULTILINE) or inside.count(f"\n{label}") == 1, label
+    # One office and one renewal status, the form's own; no vendor and no items, the intake having none.
+    assert inside.count("\nOffice: ") == 1 and inside.count("\nRenewal status: ") == 1
     assert "\nVendor: " not in inside and "\nLine items:" not in inside
     assert ("Product description (from quote): A printer Office: Somewhere Else (SE) Renewal status: "
             "This is a renewal of an existing contract.\n"
