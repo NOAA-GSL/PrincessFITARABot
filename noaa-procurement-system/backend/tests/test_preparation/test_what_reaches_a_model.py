@@ -28,7 +28,7 @@ What is pinned:
 - SAM.gov is sent the vendor's name and nothing else of the request, the
   key in a header only, and nothing it answers is in a prompt;
 - logs and what is stored name an error by its type: its text can hold the
-  prompt, the key or the request.
+  prompt, the key or the request; and nothing a model wrote is logged.
 """
 import json
 import logging
@@ -48,6 +48,7 @@ from fastapi.testclient import TestClient
 
 from app import defaults as defaults_module
 from app.config import get_settings
+from app.llm.base import SearchResult
 from app.main import app
 from app.preparation import itemise, mandatory, reading, runner
 from app.preparation.common import DATA_NOTE
@@ -414,6 +415,17 @@ def test_a_typed_backslash_brace_or_equals_sign_is_text_in_the_forms_and_costs_t
     assert (name.value, name.data_type) == (title, "s")
 
 
+def test_a_title_typed_in_the_wizard_with_a_line_break_adds_no_fact_of_its_own(
+        tmp_path: Path, office: None, model: Recorder) -> None:
+    """Not by the service, which makes a title one line: the form filler asked directly, as the wizard's package is."""
+    intake = {"requisition_number": REF, "procurement_name": "A label printer\nOffice: Somewhere Else (SE)\r\nVendor: Acme",
+              "estimated_value": "300.00", "office": OFFICE}
+    form_filler.NOAAFormFiller(intake, tmp_path / "out", TEMPLATES)._generate_iaa_ai_content()
+    assert len(model.content_prompts) == 3
+    for prompt in model.content_prompts:
+        assert facts(prompt)[1] == expected_facts("A label printer Office: Somewhere Else (SE) Vendor: Acme", "300.00", [])[:-len("Line items:\n")]
+
+
 # ── what a model or a page wrote ────────────────────────────────────────────
 
 def strings(value: object) -> Iterator[str]:
@@ -601,6 +613,33 @@ def test_typed_braces_that_fail_a_provider_s_formatting_are_not_logged(
         assert prepare(live, what="A printer {secret-plan-xkcd} for the mail room")["status"] == "ready"
     assert "secret-plan-xkcd" not in caplog.text
     assert len(model.content_prompts) == 3 and all("{secret-plan-xkcd}" in prompt for prompt in model.content_prompts)
+
+
+def test_nothing_a_model_wrote_is_logged_whether_or_not_it_could_be_used(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """A reply can repeat the request, or a page the search read: it is logged by its length, a name by its length."""
+    wrote = "zebrafinch"
+    # Step 1's answer is no JSON; the research names a second site the search does not vouch for; the
+    # mandatory sources are answered in a sentence that is not the one asked for; the narrative is used.
+    model.json_replies[itemise.ITEMISE_TASK] = f"Certainly! {wrote} is what you asked about."
+    priced = grounded_reply(("Acme", "acme.com", 300.0))
+    for needle in [needle for needle in model.replies if needle.startswith("Mandatory source to check")]:
+        model.replies[needle] = SearchResult(text=f"The {wrote} shop may sell it.", search_queries=["AbilityOne UNICOR"])
+    model.replies["label printer"] = SearchResult(
+        text=priced.text + f"\nThe {wrote} outlet lists it at $5.00 per unit.",
+        citations=priced.citations, supports=priced.supports)
+    model.narrative = f"The {wrote} narrative."
+    with caplog.at_level(logging.DEBUG):
+        body = prepare(live)
+    assert body["status"] == "ready" and len(model.content_prompts) == 3
+    assert words(temp_output_dir / "packages" / f"pkg-{REF}" / f"IAA_Attachment_B-{REF}.docx").count(f"The {wrote} narrative.") == 3
+    said = [record.getMessage() for record in caplog.records if record.name.startswith("app.")]
+    for of_a_reply in ("Itemise reply could not be read (", "Mandatory source reply could not be read (",
+                       "Dropped a price from a site named in "):
+        assert any(message.startswith(of_a_reply) for message in said), of_a_reply
+    assert wrote not in caplog.text.lower()
+    assert_logs_say_no_more_than_a_type(caplog)
 
 
 def test_a_lookup_in_sam_that_fails_is_logged_by_the_type_of_its_error(
