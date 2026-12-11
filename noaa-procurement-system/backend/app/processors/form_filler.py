@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 # The wait for the narratives of one IAA Attachment B from the model, all its sections together;
 # a section not come by then, or not yet asked for, takes the templated one.
 NARRATIVE_WAIT_SECONDS: float = 75
+# With less than this left of that wait a section is not asked for: a call begun then would
+# seldom come back in the time, and one that does not is paid for and thrown away.
+NARRATIVE_FLOOR_SECONDS: float = 2
 # The facts a narrative is written from stand between two markers in its prompt. Some were typed
 # by a person and some read from a vendor's quote: the prompt says that they are data, and none
 # of them may hold a marker, which would end the facts where its writer chose.
@@ -1043,8 +1046,8 @@ class NOAAFormFiller:
         waited_out = False
         for section, prompt in prompts.items():
             left = deadline - time.monotonic()
-            if waited_out or left <= 0:
-                logger.warning(f"IAA Attachment B: '{section}' not asked for, the wait for the form's narratives being spent, using fallback")
+            if waited_out or left <= 0 or left < NARRATIVE_FLOOR_SECONDS:
+                logger.warning(f"IAA Attachment B: '{section}' not asked for, the wait for the form's narratives being spent or nearly so, using fallback")
                 result[section] = fallbacks[section]
                 continue
             try:

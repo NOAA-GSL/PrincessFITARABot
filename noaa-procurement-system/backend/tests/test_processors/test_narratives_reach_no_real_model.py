@@ -10,6 +10,7 @@ import io
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -115,6 +116,7 @@ def test_a_narrative_call_that_never_comes_back_leaves_no_thread_the_process_wou
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: Stalled())
     monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(form_filler, "NARRATIVE_FLOOR_SECONDS", 0)      # the wait here stands for the 75 s
     before = set(threading.enumerate())
     try:
         began = time.monotonic()
@@ -174,6 +176,7 @@ def test_a_form_has_one_wait_for_all_its_narratives_however_each_call_ends(
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: StalledThenEndedByItsOwnLimit())
     monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", wait)
+    monkeypatch.setattr(form_filler, "NARRATIVE_FLOOR_SECONDS", 0)      # the wait here stands for the 75 s
     before = set(threading.enumerate())
     try:
         began = time.monotonic()
@@ -202,6 +205,7 @@ def test_no_narrative_is_asked_for_once_the_form_s_wait_is_spent(
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: SpendsTheWait())
     monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 0.6)
+    monkeypatch.setattr(form_filler, "NARRATIVE_FLOOR_SECONDS", 0)      # the wait here stands for the 75 s
     before = set(threading.enumerate())
     try:
         content = _filler(tmp_path)._generate_iaa_ai_content()
@@ -211,6 +215,67 @@ def test_no_narrative_is_asked_for_once_the_form_s_wait_is_spent(
     finally:
         for thread in set(threading.enumerate()) - before:
             thread.join(10)
+
+
+def test_a_narrative_is_not_asked_for_when_less_than_the_floor_is_left_of_the_form_s_wait(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call begun with a moment left cannot come back in it: it would cost a model call and give nothing."""
+    assert form_filler.NARRATIVE_FLOOR_SECONDS == 2
+    calls: list[str] = []
+
+    class TakesAWhile:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(prompt)
+            time.sleep(0.4)
+            return "Narrative."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: TakesAWhile())
+    monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 2.3)
+    content = _filler(tmp_path)._generate_iaa_ai_content()
+    # The first has the whole wait; the second would begin with 1.9 s left, under the floor: not asked, nor the third.
+    assert len(calls) == 1 and content["description"] == "Narrative."
+    assert "Narrative." not in (content["purpose_mission"], content["impact"])
+    assert all(text.strip() for text in content.values())
+
+
+def test_a_narrative_is_asked_for_with_exactly_the_floor_left_and_not_with_less(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    clock = iter([100.0, 100.0, 173.0, 173.0 + 1e-6])       # the wait begins; 75, then 2, then just under 2 are left
+
+    class Fake:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(prompt)
+            return "Narrative."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: Fake())
+    # The form's own clock only: the event loop and the threads of the call keep the real one.
+    monkeypatch.setattr(form_filler, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    content = _filler(tmp_path)._generate_iaa_ai_content()
+    assert len(calls) == 2
+    assert (content["description"], content["purpose_mission"]) == ("Narrative.", "Narrative.")
+    assert content["impact"] != "Narrative." and content["impact"].strip()
+
+
+@pytest.mark.parametrize("left", [0.0, -0.001, -30.0], ids=["nothing", "just past", "long past"])
+def test_no_narrative_is_asked_for_with_nothing_left_of_the_wait_even_without_a_floor(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch, left: float) -> None:
+    """With the floor at nothing, a section that would begin with nothing left is still not asked for."""
+    calls: list[str] = []
+    clock = iter([100.0] + [100.0 + 75 - left] * 3)
+
+    class Fake:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(prompt)
+            return "Narrative."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: Fake())
+    monkeypatch.setattr(form_filler, "NARRATIVE_FLOOR_SECONDS", 0)
+    # The form's own clock only: the event loop and the threads of the call keep the real one.
+    monkeypatch.setattr(form_filler, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    content = _filler(tmp_path)._generate_iaa_ai_content()
+    assert calls == [] and set(content) == {"description", "purpose_mission", "impact"}
+    assert "Narrative." not in content.values() and all(text.strip() for text in content.values())
 
 
 def test_a_narrative_call_that_fails_leaves_no_thread_behind(tmp_path: Path, example_defaults: Path,
