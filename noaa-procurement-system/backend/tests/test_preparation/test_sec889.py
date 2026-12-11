@@ -993,6 +993,9 @@ def on_a_marketplace(site: str) -> str:
     ("Alibaba", "alibaba.com", "Alibaba Inc"), ("Temu", "temu.com", "Temu LLC"),
     ("Amazon", "amazon.co.uk", "Amazon LLC"), ("Amazon", "amazon.de", "Amazon LLC"),
     ("Amazon", "amazon.com.mx", "Amazon LLC"), ("eBay", "ebay.co.uk", "eBay Inc."),
+    ("AliExpress", "aliexpress.us", "AliExpress LLC"), ("Walmart", "walmart.ca", "Walmart Inc."),
+    ("Walmart", "walmart.com.mx", "Walmart Inc."), ("Newegg", "newegg.ca", "Newegg Inc."),
+    ("eBay", "ebay.com.tw", "eBay Inc."), ("eBay", "ebay.vn", "eBay Inc."), ("eBay", "ebay.co.th", "eBay Inc."),
 ])
 async def test_a_source_on_a_marketplace_is_not_looked_up_by_the_marketplace_s_name(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
@@ -1111,14 +1114,108 @@ def test_every_platform_that_hosts_others_sites_is_one_whose_subdomains_are_not_
         assert vendor.shared_platform(f"https://not{platform}/item") is None
 
 
-async def test_a_platform_s_own_site_is_looked_up_like_any_vendor_s(
-        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    """squarespace.com is Squarespace's own; only what stands left of it is another party's."""
-    one_vendor(preparing, name="Squarespace", site="squarespace.com")
-    looked = Sam(monkeypatch, [record("Squarespace LLC", UEI, website="squarespace.com")])
+def no_name(site: str) -> str:
+    return ("The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent has the "
+            f"vendor's website ({site}) but no company name for it that it relies on. The cardholder must get it "
+            "from the vendor.")
+
+
+def not_looked_up(prep: Preparation, looked: Sam, said: str) -> None:
+    assert looked.seen == []
+    assert said_of_sam(prep) == [said]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [] and outcomes(prep)["sec889"] == "skipped"
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
+
+
+@pytest.mark.parametrize(("name", "site", "registered"), [
+    ("Squarespace", "squarespace.com", "Squarespace LLC"), ("Web", "web.app", "Web LLC"),
+    ("Pages", "pages.dev", "Pages Inc."), ("GitHub", "github.io", "GitHub, Inc."),
+    ("Wordpress", "wordpress.com", "WordPress LLC"),
+])
+async def test_a_platform_s_own_address_is_not_looked_up_under_the_word_it_is_made_of(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        name: str, site: str, registered: str) -> None:
+    """ "Web" for web.app and "Pages" for pages.dev name nobody; a clean registration of that name is nobody's here."""
+    one_vendor(preparing, name=name, site=site)
+    looked = Sam(monkeypatch, [record(registered, UEI, website=f"https://{site}")])
     prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == f"https://{site}/"
+    not_looked_up(prep, looked, no_name(site))
+
+
+def test_no_platform_that_hosts_others_sites_is_itself_looked_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    for platform in sorted(vendor.SHARED_SITES - set(vendor.THIRD_PARTY_SITES)):
+        name = platform.split(".")[0].capitalize()
+        row = vendor.PriceRow(key=f"site:{platform}", source=f"{name} ({platform})", type="Open market",
+                              link=f"https://{platform}/item", name=name, name_shown=True, site=platform)
+        hand = _looked_up_by_hand(tmp_path, row)
+        assert hand.flags == [{"kind": "note", "text": no_name(platform)}] and hand.answers == {}
+    assert looked.seen == []
+
+
+@pytest.mark.parametrize(("name", "site", "registered"), [
+    ("Vercel", "acme-labels.vercel.app", "Vercel Inc."),        # platforms that are on no list
+    ("Webflow", "acme-labels.webflow.io", "Webflow, Inc."),
+    ("Firebaseapp", "acme.firebaseapp.com", "Firebaseapp LLC"),
+    ("Google", "sites.google.com", "Google LLC"),               # pages of other parties under one address
+    ("Dell", "shop.dell.com", "Dell Inc."),                     # the cost of the rule: a vendor's own subdomain
+    ("Acme", "store.acme.com.au", "Acme LLC"),
+])
+async def test_a_source_at_a_subdomain_is_not_looked_up_under_the_name_of_the_site_above_it(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        name: str, site: str, registered: str) -> None:
+    """Only the first label of a site may bear the name: who holds a subdomain is not told by the site above it.
+
+    Each of these was looked up, and with one clean registration of the name ticked.
+    """
+    one_vendor(preparing, name=name, site=site)
+    above = site.split(".", 1)[1]
+    looked = Sam(monkeypatch, [record(registered, UEI, website=f"https://www.{above}")])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == f"https://{site}/"
+    assert prep.result["answers"]["third_party"] == "No"
+    not_looked_up(prep, looked, no_name(site))
+
+
+@pytest.mark.parametrize(("name", "site", "kept"), [
+    ("Dell", "dell.com", "dell.com"), ("Dell", "www.dell.com", "dell.com"), ("Acme", "acme.com.au", "acme.com.au"),
+    ("Acme", "www.acme.co.uk", "acme.co.uk"), ("B&H Photo", "bhphoto.com", "bhphoto.com"),
+])
+async def test_a_source_on_the_site_its_name_is_registered_under_is_looked_up_with_or_without_www(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        name: str, site: str, kept: str) -> None:
+    one_vendor(preparing, name=name, site=site)
+    looked = Sam(monkeypatch, [record(f"{name} LLC", UEI, website=f"http://www.{kept}")])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == f"https://{kept}/"
     assert len(looked.seen) == 2 and prep.result["answers"]["sec889"] == "Yes"
+
+
+@pytest.mark.parametrize(("site", "own"), [
+    ("dell.com", True), ("www.dell.com", True), ("acme.com.au", True), ("www.acme.co.uk", True),
+    ("shop.dell.com", False), ("www.shop.dell.com", False), ("sites.google.com", False), ("a.b.acme.com", False),
+    ("store.acme.com.au", False), ("acme-labels.vercel.app", False), ("co.uk", False), ("com", False), ("", False),
+    ("www.com", False),
+])
+def test_a_site_is_its_name_s_own_only_when_its_first_label_is_the_one_it_is_registered_under(
+        site: str, own: bool) -> None:
+    assert vendor.own_site(site) is own
+
+
+async def test_a_row_given_with_www_or_without_a_site_by_hand(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row never has "www." in its site, nor is one without a site suggested; neither is taken on trust."""
+    looked = Sam(monkeypatch, [record("Dell LLC", UEI, website="dell.com")])
+    shown = {"key": "site:dell.com", "source": "Dell", "type": "Open market", "name": "Dell", "name_shown": True}
+    hand = runner._Run(ready_to_run, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+    assert await runner._sec889_lookup(hand, vendor.PriceRow(site="www.dell.com", link="", **shown)) == "ok"
+    assert len(looked.seen) == 2 and hand.answers == {"sec889": "Yes"}
+    assert hand.reasons["sec889"].endswith("its website in SAM.gov, dell.com, is the site of the suggested source.")
+    hand = runner._Run(ready_to_run, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+    assert await runner._sec889_lookup(hand, vendor.PriceRow(site=None, link="", **shown)) == "skipped"
+    assert len(looked.seen) == 2 and hand.answers == {} and hand.flags == []
 
 
 async def test_a_purchase_that_is_not_it_is_looked_up_all_the_same(

@@ -83,6 +83,10 @@ THIRD_PARTY_SITES = {
     "aliexpress.com": "AliExpress",
     "alibaba.com": "Alibaba",
     "temu.com": "Temu",
+    "aliexpress.us": "AliExpress",
+    "walmart.ca": "Walmart",
+    "walmart.com.mx": "Walmart",
+    "newegg.ca": "Newegg",
 }
 # Marketplaces with a site of their own in other countries, by the label the
 # site is registered under and what stands right of it: "amazon.co.uk" and
@@ -97,7 +101,7 @@ THIRD_PARTY_COUNTRY_SITES = {
     })),
     "ebay": ("eBay", frozenset({
         "co.uk", "de", "fr", "it", "es", "ca", "com.au", "at", "ch", "ie", "nl", "pl", "be", "com.hk", "com.sg",
-        "com.my", "ph",
+        "com.my", "ph", "com.tw", "vn", "co.th",
     })),
 }
 
@@ -219,6 +223,20 @@ def _bears(site: str, name: str) -> bool:
     label = _own_label(site)
     return (len(compact) >= _MIN_NAME and label not in _NEVER_A_NAME
             and label.replace("-", "") == compact)
+
+
+def own_site(site: str) -> bool:
+    """Whether ``site`` is the site its name is registered under, and no subdomain of it.
+
+    Its first label is the one it is registered under (_own_label):
+    "dell.com", "www.dell.com" and "acme.com.au" are, "shop.dell.com",
+    "sites.google.com" and "acme-labels.vercel.app" are not, for who holds
+    a subdomain is not told by the site above it. Nor is an address that is
+    only "co.uk" or the like.
+    """
+    site = site.removeprefix("www.")
+    label = _own_label(site)
+    return bool(label) and label not in _NEVER_A_NAME and site.split(".")[0] == label
 
 
 def _shows_name(name: str, site: str | None, rule: bool = False) -> bool:

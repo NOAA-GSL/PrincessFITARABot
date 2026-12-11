@@ -1043,7 +1043,9 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     the check or the research gave it, and never that of a source on a
     marketplace's or payment processor's site, where the seller is another
     than the company the site is named for, nor that of a source at a
-    subdomain of a platform that hosts other parties' sites. That the name
+    subdomain of a platform that hosts other parties' sites; and only for
+    a source on the site the name is registered under (``vendor.own_site``),
+    never at a subdomain of it, nor at a platform's own address. That the name
     is shown does not make the registration found under it the vendor's;
     see ``_sec889_found``. Nothing is sent by a run that is no longer the
     preparation's own (``_Superseded`` is raised), nor once the application
@@ -1060,9 +1062,10 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     expiring = sam.key_expiry() if client is not None else None
     if expiring:
         run.note((SAM_KEY_EXPIRED if expiring.past else SAM_KEY_EXPIRING).format(day=expiring.day.isoformat()))
-    if chosen is None:
+    if chosen is None or not chosen.site:
+        # No vendor, or (which vendor.choose never suggests) a source without a website: nothing to say.
         return SKIPPED
-    site = chosen.site or ""
+    site = chosen.site.removeprefix("www.")
     if chosen.rule_key is not None or any(mandatory.is_source_site(rule, site) for rule in mandatory.RULES):
         # "GSA Advantage", "AbilityOne", "UNICOR": what the source is called, by the check or by
         # the research, is not who sells there, and a company may be registered under that name.
@@ -1079,7 +1082,11 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
         if platform:
             run.note(SEC889_ON_A_SHARED_PLATFORM.format(site=platform))
             return SKIPPED
-    name = chosen.name if chosen.name_shown else ""
+    # A name is the site's only on the site it is registered under: a subdomain is whoever's the holder of
+    # the site says it is ("acme-labels.vercel.app", "sites.google.com"), and a platform's own address
+    # ("web.app", "pages.dev") is made of a word that names nobody.
+    named = vendor.own_site(site) and site not in vendor.SHARED_SITES
+    name = chosen.name if named and chosen.name_shown else ""
     if not sam.normalise(name):
         run.note(SEC889_NO_NAME.format(site=site))
         return SKIPPED
