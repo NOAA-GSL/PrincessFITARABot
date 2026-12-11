@@ -690,11 +690,19 @@ never the text of either, since an error's text can repeat a prompt, a key
 or an address. A step's stored outcome is `ok`, `no_answer`, `skipped` or
 `error:` and the type. The HTTP client's own loggers (`httpx`, `httpcore`)
 log warnings only, for every user of it in the application, so no request
-line, and with it no vendor's name sent to SAM.gov, is in the log. Not held
-to this: the form filler's "Failed to fill ..." lines (errors of files, Word
-and PDF handling) and the warnings that a provider could not be started log
-the error's text. The service API logs neither the token nor a request body
-nor an owner's address: a reference, and errors by their type.
+line, and with it no vendor's name sent to SAM.gov, is in the log. The form
+filler's "Failed to fill ..." lines (errors of files, Word and PDF
+handling), the warnings that a provider could not be started and the
+providers' own lines about a refusal or a reply they could not read are held
+to this as well. One helper says what a log may say of an error
+(`app/log_detail.py`): its type; for an error of the operating system also
+its number and the system's own words for that number (a full disk reads
+`OSError, errno 28: No space left on device`), never the name of a file; for
+a validation error the place and the kind of each fault, never the value
+that was refused. The record of a package whose generation failed keeps the
+type alone; what more can be said of the cause is in the log. The service
+API logs neither the token nor a request body nor an owner's address: a
+reference, and errors by their type.
 
 On disk, `preparations/prep-<reference>.json` under the output directory
 holds the request as it was received (the owner's address and the return
@@ -919,9 +927,14 @@ at least 32 characters.
 
 - Set `SERVICE_REFERENCE_PREFIX=PROC-`: the GSL workflow app's references
   begin so, and the wizard then leaves those numbers to it.
-- The Kubernetes templates under `noaa-procurement-system/k8s/` name
-  `SAM_API_KEY` and none of the service or preparation settings: add
-  `SERVICE_API_TOKEN` to the secret and the others to the config map.
+- The Kubernetes templates under `noaa-procurement-system/k8s/` name these
+  settings, each commented out with its default or an example: uncomment
+  `SERVICE_API_TOKEN` in your copy of `secrets.example.yaml` and give it a
+  value (`SAM_API_KEY` is there too), and uncomment what you need of
+  `IDENTITY_HEADER`, `ADMIN_EMAILS`, `RETURN_URL_PREFIX`,
+  `SERVICE_REFERENCE_PREFIX`, `MICROPURCHASE_THRESHOLD`,
+  `PREPARATION_TIMEOUT_SECONDS`, `PREPARATION_MAX_ITEMS` and
+  `SAM_API_KEY_EXPIRES` in `configmap.yaml`.
 - **Two replicas.** A run lives in the process that took its request. What
   keeps two replicas apart is on disk: the preparation, and the locks around
   it, are files under `preparations/` in the output directory, so every
