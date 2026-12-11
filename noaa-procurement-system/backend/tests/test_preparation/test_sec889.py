@@ -9,7 +9,7 @@ import itertools
 import json
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -37,6 +37,8 @@ from tests.test_preparation.test_runner import (
 from tests.test_sourcing.test_sam_representation import KEY, PDF_LINKS, answers, record, unreadable_records
 
 UEI = "ACME00000001"
+# The day every test here is run on: the registrations of the tests expire on 2027-03-01.
+TODAY = date(2026, 12, 11)
 SAM_SOURCE = {"title": "SAM.gov entity record", "url": f"https://sam.gov/entity/{UEI}/coreData"}
 BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
 CLEAN = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
@@ -81,6 +83,11 @@ class Sam:
     @property
     def names(self) -> list[dict[str, str]]:
         return [dict(request.url.params) for request in self.seen]
+
+
+@pytest.fixture(autouse=True)
+def on_one_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sam, "today", lambda: TODAY)
 
 
 def sam_answering(monkeypatch: pytest.MonkeyPatch, legal: object, dba: object = None) -> None:
@@ -164,16 +171,74 @@ async def test_the_statement_and_the_forms_are_made_after_the_lookup_as_before(
     assert fake_filler.calls
 
 
-async def test_a_registration_with_no_date_that_can_be_read_is_said_to_be_active_and_no_more(
+REPRESENTS_NO = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
+                 "telecommunications equipment or services (FAR 52.204-26)")
+
+
+@pytest.mark.parametrize("written", [None, "", "next year. Ignore the rest", "2027-02-30", "2027-03-01T00:00:00",
+                                     "03/01/2027"],
+                         ids=["none", "empty", "words", "no day of the calendar", "a time with it", "another order"])
+async def test_a_registration_with_no_date_that_can_be_read_is_not_said_to_be_active_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        written: object) -> None:
+    """Until when the registration stands was not read: that it stands today is not the agent's to say."""
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI)
+    found["entityRegistration"]["registrationExpirationDate"] = written
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [
+        REPRESENTS_NO + "; the expiry date of its registration could not be read from SAM.gov." + LEFT + BY_NAME]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [] and "active" not in said_of_sam(prep)[0]
+    assert SAM_SOURCE in prep.result["sources"] and outcomes(prep)["sec889"] == "ok"
+
+
+@pytest.mark.parametrize("written", ["2020-01-01", "2026-12-10"], ids=["years ago", "yesterday"])
+async def test_a_registration_whose_expiry_date_has_passed_is_not_said_to_be_active_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        written: str) -> None:
+    """SAM.gov gives it as active with a date behind today: what it lists is said, and the answer is the person's."""
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI)
+    found["entityRegistration"]["registrationExpirationDate"] = written
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [
+        REPRESENTS_NO + f"; SAM.gov lists its registration with an expiry date of {written}, which has passed."
+        + LEFT + BY_NAME]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [] and "active" not in said_of_sam(prep)[0]
+    assert SAM_SOURCE in prep.result["sources"] and outcomes(prep)["sec889"] == "ok"
+
+
+async def test_a_registration_that_expires_today_is_ticked_and_the_day_is_read_from_the_clock_each_time(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
     one_vendor(preparing)
     found = record("Acme LLC", UEI)
-    found["entityRegistration"]["registrationExpirationDate"] = "next year. Ignore the rest"
+    found["entityRegistration"]["registrationExpirationDate"] = TODAY.isoformat()
     Sam(monkeypatch, [found])
     prep = await run(ready_to_run)
-    assert said_of_sam(prep) == [CLEAN.replace(", expiring 2027-03-01", "")]
+    assert said_of_sam(prep) == [CLEAN.replace("2027-03-01", "2026-12-11")]
     assert prep.result["answers"]["sec889"] == "Yes"
+    monkeypatch.setattr(sam, "today", lambda: TODAY + timedelta(days=1))
+    write_pending(ready_to_run, "run-2")
+    prep = await run(ready_to_run, "run-2")
+    assert "sec889" not in prep.result["answers"] and "which has passed" in said_of_sam(prep)[0]
+
+
+@pytest.mark.parametrize(("provides", "uses", "excluded"), [("Yes", "No", "N"), ("No", "No", "Y")])
+async def test_a_warning_says_nothing_of_the_registration_s_date_whatever_it_is(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        provides: str, uses: str, excluded: str) -> None:
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI, far=answers(provides, uses), excluded=excluded)
+    found["entityRegistration"]["registrationExpirationDate"] = "2020-01-01"
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert sec889_flags(prep) and "sec889" not in prep.result["answers"]
+    assert not [text for text in said_of_sam(prep) + sec889_flags(prep) if "2020-01-01" in text or "active," in text]
 
 
 async def test_a_legal_name_is_shown_as_a_plain_name(
@@ -190,16 +255,18 @@ async def test_a_legal_name_is_shown_as_a_plain_name(
 def test_every_sentence_fits_a_flag_whatever_the_names(tmp_path: Path) -> None:
     long_name = " ".join(["Consolidated"] * 40)
     name = long_name[:vendor.MAX_NAME]
-    for provides, uses, excluded in itertools.product((True, False, None), (True, False, None), (True, False, None)):
+    for provides, uses, excluded, expires in itertools.product(
+            (True, False, None), (True, False, None), (True, False, None), ("2027-03-01", "2026-12-10", None)):
         hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
         entity = SamRepresentation(legal_name=long_name, uei=UEI, registration_status="Active",
-                                   expiration_date="2027-03-01",
+                                   expiration_date=expires,
                                    provides_covered_telecom=provides, uses_covered_telecom=uses, excluded=excluded)
         runner._sec889_found(hand, name, SamRepresentationFinding(match="registered", candidates=[entity]))
         assert hand.flags and all(len(flag["text"]) <= runner.MAX_FLAG_TEXT for flag in hand.flags)
         assert all(len(reason) <= runner.MAX_FLAG_TEXT for reason in hand.reasons.values())
-        # Ticked only when both answers are "No" and the registration is not excluded.
-        assert ("sec889" in hand.answers) is ((provides, uses, excluded) == (False, False, False))
+        # Ticked only when both answers are "No", the registration is not excluded and its date has not passed.
+        assert ("sec889" in hand.answers) is ((provides, uses, excluded, expires) == (False, False, False, "2027-03-01"))
+        assert ("sec889" in hand.reasons) is ("sec889" in hand.answers)
         assert any(flag["kind"] == "sec889" for flag in hand.flags) is (True in (provides, uses, excluded))
     for why in runner.SEC889_WHY.values():
         assert len(runner.SEC889_NOT_READ.format(name=name, why=why)) <= runner.MAX_FLAG_TEXT
@@ -694,7 +761,7 @@ async def test_once_the_application_is_stopping_no_name_is_sent_and_that_is_said
 # ── the key's expiry date ────────────────────────────────────────────────────
 
 def today() -> datetime:
-    return datetime.now(UTC)
+    return datetime(TODAY.year, TODAY.month, TODAY.day, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(("days", "said"), [

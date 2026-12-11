@@ -224,7 +224,11 @@ FORMS_NOT_KNOWN = ("Whether forms generated earlier are stored could not be read
 SEC889_HEAD = "SAM.gov: {legal} (UEI {uei})"
 SEC889_REPRESENTS = (" represents that it {said} covered telecommunications equipment or services "
                      "(FAR 52.204-26)")
-SEC889_ACTIVE = "; SAM.gov lists its registration as active{until}."
+# Said with the tick, and only of a registration read just now whose expiry date is today or later.
+SEC889_ACTIVE = "; SAM.gov lists its registration as active, expiring {day}."
+# Not that it is active, nor that it is not: what SAM.gov lists, and the answer is left to the person.
+SEC889_DATE_PASSED = "; SAM.gov lists its registration with an expiry date of {day}, which has passed."
+SEC889_NO_DATE = "; the expiry date of its registration could not be read from SAM.gov."
 SEC889_ANSWER_NOT_READ = " Whether it {what} them could not be read."
 SEC889_EXCLUSION_NOT_READ = " Whether it has an active exclusion could not be read."
 SEC889_EXCLUDED = " is marked in SAM.gov as having an active exclusion."
@@ -891,15 +895,15 @@ def _not_read(run: _Run, name: str, why: str, **named: str) -> None:
     run.note(SEC889_NOT_READ.format(name=name, why=SEC889_WHY[why].format(**named)))
 
 
-def _until(entity: SamRepresentation) -> str:
-    """ ", expiring 2027-03-01" when SAM gave the day the registration expires as a date; else nothing."""
+def _expires(entity: SamRepresentation) -> date | None:
+    """The day the registration expires, when SAM gave it as a date (2027-03-01); else None."""
     written = entity.expiration_date
     if not isinstance(written, str) or not _DAY.fullmatch(written):
-        return ""
+        return None
     try:
-        return f", expiring {date.fromisoformat(written).isoformat()}"
+        return date.fromisoformat(written)
     except ValueError:
-        return ""
+        return None
 
 
 def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> str:
@@ -909,9 +913,10 @@ def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> st
     name as its legal name and no other could equally be the vendor (the
     client's "registered", which it gives only when SAM.gov's own count says
     that all it holds under the name was sent, and all of it could be read),
-    SAM.gov does not mark it as excluded, and both
-    answers to FAR 52.204-26 are "No". A "Yes" and an exclusion are each a
-    warning (kind ``sec889``). In every other case the answer is left out,
+    SAM.gov does not mark it as excluded, both answers to FAR 52.204-26 are
+    "No", and the registration's expiry date was read and is today
+    (``sam.today``) or later. A "Yes" and an exclusion are each a warning
+    (kind ``sec889``). In every other case the answer is left out,
     and a note says what was read and what was not. The registration's page
     is cited whenever something it holds is said.
     """
@@ -943,7 +948,13 @@ def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> st
     text = head + SEC889_REPRESENTS.format(said=" and ".join(said))
     _cite_sam(run, uei)
     if provides is False and uses is False and excluded is False:
-        text += SEC889_ACTIVE.format(until=_until(entity)) + SEC889_BY_NAME
+        expires = _expires(entity)
+        if expires is None or expires < sam.today():
+            # SAM gives it as active, and its date does not bear that out today: no tick.
+            text += SEC889_NO_DATE if expires is None else SEC889_DATE_PASSED.format(day=expires.isoformat())
+            run.note(text + SEC889_LEFT + SEC889_BY_NAME)
+            return OK
+        text += SEC889_ACTIVE.format(day=expires.isoformat()) + SEC889_BY_NAME
         run.note(text)
         # What the workflow app's tick takes as ticked.
         run.answers["sec889"] = "Yes"

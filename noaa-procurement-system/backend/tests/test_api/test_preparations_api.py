@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -217,6 +217,8 @@ def sam_answers(monkeypatch: pytest.MonkeyPatch, provides: str) -> list[httpx.Re
 
     client = sam.SamClient(SAM_KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)
+    # The registration of the test expires on 2027-03-01: the day it is compared with is the test's own.
+    monkeypatch.setattr("app.sourcing.sam.today", lambda: date(2026, 12, 11))
     return seen
 
 
