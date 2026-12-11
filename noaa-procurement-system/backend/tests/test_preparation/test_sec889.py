@@ -990,8 +990,9 @@ def test_no_sentence_is_kept_for_a_source_on_a_mandatory_source_s_own_site() -> 
 
 def on_a_marketplace(site: str) -> str:
     return ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
-            f"{site}, the site of a marketplace or payment processor, where the seller is not known to the agent. "
-            "The cardholder must get the representation from the seller.")
+            f"{site}, a site where sellers other than the company it is named for also sell, or through which "
+            "payment is taken, so the agent does not know who the seller is. The cardholder must get the "
+            "representation from the seller.")
 
 
 @pytest.mark.parametrize(("name", "site", "registered"), [

@@ -1224,7 +1224,7 @@ def add_document_with_word_source(
 # Said of a document that is handed on as the Word file it was filled in as: the conversion to
 # PDF could not be run, failed, or ended without a PDF.
 WORD_IN_PLACE_OF_PDF = ("{name} is in the package as a Word document (.docx) and not as a PDF: "
-                        "the conversion to PDF produced none.")
+                        "no PDF could be made of it.")
 
 
 def word_in_place_of_pdf(primary_path: Path | None, name: str) -> list[str]:

@@ -192,7 +192,8 @@ MANY_PARTIAL = ("{count} sources priced only some of the items; each says so in 
 TOO_MANY_ROWS = "{found} price sources were found; only {kept} are listed."
 NO_VENDOR = ("No vendor is suggested: no source with a website priced {every}. "
              "Choose one in the workflow app.")
-THIRD_PARTY = ("The suggested vendor's site is {name}, a marketplace or payment processor. "
+# Not that the site is a marketplace and nothing else: some of them (Walmart, Newegg) sell in their own name too.
+THIRD_PARTY = ("The suggested vendor's site is {name}, where other sellers sell or payment is taken for them. "
                "Check who the seller is before buying.")
 THIRD_PARTY_REASON = ("The suggested vendor's site is not on the list of marketplaces and payment "
                       "processors. How the vendor takes payment was not checked.")
@@ -305,8 +306,9 @@ SEC889_NO_NAME = ("The suggested vendor's Section 889 representation was not loo
 # The sites the third-party answer goes by (vendor.THIRD_PARTY_SITES): whoever sells there is not the
 # company the site is named for, and that company's registration says nothing of the seller.
 SEC889_ON_A_MARKETPLACE = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is "
-                           "on {site}, the site of a marketplace or payment processor, where the seller is not "
-                           "known to the agent. The cardholder must get the representation from the seller.")
+                           "on {site}, a site where sellers other than the company it is named for also sell, or "
+                           "through which payment is taken, so the agent does not know who the seller is. The "
+                           "cardholder must get the representation from the seller.")
 # A subdomain of a platform where each subdomain is another party's (vendor.SHARED_SITES): the platform's
 # name is not the seller's, whatever the source is called, and its registration says nothing of the seller.
 SEC889_ON_A_SHARED_PLATFORM = ("The Section 889 representation was not looked up in SAM.gov: the suggested source "

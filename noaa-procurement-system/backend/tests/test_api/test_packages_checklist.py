@@ -538,7 +538,7 @@ def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_
     _write_intake(temp_output_dir)
     _priced_estimate(client)
     pkg = _generate(client)
-    said = "Statement of Need is in the package as a Word document (.docx) and not as a PDF: the conversion to PDF produced none."
+    said = "Statement of Need is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."
     assert pkg["validation_warnings"] == [NO_MANUFACTURER, said]
     assert pkg["validation_passed"] is True and pkg["validation_issues"] == []
     assert [doc["filename"] for doc in pkg["documents"] if doc["name"] == "Statement of Need"] == [
@@ -549,6 +549,5 @@ def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_
     assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.pdf"), "IAA Attachment B") == []
     assert word_in_place_of_pdf(None, "IAA Attachment B") == []
     assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.DOCX"), "IAA Attachment B") == [
-        "IAA Attachment B is in the package as a Word document (.docx) and not as a PDF: the conversion to PDF "
-        "produced none."]
+        "IAA Attachment B is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."]
 

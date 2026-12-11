@@ -321,7 +321,9 @@ async def test_the_result_is_what_the_workflow_app_reads(ready_to_run: Path, pre
             "text": "This may include a prohibited item: Entertainment, gifts or awards."} in result["flags"]
     # A marketplace as the suggested vendor is a warning, and the answer says so.
     assert result["answers"]["third_party"] == "Yes" and "third_party" not in result["reasons"]
-    assert {"kind": "third_party", "text": runner.THIRD_PARTY.format(name="Amazon Marketplace")} in result["flags"]
+    assert {"kind": "third_party", "text": "The suggested vendor's site is Amazon Marketplace, where other sellers "
+            "sell or payment is taken for them. Check who the seller is before buying."} in result["flags"]
+    assert not [flag for flag in result["flags"] if "marketplace or payment processor" in flag["text"]]
     # Fields this build does not prepare are left for the requestor.
     for left_out in ("vendor_contact", "sec508_standards", "third_party_processor", "third_party_why",
                      "green", "green_why"):
