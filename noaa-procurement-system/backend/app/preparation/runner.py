@@ -274,6 +274,11 @@ SEC889_NO_NAME = ("The suggested vendor's Section 889 representation was not loo
 SEC889_NOT_A_VENDOR = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
                        "{site}, a mandatory source's own site, so the agent has no vendor's registered name "
                        "to look up. The cardholder must get the representation from the seller.")
+# The sites the third-party answer goes by (vendor.THIRD_PARTY_SITES): whoever sells there is not the
+# company the site is named for, and that company's registration says nothing of the seller.
+SEC889_ON_A_MARKETPLACE = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is "
+                           "on {site}, the site of a marketplace or payment processor, where the seller is not "
+                           "known to the agent. The cardholder must get the representation from the seller.")
 # By the date a person wrote in SAM_API_KEY_EXPIRES; nothing of the key itself.
 SAM_KEY_EXPIRING = ("The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
                     "PrincessFITARABot that it needs renewing.")
@@ -976,9 +981,11 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
     """Look the suggested vendor up in SAM.gov and say what was found. Returns the step's outcome.
 
     Only the vendor's name is sent, and only a name the run shows beside
-    the vendor's site (``name_shown``): never how the source is shown, and
+    the vendor's site (``name_shown``): never how the source is shown,
     never the name of a source on a mandatory source's own site, whether
-    the check or the research gave it. That the name
+    the check or the research gave it, and never that of a source on a
+    marketplace's or payment processor's site, where the seller is another
+    than the company the site is named for. That the name
     is shown does not make the registration found under it the vendor's;
     see ``_sec889_found``. Nothing is sent by a run that is no longer the
     preparation's own (``_Superseded`` is raised), nor once the application
@@ -1001,6 +1008,11 @@ async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
         # the research, is not who sells there, and a company may be registered under that name.
         run.note(SEC889_NOT_A_VENDOR.format(site=site))
         return SKIPPED
+    # As the third-party answer reads it (_apply_prices): the page the row links to, then the site it stands for.
+    for link in (chosen.link, f"https://{site}/" if site else None):
+        if vendor.third_party(link):
+            run.note(SEC889_ON_A_MARKETPLACE.format(site=mandatory.plain_site(link)))
+            return SKIPPED
     name = chosen.name if chosen.name_shown else ""
     if not sam.normalise(name):
         run.note(SEC889_NO_NAME.format(site=site))

@@ -330,10 +330,11 @@ async def test_the_result_is_what_the_workflow_app_reads(ready_to_run: Path, pre
     for left_out in ("vendor_contact", "sec508_standards", "third_party_processor", "third_party_why",
                      "green", "green_why"):
         assert left_out not in result["answers"]
-    # The Section 889 tick is the agent's only on a clean single match in SAM.gov (see test_sec889). Here no
-    # SAM.gov key is set up: the tick is left out, a note says why, and no flag is of a kind the app does not know.
+    # The Section 889 tick is the agent's only on a clean single match in SAM.gov (see test_sec889). Here the
+    # source is on a marketplace, whose seller is not known: nothing is looked up under the marketplace's name,
+    # the tick is left out, a note says why, and no flag is of a kind the app does not know.
     assert "sec889" not in result["answers"] and "sec889" not in result["reasons"]
-    assert runner.SEC889_NOT_READ.format(name="Amazon", why=runner.SEC889_WHY["no_key"]) in [
+    assert runner.SEC889_ON_A_MARKETPLACE.format(site="amazon.com") in [
         flag["text"] for flag in result["flags"] if flag["kind"] == "note"]
     assert {flag["kind"] for flag in result["flags"]} <= {"prohibited", "third_party", "sec889", "extra_approval",
                                                           "note"}

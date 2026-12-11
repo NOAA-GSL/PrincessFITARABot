@@ -272,6 +272,7 @@ def test_every_sentence_fits_a_flag_whatever_the_names(tmp_path: Path) -> None:
         assert len(runner.SEC889_NOT_READ.format(name=name, why=why)) <= runner.MAX_FLAG_TEXT
     assert len(runner.SEC889_NO_NAME.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
     assert len(runner.SEC889_NOT_A_VENDOR.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
+    assert len(runner.SEC889_ON_A_MARKETPLACE.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
 
 
 # ── a "Yes", and an exclusion ────────────────────────────────────────────────
@@ -709,6 +710,47 @@ async def test_a_source_the_research_found_on_a_mandatory_sources_site_is_not_lo
     assert looked.seen == []
     assert said_of_sam(prep) == [not_a_vendor("shop.unicor.gov")]
     assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+def on_a_marketplace(site: str) -> str:
+    return ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
+            f"{site}, the site of a marketplace or payment processor, where the seller is not known to the agent. "
+            "The cardholder must get the representation from the seller.")
+
+
+@pytest.mark.parametrize(("name", "site", "registered"), [
+    ("Amazon", "amazon.com", "Amazon LLC"), ("Amazon", "smile.amazon.com", "Amazon LLC"),
+    ("PayPal", "paypal.com", "PayPal Inc"), ("Groupon", "groupon.com", "Groupon Inc"),
+])
+async def test_a_source_on_a_marketplace_is_not_looked_up_by_the_marketplace_s_name(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        name: str, site: str, registered: str) -> None:
+    """Whoever sells there is not the company the site is named for: its registration is nobody's answer here."""
+    one_vendor(preparing, name=name, site=site)
+    looked = Sam(monkeypatch, [record(registered, UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["third_party"] == "Yes"
+    assert prep.result["answers"]["vendor_website"] == f"https://{site}/"
+    assert looked.seen == []
+    assert said_of_sam(prep) == [on_a_marketplace(site)]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [] and outcomes(prep)["sec889"] == "skipped"
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
+
+
+def test_every_site_the_third_party_answer_knows_is_one_that_is_not_looked_up(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list is the one the third-party answer goes by: a site added to it is not looked up either."""
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    for site in vendor.THIRD_PARTY_SITES:
+        shown = {"key": "site:acme.com", "source": "Acme", "type": "Open market", "name": "Acme", "name_shown": True}
+        for row in (vendor.PriceRow(site=site, link=f"https://{site}/item", **shown),
+                    vendor.PriceRow(site="acme.com", link=f"https://shop.{site}/acme", **shown)):
+            hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+            assert asyncio.run(runner._sec889_lookup(hand, row)) == "skipped"
+            [flag] = hand.flags
+            assert flag == {"kind": "note", "text": on_a_marketplace(site if row.site == site else f"shop.{site}")}
+            assert len(flag["text"]) <= runner.MAX_FLAG_TEXT and hand.answers == {} and looked.seen == []
 
 
 async def test_a_purchase_that_is_not_it_is_looked_up_all_the_same(
