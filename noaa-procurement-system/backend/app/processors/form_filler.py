@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
@@ -13,12 +14,13 @@ from app.estimates.basis import VENDOR_QUOTE, quote_priced_statement, vendor_quo
 from app.identity import NOT_THERE
 
 logger = logging.getLogger(__name__)
-# The wait for one narrative of the IAA Attachment B from the model; past it the templated one is used.
+# The wait for the narratives of one IAA Attachment B from the model, all its sections together;
+# a section not come by then, or not yet asked for, takes the templated one.
 NARRATIVE_WAIT_SECONDS: float = 75
 
 
 class _NarrativeWaitedOut(TimeoutError):
-    """A narrative was waited for the whole of NARRATIVE_WAIT_SECONDS and did not come."""
+    """A narrative was waited for until the form's NARRATIVE_WAIT_SECONDS were spent and did not come."""
 
 
 # How every PDF file begins.
@@ -1001,13 +1003,18 @@ class NOAAFormFiller:
         }
 
         result = {}
-        # Once a call has been waited for the whole time, the form's remaining sections are
-        # not asked for: each would likely be waited for as long again, and the forms of a
-        # preparation are given only a share of its time. They take the templated narrative.
+        # The form has one wait for all its sections, counted from here: each is waited for
+        # only as long as is left of it, and one that would begin with nothing left is not
+        # asked for and takes the templated narrative. A wait for each section would be as
+        # long again for each call that stalls, whether it is waited out or ends by the
+        # provider's own time limit, and the forms of a preparation are given only a share
+        # of its time. A call that fails at once costs the others next to nothing.
+        deadline = time.monotonic() + NARRATIVE_WAIT_SECONDS
         waited_out = False
         for section, prompt in prompts.items():
-            if waited_out:
-                logger.warning(f"IAA Attachment B: '{section}' not asked for after a call that did not answer, using fallback")
+            left = deadline - time.monotonic()
+            if waited_out or left <= 0:
+                logger.warning(f"IAA Attachment B: '{section}' not asked for, the wait for the form's narratives being spent, using fallback")
                 result[section] = fallbacks[section]
                 continue
             try:
@@ -1023,7 +1030,7 @@ class NOAAFormFiller:
                 # "Cannot run the event loop while another loop is running".
                 # Safe approach: run the coroutine in a brand-new thread that has
                 # its own event loop, then join it — this never touches the outer loop.
-                def _run_in_thread(coro_factory):
+                def _run_in_thread(coro_factory, left=left):
                     out = {}
                     def _worker():
                         loop = asyncio.new_event_loop()
@@ -1039,7 +1046,7 @@ class NOAAFormFiller:
                     # process from ending (Python waits for every other thread).
                     t = threading.Thread(target=_worker, name="iaa-narrative", daemon=True)
                     t.start()
-                    t.join(NARRATIVE_WAIT_SECONDS)
+                    t.join(left)
                     if t.is_alive():
                         raise _NarrativeWaitedOut("the model did not answer in time")
                     if "error" in out:

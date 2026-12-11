@@ -139,7 +139,7 @@ def test_a_narrative_call_that_never_comes_back_leaves_no_thread_the_process_wou
 
 def test_a_narrative_call_that_fails_at_once_does_not_keep_the_other_sections_from_being_asked_for(
         tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only a call that was waited for the whole time ends the asking: any other error cost the form nothing."""
+    """Only the form's wait being spent ends the asking: an error that came at once cost the form next to nothing."""
     calls: list[str] = []
 
     class FailsOnce:
@@ -153,6 +153,64 @@ def test_a_narrative_call_that_fails_at_once_does_not_keep_the_other_sections_fr
     content = _filler(tmp_path)._generate_iaa_ai_content()
     assert len(calls) == 3 and content["description"] != "Narrative."
     assert (content["purpose_mission"], content["impact"]) == ("Narrative.", "Narrative.")
+
+
+def test_a_form_has_one_wait_for_all_its_narratives_however_each_call_ends(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that stalls is ended by the provider's own limit, below the wait, and so is never waited out.
+
+    The form still waits once: the wait is one for the whole form, each
+    section is waited for only as long as is left of it, and a section
+    that would begin with nothing left is not asked for.
+    """
+    wait, own_limit = 1.0, 0.8                      # stand for the 75 s and a Gemini call's 60 s
+    calls: list[float] = []
+
+    class StalledThenEndedByItsOwnLimit:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(time.monotonic())
+            time.sleep(own_limit)                   # the blocking call of the SDK, on the worker thread
+            raise TimeoutError("the provider's own time limit")
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: StalledThenEndedByItsOwnLimit())
+    monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", wait)
+    before = set(threading.enumerate())
+    try:
+        began = time.monotonic()
+        content = _filler(tmp_path)._generate_iaa_ai_content()
+        spent = time.monotonic() - began
+        # The first is asked and fails at its limit; the second is asked and waited for what is left;
+        # the third is not asked. Without the one wait: three calls and three times the limit.
+        assert len(calls) == 2, f"{len(calls)} calls"
+        assert wait - 0.05 <= spent < wait + 0.5, f"{spent:.2f}s against a wait of {wait}s"
+        assert set(content) == {"description", "purpose_mission", "impact"}
+        assert all(text.strip() for text in content.values())
+    finally:
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
+
+
+def test_no_narrative_is_asked_for_once_the_form_s_wait_is_spent(
+        tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    class SpendsTheWait:
+        async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
+            calls.append(prompt)
+            time.sleep(0.4)
+            return "Narrative."
+
+    monkeypatch.setattr(factory, "get_llm_provider", lambda: SpendsTheWait())
+    monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 0.6)
+    before = set(threading.enumerate())
+    try:
+        content = _filler(tmp_path)._generate_iaa_ai_content()
+        # The first came in time and is kept; the second was waited for what was left; the third not asked.
+        assert len(calls) == 2 and content["description"] == "Narrative."
+        assert "Narrative." not in (content["purpose_mission"], content["impact"])
+    finally:
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
 
 
 def test_a_narrative_call_that_fails_leaves_no_thread_behind(tmp_path: Path, example_defaults: Path,
@@ -173,9 +231,12 @@ def test_a_narrative_call_that_fails_leaves_no_thread_behind(tmp_path: Path, exa
 
 # ── the wait, the cache and the names the fixture replaces ───────────────────
 
-def test_a_narrative_is_waited_for_exactly_as_long_as_the_constant_says(
+def test_the_narratives_of_a_form_are_waited_for_as_long_as_the_constant_says_and_no_longer(
         tmp_path: Path, example_defaults: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The wait is NARRATIVE_WAIT_SECONDS and nothing else: a Gemini call's own HTTP limit is set below it."""
+    """The wait is NARRATIVE_WAIT_SECONDS and nothing else: a Gemini call's own HTTP limit is set below it.
+
+    It is one wait for the form: each section is waited for what is left of it.
+    """
     assert form_filler.NARRATIVE_WAIT_SECONDS == 75
     waits: list[object] = []
     join = threading.Thread.join
@@ -192,11 +253,11 @@ def test_a_narrative_is_waited_for_exactly_as_long_as_the_constant_says(
     monkeypatch.setattr(threading.Thread, "join", joined)
     monkeypatch.setattr(factory, "get_llm_provider", lambda: Fake())
     _filler(tmp_path)._generate_iaa_ai_content()
-    assert waits == [75, 75, 75]
+    assert len(waits) == 3 and 74 < waits[0] <= 75 and waits == sorted(waits, reverse=True) and waits[2] > 74
     monkeypatch.setattr(form_filler, "NARRATIVE_WAIT_SECONDS", 7.25)
     waits.clear()
     _filler(tmp_path)._generate_iaa_ai_content()
-    assert waits == [7.25, 7.25, 7.25]
+    assert len(waits) == 3 and 6.25 < waits[0] <= 7.25 and waits == sorted(waits, reverse=True) and waits[2] > 6.25
 
 
 class _CachedBeforeTheTest:
