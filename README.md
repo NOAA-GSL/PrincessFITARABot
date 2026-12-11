@@ -22,7 +22,6 @@ PrincessFITARABot streamlines the creation of federal procurement documentation 
 | **Statement of Need** | Word + PDF | Purpose, justification, technical specifications, delivery schedule |
 | **Brand/Sole Source Justification** | Word + PDF | Product details, FAR-compliant rationale, justification paragraph |
 | **Section 508 Checklist** | PDF | System name, ICT item, accessibility standards pre-checked by category |
-| **NOAALink Worksheet** | PDF | Contacts, requirement type, FISMA ID, ITIA, cost fields |
 | **FITARA Checklist** | PDF | IT classification, mission purpose, IT description, life-cycle costs, IRD/ITIA |
 | **IT Compliance in Acquisition Checklist** (v5.0) | PDF | IT/non-IT toggle, system description, OCIO Rep, ISSO contact (always), CISO contact (ISSO or ITSO based on $250K threshold) |
 | **IAA Attachment B** | Word + PDF | Contract details, period of performance |
@@ -67,7 +66,6 @@ PrincessFITARABot/
     ├── FY26 TEMPLATE Statement_Of_Need.docx
     ├── BRAND OR SOLE SOURCE Blank Form.docx
     ├── NOAA-Section 508-standards-checklist - prefilled template.pdf
-    ├── NOAALink_Worksheet_Form_GSL Template.pdf
     ├── OAR_FITARA_Checklist_GSL Template.pdf
     ├── IT_Compliance_in_Acquisition_Checklist-v5.0_Template.pdf
     └── FY26_Contracts_IAA-Attachment B_Template.docx
@@ -76,6 +74,9 @@ PrincessFITARABot/
 ---
 
 ## Quick Start (CLI)
+
+The CLI is the older implementation and is not kept in step with the web
+application: the forms it writes can differ from the table above.
 
 ### Prerequisites
 
@@ -272,7 +273,9 @@ on (see `.env.example`); with them unset the app behaves as a single-user tool.
 | `SERVICE_REFERENCE_PREFIX` | Optional. How the workflow app's references begin, for example `PROC-`. The wizard then refuses to start a new intake, or to file a quote, under a number that begins with it (letter case ignored), so nobody can take the workflow app's next reference in advance. Intakes the workflow app has created are worked on in the wizard as usual by their owner; anyone else is told the number is reserved, whether or not it is in use. An owner who deletes such an intake in the wizard cannot start it again there: only the workflow app can. |
 
 A purchase path set by the workflow app can limit which forms a package gets;
-see `forms_by_path` in `defaults.example.json`.
+see `forms_by_path` in `defaults.example.json`. A form set written earlier that
+still names a form the application no longer makes is used without that name,
+with a warning at startup that names the path.
 
 **The identity header is trusted as given.** The backend does not check that
 the sign-in proxy sent it, so anyone who can reach the backend port directly
@@ -1263,10 +1266,10 @@ Support and service contracts are classified as IT for FITARA purposes, even if 
 
 The IT Compliance in Acquisition Checklist always populates the **ISSO** contact
 block, and routes the **CISO** contact block to either the ISSO or the
-line-office ITSO based solely on the procurement total (base year × the 1.03
-NOAALink fee), regardless of IT/non-IT classification:
+line-office ITSO based solely on the procurement total (base year × 1.03, the
+3% fee the IGCE template adds), regardless of IT/non-IT classification:
 
-| Procurement total (with NOAALink fee) | CISO contact block |
+| Procurement total (with the 3% fee) | CISO contact block |
 |---|---|
 | ≥ $250,000 | ITSO (line-office) |
 | < $250,000 | ISSO |
