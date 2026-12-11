@@ -10,7 +10,7 @@ import os
 import socket
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.log_detail import error_detail
 
@@ -72,3 +72,24 @@ def test_a_validation_error_of_many_places_names_the_first_of_them_and_counts_th
     said = error_detail(refused.value)
     assert said.count("int_parsing") == 10 and said.endswith(" and 15 more")
     assert "zqxj" not in said
+
+
+class _Marks(BaseModel):
+    model_config = {"extra": "forbid"}
+    provided: dict[str, int] = {}
+    named: str = Field(default="", alias="calledAs")
+
+
+def test_a_key_a_person_typed_is_not_said_in_the_place_of_a_validation_error() -> None:
+    """A place keeps its positions and the names of declared fields; a dictionary's key and a field that is not allowed are "<key>"."""
+    with pytest.raises(ValidationError) as refused:
+        _Marks.model_validate({"provided": {"Jane Roe's dismissal letter": "x"}, "ssn 123-45-6789": 1, "calledAs": 5})
+    said = error_detail(refused.value)
+    assert said == ("ValidationError [(('provided', '<key>'), 'int_parsing'), (('calledAs',), 'string_type'), "
+                    "(('<key>',), 'extra_forbidden')]")
+    assert "Jane Roe" not in said and "ssn" not in said and "123-45-6789" not in said
+
+
+def test_a_part_of_a_place_that_is_true_or_false_is_not_taken_for_a_position() -> None:
+    from app.log_detail import _place
+    assert _place(("items", 0, True, "nobody declared this zqxj"), {"items"}) == ("items", 0, "<key>", "<key>")
