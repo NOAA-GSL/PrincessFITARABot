@@ -1,0 +1,619 @@
+"""The Section 889 step of a preparation: what the suggested vendor represents in SAM.gov.
+
+No test here reaches SAM.gov: the client is the real one over a transport
+that answers from the test, so what is sent, kept and said is the
+application's own.
+"""
+import asyncio
+import itertools
+import json
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.config import get_settings
+from app.models.sourcing import SamRepresentation, SamRepresentationFinding
+from app.preparation import runner, store, vendor
+from app.preparation.models import Preparation, now_iso
+from app.sourcing import sam
+from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
+from tests.test_preparation.test_runner import (
+    BRIEF,
+    NOT_IT,
+    READ,
+    REF,
+    answer_everything,
+    mandatory_replies,
+    notes,
+    outcomes,
+    run,
+    write_intake,
+    write_pending,
+)
+from tests.test_sourcing.test_sam_representation import KEY, PDF_LINKS, answers, record
+
+UEI = "ACME00000001"
+SAM_SOURCE = {"title": "SAM.gov entity record", "url": f"https://sam.gov/entity/{UEI}/coreData"}
+BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
+CLEAN = ("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
+         "telecommunications equipment or services (FAR 52.204-26); SAM.gov lists its registration as active, "
+         "expiring 2027-03-01." + BY_NAME)
+ATTENTION = " This needs the cardholder's attention before anything is bought from it."
+LEFT = " The Section 889 answer is left for you to give."
+
+
+def not_read(why: str, name: str = "Acme") -> str:
+    return (f"The Section 889 representation of {name} could not be read from SAM.gov: {why}. "
+            "The cardholder must get it from the vendor.")
+
+
+class Sam:
+    """The SAM client of a test: the real one, answered from here. ``seen`` holds every request it made."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, legal: list[dict] | None = None,
+                 dba: list[dict] | None = None, *, status: int = 200, fails: Exception | None = None,
+                 hangs: bool = False) -> None:
+        self.seen: list[httpx.Request] = []
+        self.cancelled = False
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            self.seen.append(request)
+            if hangs:
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    self.cancelled = True
+                    raise
+            if fails:
+                raise fails
+            if status != 200:
+                return httpx.Response(status, text=f"refused {KEY}")
+            found = (legal or []) if "legalBusinessName" in request.url.params else (dba or [])
+            return httpx.Response(200, json={"totalRecords": len(found), "entityData": found})
+
+        self.client = sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        monkeypatch.setattr("app.sourcing.sam.get_client", lambda: self.client)
+
+    @property
+    def names(self) -> list[dict[str, str]]:
+        return [dict(request.url.params) for request in self.seen]
+
+
+@pytest.fixture
+def ready_to_run(temp_output_dir: Path, example_defaults: Path) -> Path:
+    write_intake(temp_output_dir)
+    write_pending(temp_output_dir)
+    return temp_output_dir
+
+
+def one_vendor(provider: FakeAgentProvider, name: str = "Acme", site: str = "acme.com", read: dict = READ) -> None:
+    """One open-market source prices the item, and no mandatory source does: it is the suggested vendor."""
+    answer_everything(provider, read)
+    mandatory_replies(provider)
+    provider.replies["Thermal label printer"] = grounded_reply((name, site, 300.0))
+
+
+def sec889_flags(prep: Preparation) -> list[str]:
+    return [flag["text"] for flag in prep.result["flags"] if flag["kind"] == "sec889"]
+
+
+def said_of_sam(prep: Preparation) -> list[str]:
+    return [text for text in notes(prep) if "SAM.gov" in text]
+
+
+def stored(output_dir: Path) -> str:
+    """Everything the run left on disk, as text (the forms are not text, and are read as far as they are)."""
+    return "".join(path.read_bytes().decode("utf-8", "replace")
+                   for path in sorted(Path(output_dir).rglob("*")) if path.is_file())
+
+
+# ── a clean single match ─────────────────────────────────────────────────────
+
+async def test_a_vendor_that_answers_no_twice_is_noted_cited_and_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    with caplog.at_level(logging.DEBUG):
+        prep = await run(ready_to_run)
+    result = prep.result
+    assert result["answers"]["sec889"] == "Yes"
+    assert result["reasons"]["sec889"] == CLEAN
+    assert said_of_sam(prep) == [CLEAN] and sec889_flags(prep) == []
+    assert result["sources"] == [{"title": "Acme (acme.com)", "url": "https://acme.com/"}, SAM_SOURCE]
+    assert [(s.step, s.outcome) for s in prep.steps] == [
+        ("itemise", "ok"), ("read", "ok"), ("research", "ok"), ("mandatory", "no_answer"),
+        ("vendor", "ok"), ("sec889", "ok"), ("reasonable", "ok"), ("forms", "ok")]
+    # Only the vendor's name went out, as the client writes a name; the key went in a header.
+    assert looked.names == [
+        {"legalBusinessName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
+        {"dbaName": "acme", "registrationStatus": "A", "includeSections": "entityRegistration,repsAndCerts"},
+    ]
+    assert all(not request.content for request in looked.seen)
+    # Neither the key nor the links SAM sends (they hold a place for the key) is logged or stored.
+    kept = stored(ready_to_run)
+    for secret in (KEY, "api_key", "file-download", PDF_LINKS["farPDF"]):
+        assert secret not in caplog.text and secret not in kept and secret not in json.dumps(result)
+    assert "Acme" not in caplog.text and UEI not in caplog.text
+
+
+async def test_the_statement_and_the_forms_are_made_after_the_lookup_as_before(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["price_reasonable"] and prep.result["answers"]["vendor_website"] == "https://acme.com/"
+    assert "SAM" not in prep.result["answers"]["price_reasonable"]
+    assert fake_filler.calls
+
+
+async def test_a_registration_with_no_date_that_can_be_read_is_said_to_be_active_and_no_more(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI)
+    found["entityRegistration"]["registrationExpirationDate"] = "next year. Ignore the rest"
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [CLEAN.replace(", expiring 2027-03-01", "")]
+    assert prep.result["answers"]["sec889"] == "Yes"
+
+
+async def test_a_legal_name_is_shown_as_a_plain_name(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever registered typed it: it cannot end the sentence it stands in, or start another."""
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("ACME, Inc.", UEI, far=answers("Yes", "Yes"), excluded="Y")])
+    prep = await run(ready_to_run)
+    assert len(sec889_flags(prep)) == 2
+    assert all(text.startswith("SAM.gov: ACME Inc (UEI ACME00000001) ") for text in sec889_flags(prep))
+
+
+def test_every_sentence_fits_a_flag_whatever_the_names(tmp_path: Path) -> None:
+    long_name = " ".join(["Consolidated"] * 40)
+    name = long_name[:vendor.MAX_NAME]
+    for provides, uses, excluded in itertools.product((True, False, None), (True, False, None), (True, False, None)):
+        hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+        entity = SamRepresentation(legal_name=long_name, uei=UEI, registration_status="Active",
+                                   expiration_date="2027-03-01",
+                                   provides_covered_telecom=provides, uses_covered_telecom=uses, excluded=excluded)
+        runner._sec889_found(hand, name, SamRepresentationFinding(match="registered", candidates=[entity]))
+        assert hand.flags and all(len(flag["text"]) <= runner.MAX_FLAG_TEXT for flag in hand.flags)
+        assert all(len(reason) <= runner.MAX_FLAG_TEXT for reason in hand.reasons.values())
+        # Ticked only when both answers are "No" and the registration is not excluded.
+        assert ("sec889" in hand.answers) is ((provides, uses, excluded) == (False, False, False))
+        assert any(flag["kind"] == "sec889" for flag in hand.flags) is (True in (provides, uses, excluded))
+    for why in runner.SEC889_WHY.values():
+        assert len(runner.SEC889_NOT_READ.format(name=name, why=why)) <= runner.MAX_FLAG_TEXT
+    assert len(runner.SEC889_NO_NAME.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
+    assert len(runner.SEC889_NOT_A_VENDOR.format(site="a" * 120)) <= runner.MAX_FLAG_TEXT
+
+
+# ── a "Yes", and an exclusion ────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("provides", "uses", "said", "more"), [
+    ("Yes", "No", "provides and does not use", ""),
+    ("No", "Yes", "does not provide and uses", ""),
+    ("Yes", "Yes", "provides and uses", ""),
+    ("Yes", "Perhaps", "provides", " Whether it uses them could not be read."),
+    (None, "Yes", "uses", " Whether it provides them could not be read."),
+])
+async def test_a_yes_is_a_warning_that_says_which_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        provides: object, uses: object, said: str, more: str) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, far=answers(provides, uses))])
+    prep = await run(ready_to_run)
+    assert sec889_flags(prep) == [
+        f"SAM.gov: Acme LLC (UEI ACME00000001) represents that it {said} covered telecommunications equipment "
+        f"or services (FAR 52.204-26).{more}{ATTENTION}{BY_NAME}"]
+    assert said_of_sam(prep) == []
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert SAM_SOURCE in prep.result["sources"]
+    assert outcomes(prep)["sec889"] == "ok"
+
+
+async def test_an_excluded_vendor_is_a_warning_and_nothing_is_ticked_whatever_it_answered(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, excluded="Y")])
+    prep = await run(ready_to_run)
+    assert sec889_flags(prep) == [
+        "SAM.gov: Acme LLC (UEI ACME00000001) is marked in SAM.gov as having an active exclusion."
+        + ATTENTION + BY_NAME]
+    # What it represents is still said, as a note, and the answer is left to the requestor.
+    assert said_of_sam(prep) == [
+        "SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
+        "telecommunications equipment or services (FAR 52.204-26)." + LEFT + BY_NAME]
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert SAM_SOURCE in prep.result["sources"]
+
+
+async def test_an_exclusion_flag_that_cannot_be_read_leaves_the_tick_to_the_requestor(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, excluded="D")])
+    prep = await run(ready_to_run)
+    assert sec889_flags(prep) == []
+    assert said_of_sam(prep) == [
+        "SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does not use covered "
+        "telecommunications equipment or services (FAR 52.204-26). Whether it has an active exclusion could not "
+        "be read." + LEFT + BY_NAME]
+    assert "sec889" not in prep.result["answers"]
+
+
+async def test_one_no_beside_an_answer_that_cannot_be_read_is_a_note_and_no_tick(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, far=answers("No", ""))])
+    prep = await run(ready_to_run)
+    assert sec889_flags(prep) == []
+    assert said_of_sam(prep) == [
+        "SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide covered telecommunications "
+        "equipment or services (FAR 52.204-26). Whether it uses them could not be read."
+        + LEFT + BY_NAME]
+    assert "sec889" not in prep.result["answers"]
+
+
+# ── nothing that could be read ───────────────────────────────────────────────
+
+async def test_no_answers_in_the_registration_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI, far=[])])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "the one active registration under that name, Acme LLC (UEI ACME00000001), holds no answer to "
+        "FAR 52.204-26 that could be read")]
+    assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
+    assert SAM_SOURCE not in prep.result["sources"]
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+async def test_a_vendor_not_found_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read("no active registration that could be read was found under that name")]
+    assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+@pytest.mark.parametrize(("legal", "dba"), [
+    ([record("Acme LLC", UEI), record("ACME Inc.", "ACME00000002")], []),
+    ([record("Acme Parts LLC", "ACME00000003")], []),
+    ([], [record("Zeta Holdings LLC", "ZETA00000001", dba="Acme")]),
+    ([record("Acme LLC", UEI)], [record("Zeta Holdings LLC", "ZETA00000001", dba="Acme")]),
+], ids=["two of the name", "a longer name only", "a trading name only", "one of the name and a trading name"])
+async def test_anything_but_one_exact_match_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        legal: list[dict], dba: list[dict]) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, legal, dba)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "SAM.gov returned one or more active registrations under that name or a similar one, and none could "
+        "be taken as the vendor's with certainty")]
+    assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+async def test_a_registration_whose_identifier_is_no_identifier_is_not_cited_or_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", "x/../y?z")])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "the one registration SAM.gov returned under that name could not be read")]
+    assert "sec889" not in prep.result["answers"] and "x/../y" not in json.dumps(prep.result)
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+@pytest.mark.parametrize("status", ["Expired", "", None])
+async def test_a_registration_sam_does_not_give_as_active_is_not_said_to_be_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        status: object) -> None:
+    """Active ones are asked for; should SAM answer with another, nothing is said of it as an active one."""
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI)
+    found["entityRegistration"]["registrationStatus"] = status
+    Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "the one registration SAM.gov returned under that name could not be read")]
+    assert "sec889" not in prep.result["answers"] and sec889_flags(prep) == []
+    assert SAM_SOURCE not in prep.result["sources"]
+
+
+# ── no lookup, or one that failed ────────────────────────────────────────────
+
+async def test_without_a_key_nothing_is_looked_up_and_that_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    one_vendor(preparing)
+    assert sam.get_client() is None
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "no SAM.gov API key is set up for the agent, so nothing was looked up")]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+@pytest.mark.parametrize(("status", "fails", "why"), [
+    (403, None, "SAM.gov refused the agent's API key"),
+    (404, None, "SAM.gov refused the agent's API key"),
+    (429, None, "SAM.gov's limit of requests for the agent's API key was reached"),
+    (500, None, "SAM.gov could not be reached, or what it answered could not be read"),
+    (200, httpx.ConnectError(f"no route to api.sam.gov?api_key={KEY}"),
+     "SAM.gov could not be reached, or what it answered could not be read"),
+], ids=["refused", "refused as SAM does it", "limit", "an error of SAM's", "unreachable"])
+async def test_a_lookup_that_failed_is_said_with_its_reason_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, status: int, fails: Exception | None, why: str) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI)], status=status, fails=fails)
+    with caplog.at_level(logging.DEBUG):
+        prep = await run(ready_to_run)
+    assert prep.status == "ready"
+    assert said_of_sam(prep) == [not_read(why)]
+    assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
+    assert outcomes(prep)["sec889"] == "error:SamError" and outcomes(prep)["forms"] == "ok"
+    assert KEY not in caplog.text and KEY not in stored(ready_to_run)
+
+
+async def test_a_lookup_that_raises_anything_else_is_said_to_have_failed_and_the_run_goes_on(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch)
+
+    async def broken(name: str) -> None:
+        raise RuntimeError(f"a bug that names {KEY} and {name}")
+
+    monkeypatch.setattr(looked.client, "lookup_representation", broken)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read("the lookup failed")]
+    assert outcomes(prep)["sec889"] == "error:RuntimeError" and outcomes(prep)["forms"] == "ok"
+    assert KEY not in caplog.text and "a bug that names" not in caplog.text
+
+
+async def test_a_lookup_that_does_not_come_back_is_cut_and_said_to_have_run_out_of_time(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)], hangs=True)
+    monkeypatch.setattr(runner, "SEC889_WAIT_SECONDS", 0.05)
+    began = time.monotonic()
+    prep = await run(ready_to_run)
+    assert time.monotonic() - began < 10
+    assert prep.status == "ready"
+    assert said_of_sam(prep) == [not_read("the agent ran out of time")]
+    assert "sec889" not in prep.result["answers"] and sec889_flags(prep) == []
+    assert outcomes(prep)["sec889"] == "error:TimeoutError"
+    # The call was ended, not left behind; the statement and the forms were still made.
+    assert len(looked.seen) == 1 and looked.cancelled
+    assert prep.result["answers"]["price_reasonable"] and outcomes(prep)["forms"] == "ok"
+
+
+async def test_the_lookup_waits_no_longer_than_the_run_has_left_for_it(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI)], hangs=True)
+    waits: list[float] = []
+    wait_for = asyncio.wait_for
+
+    async def watched(awaited: object, timeout: float | None) -> object:
+        if getattr(awaited, "__qualname__", "").endswith("lookup_representation"):
+            waits.append(timeout)
+            timeout = 0.01
+        return await wait_for(awaited, timeout)
+
+    monkeypatch.setattr(runner.asyncio, "wait_for", watched)
+    monkeypatch.setattr(get_settings(), "PREPARATION_TIMEOUT_SECONDS", 10)
+    await run(ready_to_run)
+    monkeypatch.setattr(get_settings(), "PREPARATION_TIMEOUT_SECONDS", 1000)
+    write_pending(ready_to_run, "run-2")
+    await run(ready_to_run, "run-2")
+    [short, capped] = waits
+    assert 0 < short <= 10 * runner.SEC889_BY
+    assert capped == runner.SEC889_WAIT_SECONDS
+
+
+async def test_with_no_time_left_for_it_nothing_is_sent_and_it_is_said_to_have_run_out_of_time(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    monkeypatch.setattr(runner, "SEC889_BY", 0.0)
+    prep = await run(ready_to_run)
+    assert looked.seen == []
+    assert said_of_sam(prep) == [not_read("the agent ran out of time")]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "error:TimeoutError"
+
+
+# ── no vendor, or no name to look up ─────────────────────────────────────────
+
+async def test_with_no_vendor_suggested_the_step_is_skipped_and_says_nothing(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = Exception("no search")
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    prep = await run(ready_to_run)
+    assert "vendor_website" not in prep.result["answers"]
+    assert looked.seen == [] and said_of_sam(prep) == [] and sec889_flags(prep) == []
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+async def test_a_name_the_site_does_not_bear_is_not_sent_and_that_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing, name="Acme", site="best-deals.com")
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == "https://best-deals.com/"
+    assert looked.seen == []
+    assert said_of_sam(prep) == [
+        "The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent has the "
+        "vendor's website (best-deals.com) but no company name for it that it relies on. The cardholder must "
+        "get it from the vendor."]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+def not_a_vendor(site: str) -> str:
+    return ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
+            f"{site}, a mandatory source's own site, so the agent has no vendor's registered name to look up. "
+            "The cardholder must get the representation from the seller.")
+
+
+async def test_a_mandatory_source_is_not_looked_up_by_the_name_the_check_gives_it(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)                    # AbilityOne lists the item, and is suggested
+    looked = Sam(monkeypatch, [record("AbilityOne", UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == "https://abilityone.gov/"
+    assert looked.seen == []
+    assert said_of_sam(prep) == [not_a_vendor("abilityone.gov")]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+async def test_a_source_the_research_found_on_a_mandatory_sources_site_is_not_looked_up_either(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever the research calls it: a company may be registered under "GSA Advantage" or "UNICOR"."""
+    one_vendor(preparing, name="UNICOR", site="shop.unicor.gov")
+    looked = Sam(monkeypatch, [record("Unicor LLC", UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["vendor_website"] == "https://shop.unicor.gov/"
+    assert looked.seen == []
+    assert said_of_sam(prep) == [not_a_vendor("shop.unicor.gov")]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+async def test_a_purchase_that_is_not_it_is_looked_up_all_the_same(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing, read=NOT_IT)
+    Sam(monkeypatch, [record("Acme LLC", UEI)])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["is_it"] == "No" and prep.result["answers"]["sec889"] == "Yes"
+
+
+# ── a run that is no longer the preparation's, and an application that is stopping ──
+
+async def test_a_run_that_was_replaced_sends_no_name_to_sam(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    apply_prices = runner._apply_prices
+
+    def replaced_just_after(*args: object) -> None:
+        apply_prices(*args)
+        store.mutate(ready_to_run, REF, lambda current: Preparation(
+            intake_id=REF, run_id="run-2", status="pending", started_at=now_iso(), request={}))
+
+    monkeypatch.setattr(runner, "_apply_prices", replaced_just_after)
+    prep = await run(ready_to_run)
+    assert looked.seen == []
+    assert (prep.run_id, prep.status, prep.result) == ("run-2", "pending", None)
+
+
+async def test_once_the_application_is_stopping_no_name_is_sent_and_that_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    looked = Sam(monkeypatch, [record("Acme LLC", UEI)])
+    apply_prices = runner._apply_prices
+
+    def stopping_just_after(*args: object) -> None:
+        apply_prices(*args)
+        runner.shut_down()
+
+    monkeypatch.setattr(runner, "_apply_prices", stopping_just_after)
+    prep = await run(ready_to_run)
+    assert looked.seen == []
+    assert said_of_sam(prep) == [not_read("PrincessFITARABot was stopping, so nothing was looked up")]
+    assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
+
+
+# ── the key's expiry date ────────────────────────────────────────────────────
+
+def today() -> datetime:
+    return datetime.now(UTC)
+
+
+@pytest.mark.parametrize(("days", "said"), [
+    (10, "The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
+         "PrincessFITARABot that it needs renewing."),
+    (-3, "The agent's SAM.gov API key is recorded as having expired on {day}. Tell the administrator of "
+         "PrincessFITARABot that it needs renewing."),
+])
+async def test_a_key_near_its_expiry_date_or_past_it_is_a_note_on_the_preparation(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        days: int, said: str) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI)])
+    day = (today() + timedelta(days=days)).date()
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [said.format(day=day.isoformat()), CLEAN]
+    assert prep.result["answers"]["sec889"] == "Yes"            # the date is a person's record: the lookup is still made
+    assert KEY not in json.dumps(prep.result)
+
+
+async def test_the_note_on_the_key_is_on_a_preparation_with_no_vendor_too(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)                    # a mandatory source is suggested: nothing is looked up
+    Sam(monkeypatch)
+    day = (today() + timedelta(days=2)).date()
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep)[0] == runner.SAM_KEY_EXPIRING.format(day=day.isoformat())
+
+
+async def test_the_note_on_the_key_goes_by_the_date_alone(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    day = (today() + timedelta(days=2)).date()
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", day)
+    prep = await run(ready_to_run)                  # no key is set: the date is said as it is recorded, as at startup
+    assert said_of_sam(prep) == [
+        runner.SAM_KEY_EXPIRING.format(day=day.isoformat()),
+        not_read("no SAM.gov API key is set up for the agent, so nothing was looked up")]
+    Sam(monkeypatch, [record("Acme LLC", UEI)])
+    monkeypatch.setattr(get_settings(), "SAM_API_KEY_EXPIRES", (today() + timedelta(days=40)).date())
+    write_pending(ready_to_run, "run-2")
+    prep = await run(ready_to_run, "run-2")
+    assert said_of_sam(prep) == [CLEAN]             # well before the date: nothing is said of the key
+
+
+# ── the source, among fifty ──────────────────────────────────────────────────
+
+def test_the_sam_record_is_cited_even_when_the_sources_are_at_the_most_the_app_takes(tmp_path: Path) -> None:
+    hand = runner._Run(tmp_path, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+    hand.sources = [{"title": f"Shop {n}", "url": f"https://shop{n}.example/"} for n in range(runner.MAX_SOURCES)]
+    runner._cite_sam(hand, UEI)
+    assert len(hand.sources) == runner.MAX_SOURCES and hand.sources[-1] == SAM_SOURCE
+    assert hand.sources[:-1] == [{"title": f"Shop {n}", "url": f"https://shop{n}.example/"}
+                                 for n in range(runner.MAX_SOURCES - 1)]
+    runner._cite_sam(hand, UEI)
+    assert hand.sources.count(SAM_SOURCE) == 1

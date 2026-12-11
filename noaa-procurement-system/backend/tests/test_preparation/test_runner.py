@@ -65,6 +65,11 @@ NO_PRICE_ON_ABILITYONE = mandatory.outcome_sentence("AbilityOne", 1, 0)
 CSP_ON_ITS_PORTAL = mandatory.not_searchable_sentence(CSP)
 
 
+def not_looked_up(site: str) -> str:
+    """What is said of Section 889 when the suggested source is on a mandatory source's own site (see test_sec889)."""
+    return runner.SEC889_NOT_A_VENDOR.format(site=site)
+
+
 def searched_and_found_nothing(name: str) -> SearchResult:
     """As the search service reports a search for the source that gave no price."""
     return SearchResult(text=NOTHING, search_queries=[f"{name} price"])
@@ -277,8 +282,10 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     ]
     # The purchase is IT hardware, so CSP Enterprises applies. It is not searched for: the requestor is sent
     # to its ordering portal, as the workflow app shows it, a note among the flags. The search for UNICOR
-    # found no price, and that is said.
-    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence}]
+    # found no price, and that is said. AbilityOne is no vendor's registered name: nothing was asked of SAM.gov.
+    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence},
+                               {"kind": "note", "text": not_looked_up("abilityone.gov")}]
+    assert "sec889" not in result["answers"]
     assert CSP_ON_ITS_PORTAL == (
         "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its "
         "ordering portal behind a sign-in (https://doc.csporders.com/), which a web search cannot see. Check the "
@@ -288,7 +295,7 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     assert "cspenterprises" not in json.dumps(result)
     assert [(s.step, s.outcome) for s in prep.steps] == [
         ("itemise", "ok"), ("read", "ok"), ("research", "ok"), ("mandatory", "ok"),
-        ("vendor", "ok"), ("reasonable", "ok"), ("forms", "ok")]
+        ("vendor", "ok"), ("sec889", "skipped"), ("reasonable", "ok"), ("forms", "ok")]
     assert all(s.started_at and s.finished_at for s in prep.steps)
     # Step 7: the card set for an IT purchase, because the reading was written into the intake.
     assert sorted(fake_filler.calls) == CARD_FORMS_IT
@@ -321,8 +328,15 @@ async def test_the_result_is_what_the_workflow_app_reads(ready_to_run: Path, pre
     assert {"kind": "third_party", "text": runner.THIRD_PARTY.format(name="Amazon Marketplace")} in result["flags"]
     # Fields this build does not prepare are left for the requestor.
     for left_out in ("vendor_contact", "sec508_standards", "third_party_processor", "third_party_why",
-                     "sec889", "green", "green_why"):
+                     "green", "green_why"):
         assert left_out not in result["answers"]
+    # The Section 889 tick is the agent's only on a clean single match in SAM.gov (see test_sec889). Here no
+    # SAM.gov key is set up: the tick is left out, a note says why, and no flag is of a kind the app does not know.
+    assert "sec889" not in result["answers"] and "sec889" not in result["reasons"]
+    assert runner.SEC889_NOT_READ.format(name="Amazon", why=runner.SEC889_WHY["no_key"]) in [
+        flag["text"] for flag in result["flags"] if flag["kind"] == "note"]
+    assert {flag["kind"] for flag in result["flags"]} <= {"prohibited", "third_party", "sec889", "extra_approval",
+                                                          "note"}
     assert json.loads(json.dumps(result)) == result
 
 
@@ -468,7 +482,7 @@ async def test_nothing_found(ready_to_run: Path, preparing: FakeAgentProvider, f
     ]
     assert not [text for text in notes(prep) if "does not list" in text or "found no price" in text]
     assert [(s.step, s.outcome) for s in prep.steps][2:] == [
-        ("research", "no_answer"), ("mandatory", "no_answer"), ("vendor", "skipped"),
+        ("research", "no_answer"), ("mandatory", "no_answer"), ("vendor", "skipped"), ("sec889", "skipped"),
         ("reasonable", "skipped"), ("forms", "skipped")]
     assert fake_filler.calls == []
 
@@ -514,7 +528,7 @@ async def test_some_steps_failing(ready_to_run: Path, preparing: FakeAgentProvid
     assert prep.result["reasons"] == {"purchase_kind": reading.NO_SERVICE_WORD_REASON,
                                       "third_party": runner.THIRD_PARTY_REASON}
     assert notes(prep) == [runner.ITEMS_GUESSED, runner.NOT_READ, mandatory.not_read_sentence(),
-                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
+                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR, not_looked_up("gsaadvantage.gov")]
     assert [(s.step, s.outcome) for s in prep.steps][:2] == [("itemise", "error:RuntimeError"), ("read", "no_answer")]
     # Not read and not settled, so the intake's IT answer stays unset and the package is the non-IT card set.
     assert read_intake(ready_to_run)["is_it_purchase"] is None
@@ -663,7 +677,7 @@ async def test_unicor_found_with_a_price_is_a_mandatory_source_like_the_others(
         "UNICOR (unicor.gov) at $405.00 is suggested because it is a mandatory source. "
         f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} "
         "UNICOR lists the item with a price (checked by web search).")
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, not_looked_up("unicor.gov")]
     assert {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/"} in prep.result["sources"]
 
 
@@ -721,10 +735,14 @@ async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_li
     assert "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its " \
         "ordering portal" in answers["price_reasonable"]
     said = json.dumps(prep.result)
+    # (What is said of its Section 889 representation in SAM.gov is said of it as of any vendor suggested, and
+    # is no word about a check of CSP Enterprises as a mandatory source.)
     for wrong in ("mandatory-source check of CSP", "is not treated as a mandatory source", "named CSP Enterprises",
-                  "CSP Enterprises lists", "CSP Enterprises could not be", "it is a mandatory source"):
+                  "CSP Enterprises lists", "CSP Enterprises could not be confirmed", "CSP Enterprises was not found",
+                  "it is a mandatory source"):
         assert wrong not in said, wrong
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR,
+                           runner.SEC889_NOT_READ.format(name="CSP Enterprises", why=runner.SEC889_WHY["no_key"])]
     assert not any("CSP" in prompt for prompt in preparing.prompts if mandatory.MANDATORY_TASK in prompt)
 
 
@@ -809,6 +827,11 @@ def test_every_sentence_of_the_runner_is_shown_whole_by_the_workflow_app() -> No
         filled = sentence.format(item=item, named=99, kept=50, found=99, count=50, total=50, every="every item",
                                  settled="not an IT", read="not an IT", label="x" * runner.MAX_LABEL_IN_FLAG,
                                  name="Amazon Marketplace", names="GSA OS4, AbilityOne and UNICOR", were="were",
+                                 # The Section 889 sentences are put together from several of these: what
+                                 # they come to, with the longest names, is counted in test_sec889.
+                                 legal="x" * vendor.MAX_NAME, uei="X" * 12, said="does not provide and does not use",
+                                 until=", expiring 2027-03-01", what="provides", why="the agent ran out of time",
+                                 site="x" * vendor.MAX_NAME, day="2027-03-01",
                                  numbers=runner._numbers(list(range(1, runner.MAX_ROWS + 1))))
         assert len(filled) <= runner.MAX_FLAG_TEXT, sentence
 
@@ -857,7 +880,7 @@ async def test_a_mandatory_check_out_of_time_keeps_what_it_found_and_says_what_i
     not_checked = "UNICOR was not checked: the check ran out of time."
     # What the check had found for AbilityOne is kept, and the findings and the sentences are of one result:
     # AbilityOne is the mandatory source its sentence says it is, and UNICOR is said not to have been checked.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked, not_looked_up("abilityone.gov")]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market", "Mandatory source"]
     assert answers["price_reasonable"] == (
@@ -893,7 +916,7 @@ async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said
     not_checked = "AbilityOne and UNICOR were not checked: the check ran out of time."
     # Whatever it had found went with it: no finding, no mandatory row, no such reason. CSP Enterprises was
     # never to be searched for: the time running out is not said of it, and its sentence is as ever.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked, not_looked_up("gsaadvantage.gov")]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market"]
     assert answers["price_reasonable"] == (
@@ -997,7 +1020,10 @@ async def test_a_run_out_of_time_while_its_forms_are_made_says_so_of_the_step_an
         assert (prep.status, prep.message, prep.result) == ("failed", TIMED_OUT, None)
         # The step the run was in when its time ran out ran out of time: it did not stop unexpectedly.
         assert outcomes(prep)["forms"] == "error:TimeoutError"
-        assert set(outcomes(prep).values()) == {"ok", "error:TimeoutError"}
+        # (Nothing was asked of SAM.gov: the suggested source is a mandatory source.)
+        ended = outcomes(prep)
+        assert ended.pop("sec889") == "skipped"
+        assert set(ended.values()) == {"ok", "error:TimeoutError"}
     finally:
         forms.finish()
     # The forms were finished by themselves, for a preparation that says it failed: they are not moved in.
@@ -2181,7 +2207,10 @@ async def test_a_run_that_starts_inside_the_time_for_reading_goes_on(
     write_pending(temp_output_dir, started_at=_asked(LIMIT * 0.30))
     answer_everything(preparing)
     prep = await run(temp_output_dir)
-    assert prep.status == "ready" and set(outcomes(prep).values()) == {"ok"}
+    assert prep.status == "ready"
+    # Every step ran; nothing was asked of SAM.gov, the suggested source being a mandatory source.
+    assert outcomes(prep) == {"itemise": "ok", "read": "ok", "research": "ok", "mandatory": "ok", "vendor": "ok",
+                              "sec889": "skipped", "reasonable": "ok", "forms": "ok"}
 
 
 async def test_a_provider_that_does_not_start_in_the_time_for_reading_is_out_of_time(

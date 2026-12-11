@@ -1,5 +1,10 @@
 """Prepare a purchase in the background: steps 1 to 7 of the design, inside one time limit.
 
+Between steps 5 and 6 the suggested vendor's Section 889 representation is
+read from SAM.gov (see _sec889): the one thing the run asks of anything but
+the model and the search, and the one place a vendor's name leaves the
+application for a service that is not the model's.
+
 What comes out goes into a purchase file after a person has checked it, so
 the run never says more than it found. A step that fails, or that the run
 had to stop for want of time, does not stop the others: what it would have
@@ -41,12 +46,13 @@ counts.
 import asyncio
 import inspect
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -62,6 +68,7 @@ from app.llm.base import LLMProvider
 from app.llm.factory import LLMProviderError, get_cached_llm_provider
 from app.models.estimate import Estimate, EstimateLine, EstimateResponse, PriceSource
 from app.models.package import PackageGenerateRequest, PackageStatus
+from app.models.sourcing import SamRepresentation, SamRepresentationFinding
 from app.preparation import itemise, mandatory, reading, reasonable, store, vendor
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome, is_error
 from app.preparation.models import (
@@ -78,6 +85,7 @@ from app.preparation.models import (
 )
 from app.research import runner as research_runner
 from app.research.findings import ResearchContext
+from app.sourcing import sam
 from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
@@ -97,6 +105,12 @@ FORMS_BY = 0.95
 # app.preparation.mandatory.check). Should it not, the run stops it this much
 # of the time limit later.
 SEARCH_GRACE = 0.03
+# The lookup in SAM.gov (between steps 5 and 6) must have ended by this part
+# of the time limit, and is never waited for longer than SEC889_WAIT_SECONDS:
+# when the searches ran to the end of their share it has what is left up to
+# here, and the forms have the rest of theirs.
+SEC889_BY = 0.88
+SEC889_WAIT_SECONDS: float = 20
 # Steps that need the model. When all of them fail, the agent could not be reached.
 _MODEL_STEPS: tuple[StepName, ...] = ("itemise", "read", "research", "mandatory")
 # The intake has no construction kind; construction has a period of performance, like a service.
@@ -203,6 +217,57 @@ FORMS_NOT_READ_BACK = ("The forms step ended, but its result could not be read b
                        "PrincessFITARABot's wizard.")
 FORMS_NOT_KNOWN = ("Whether forms generated earlier are stored could not be read just now; check in "
                    "PrincessFITARABot's wizard.")
+# The Section 889 representation, as the suggested vendor gave it in its SAM.gov registration
+# (FAR 52.204-26). Every sentence says what SAM.gov holds, never that the vendor complies; and
+# the registration is the one whose legal name is the vendor's name, which is not proof that
+# it is the vendor's: each sentence about a registration says so (SEC889_BY_NAME).
+SEC889_HEAD = "SAM.gov: {legal} (UEI {uei})"
+SEC889_REPRESENTS = (" represents that it {said} covered telecommunications equipment or services "
+                     "(FAR 52.204-26)")
+SEC889_ACTIVE = "; SAM.gov lists its registration as active{until}."
+SEC889_ANSWER_NOT_READ = " Whether it {what} them could not be read."
+SEC889_EXCLUSION_NOT_READ = " Whether it has an active exclusion could not be read."
+SEC889_EXCLUDED = " is marked in SAM.gov as having an active exclusion."
+SEC889_ATTENTION = " This needs the cardholder's attention before anything is bought from it."
+SEC889_LEFT = " The Section 889 answer is left for you to give."
+SEC889_BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
+# Nothing that could be said of a registration. {name} is the name that was, or would have been, looked up.
+SEC889_NOT_READ = ("The Section 889 representation of {name} could not be read from SAM.gov: {why}. "
+                   "The cardholder must get it from the vendor.")
+SEC889_WHY = {
+    "no_key": "no SAM.gov API key is set up for the agent, so nothing was looked up",
+    "stopping": "PrincessFITARABot was stopping, so nothing was looked up",
+    "time": "the agent ran out of time",
+    "refused": "SAM.gov refused the agent's API key",
+    "limit": "SAM.gov's limit of requests for the agent's API key was reached",
+    "unreachable": "SAM.gov could not be reached, or what it answered could not be read",
+    "failed": "the lookup failed",
+    "not_found": "no active registration that could be read was found under that name",
+    "ambiguous": ("SAM.gov returned one or more active registrations under that name or a similar one, and "
+                  "none could be taken as the vendor's with certainty"),
+    "unreadable": "the one registration SAM.gov returned under that name could not be read",
+    "no_answers": ("the one active registration under that name, {legal} (UEI {uei}), holds no answer to "
+                   "FAR 52.204-26 that could be read"),
+}
+# The client's notes for a lookup that failed, as reasons here.
+_SAM_ERRORS = {sam.KEY_REFUSED: "refused", sam.LIMIT_REACHED: "limit", sam.UNREACHABLE: "unreachable"}
+# No lookup was made, and none is said to have been.
+SEC889_NO_NAME = ("The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent "
+                  "has the vendor's website ({site}) but no company name for it that it relies on. The "
+                  "cardholder must get it from the vendor.")
+SEC889_NOT_A_VENDOR = ("The Section 889 representation was not looked up in SAM.gov: the suggested source is on "
+                       "{site}, a mandatory source's own site, so the agent has no vendor's registered name "
+                       "to look up. The cardholder must get the representation from the seller.")
+# By the date a person wrote in SAM_API_KEY_EXPIRES; nothing of the key itself.
+SAM_KEY_EXPIRING = ("The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
+                    "PrincessFITARABot that it needs renewing.")
+SAM_KEY_EXPIRED = ("The agent's SAM.gov API key is recorded as having expired on {day}. Tell the "
+                   "administrator of PrincessFITARABot that it needs renewing.")
+SAM_SOURCE_TITLE = "SAM.gov entity record"
+SAM_SOURCE_URL = "https://sam.gov/entity/{uei}/coreData"
+# A unique entity identifier as SAM.gov writes one: nothing else is put into a web address or a sentence.
+_UEI = re.compile(r"[A-Z0-9]{12}")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 # The forms step's outcome when the package its generation left could not be read.
 NOT_READ_BACK = "error:PackageNotRead"
 # How long a reading of the package waits before it is taken again after an error of the disk or the share.
@@ -802,6 +867,154 @@ def _apply_prices(run: _Run, lines: list[EstimateLine], rows: list[vendor.PriceR
     run.sources = vendor.cited_sources(lines, checked.findings)[:MAX_SOURCES]
 
 
+# ── Section 889: the suggested vendor's representation in SAM.gov ────────────
+def _cite_sam(run: _Run, uei: str) -> None:
+    """Add the registration's page on SAM.gov to the sources, once, in the place of the last when they are full."""
+    source = {"title": SAM_SOURCE_TITLE, "url": SAM_SOURCE_URL.format(uei=uei)}
+    if source not in run.sources:
+        run.sources = [*run.sources[:MAX_SOURCES - 1], source]
+
+
+def _not_read(run: _Run, name: str, why: str, **named: str) -> None:
+    run.note(SEC889_NOT_READ.format(name=name, why=SEC889_WHY[why].format(**named)))
+
+
+def _until(entity: SamRepresentation) -> str:
+    """ ", expiring 2027-03-01" when SAM gave the day the registration expires as a date; else nothing."""
+    written = entity.expiration_date
+    if not isinstance(written, str) or not _DAY.fullmatch(written):
+        return ""
+    try:
+        return f", expiring {date.fromisoformat(written).isoformat()}"
+    except ValueError:
+        return ""
+
+
+def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> str:
+    """Say what the lookup of ``name`` found, and tick ``sec889`` on a clean single match. Returns the outcome.
+
+    The tick is given only when exactly one active registration has the
+    name as its legal name and no other could equally be the vendor (the
+    client's "registered"), SAM.gov does not mark it as excluded, and both
+    answers to FAR 52.204-26 are "No". A "Yes" and an exclusion are each a
+    warning (kind ``sec889``). In every other case the answer is left out,
+    and a note says what was read and what was not. The registration's page
+    is cited whenever something it holds is said.
+    """
+    if finding.match != "registered" or len(finding.candidates) != 1:
+        _not_read(run, name, "not_found" if finding.match == "not_found" else "ambiguous")
+        return NO_ANSWER
+    entity = finding.candidates[0]
+    # Whoever registered typed the legal name: it is shown as a name, with nothing that punctuates a sentence.
+    legal, uei = vendor.plain_name(entity.legal_name), entity.uei
+    status = entity.registration_status
+    active = isinstance(status, str) and status.strip().casefold() == "active"
+    # Active registrations are what the client asks for. One that SAM does not itself give as
+    # active is not said to be, and nothing else is said of it either.
+    if not legal or not isinstance(uei, str) or not _UEI.fullmatch(uei) or not active:
+        _not_read(run, name, "unreadable")
+        return NO_ANSWER
+    head = SEC889_HEAD.format(legal=legal, uei=uei)
+    provides, uses, excluded = entity.provides_covered_telecom, entity.uses_covered_telecom, entity.excluded
+    if excluded is True:
+        run.flags.append({"kind": "sec889", "text": head + SEC889_EXCLUDED + SEC889_ATTENTION + SEC889_BY_NAME})
+        _cite_sam(run, uei)
+    said = [words[answer] for answer, words in ((provides, {True: "provides", False: "does not provide"}),
+                                                (uses, {True: "uses", False: "does not use"}))
+            if answer is not None]
+    if not said:
+        _not_read(run, name, "no_answers", legal=legal, uei=uei)
+        return OK if excluded is True else NO_ANSWER
+    text = head + SEC889_REPRESENTS.format(said=" and ".join(said))
+    _cite_sam(run, uei)
+    if provides is False and uses is False and excluded is False:
+        text += SEC889_ACTIVE.format(until=_until(entity)) + SEC889_BY_NAME
+        run.note(text)
+        # What the workflow app's tick takes as ticked.
+        run.answers["sec889"] = "Yes"
+        run.reasons["sec889"] = text
+        return OK
+    text += "."
+    if provides is None or uses is None:
+        text += SEC889_ANSWER_NOT_READ.format(what="provides" if provides is None else "uses")
+    if excluded is None:
+        text += SEC889_EXCLUSION_NOT_READ
+    if provides is True or uses is True:
+        run.flags.append({"kind": "sec889", "text": text + SEC889_ATTENTION + SEC889_BY_NAME})
+    else:
+        run.note(text + SEC889_LEFT + SEC889_BY_NAME)
+    return OK
+
+
+async def _sec889_lookup(run: _Run, chosen: vendor.PriceRow | None) -> str:
+    """Look the suggested vendor up in SAM.gov and say what was found. Returns the step's outcome.
+
+    Only the vendor's name is sent, and only a name the run shows beside
+    the vendor's site (``name_shown``): never how the source is shown, and
+    never the name of a source on a mandatory source's own site, whether
+    the check or the research gave it. That the name
+    is shown does not make the registration found under it the vendor's;
+    see ``_sec889_found``. Nothing is sent by a run that is no longer the
+    preparation's own (``_Superseded`` is raised), nor once the application
+    has begun to stop. The lookup is waited for no longer than
+    SEC889_WAIT_SECONDS and never beyond SEC889_BY of the time limit; cut
+    short, it is ended, and is said to have run out of time.
+
+    The client is asked on the event loop (it does not block), so no thread
+    of the run's own is used and none is left behind.
+    """
+    # On every preparation, whatever is looked up: by the date alone, as the warning at startup.
+    expiring = sam.key_expiry()
+    if expiring:
+        run.note((SAM_KEY_EXPIRED if expiring.past else SAM_KEY_EXPIRING).format(day=expiring.day.isoformat()))
+    if chosen is None:
+        return SKIPPED
+    site = chosen.site or ""
+    if chosen.rule_key is not None or any(mandatory.is_source_site(rule, site) for rule in mandatory.RULES):
+        # "GSA Advantage", "AbilityOne", "UNICOR": what the source is called, by the check or by
+        # the research, is not who sells there, and a company may be registered under that name.
+        run.note(SEC889_NOT_A_VENDOR.format(site=site))
+        return SKIPPED
+    name = chosen.name if chosen.name_shown else ""
+    if not sam.normalise(name):
+        run.note(SEC889_NO_NAME.format(site=site))
+        return SKIPPED
+    client = sam.get_client()
+    if client is None:
+        _not_read(run, name, "no_key")
+        return SKIPPED
+    with _pools_lock:
+        stopping = _stopping
+    if stopping:
+        _not_read(run, name, "stopping")
+        return SKIPPED
+    # An outside call, with the vendor's name: not for a request that has been replaced.
+    await _still_mine(run.output_dir, run.intake_id, run.run_id)
+    wait = min(SEC889_WAIT_SECONDS, run.time_left(SEC889_BY))
+    try:
+        if wait <= 0:
+            raise TimeoutError
+        finding = await asyncio.wait_for(client.lookup_representation(name), wait)
+    except TimeoutError as e:
+        run.cut.add("sec889")
+        _not_read(run, name, "time")
+        return error_outcome(e)
+    except sam.SamError as e:
+        _not_read(run, name, _SAM_ERRORS.get(e.note, "failed"))
+        return error_outcome(e)
+    except Exception as e:
+        # Type only: the text of an error can hold a web address, and so the key.
+        logger.warning("The SAM.gov lookup for a preparation failed: %s", type(e).__name__)
+        _not_read(run, name, "failed")
+        return error_outcome(e)
+    return _sec889_found(run, name, finding)
+
+
+async def _sec889(run: _Run, chosen: vendor.PriceRow | None) -> None:
+    record = run.begin("sec889")
+    run.end(record, await _sec889_lookup(run, chosen))
+
+
 def _numbers(numbers: list[int]) -> str:
     """ "2", "2 and 5", "2, 5 and 7". """
     said = [str(number) for number in numbers]
@@ -1085,10 +1298,9 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     run.end(record, OK if chosen else (NO_ANSWER if rows else SKIPPED))
     _apply_prices(run, lines, rows, chosen, checked)
 
-    # A step that looks the suggested vendor up elsewhere goes here: after
-    # the suggestion, before the statement and the forms. ``chosen`` is None
-    # when no vendor is suggested; ``run.time_left(SEARCH_BY)`` is what the
-    # searches left of their share.
+    # The suggested vendor's Section 889 representation, from SAM.gov (no
+    # model): after the suggestion, before the statement and the forms.
+    await _sec889(run, chosen)
 
     # 6. Why the price is fair and reasonable (no model): written from the rows and step 4's sentences.
     record = run.begin("reasonable")

@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 PreparationStatus = Literal["pending", "ready", "failed"]
-StepName = Literal["itemise", "read", "research", "mandatory", "vendor", "reasonable", "forms"]
+StepName = Literal["itemise", "read", "research", "mandatory", "vendor", "sec889", "reasonable", "forms"]
 
 # What the workflow app may send as free text, per field.
 MAX_TEXT_LENGTH = 2000
