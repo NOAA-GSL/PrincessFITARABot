@@ -7,6 +7,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.llm.base import LLMProvider, SearchCitation, SearchResult, SearchSupport
+from app.log_detail import error_detail
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
@@ -263,10 +264,12 @@ class GeminiProvider(LLMProvider):
             )
 
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse Gemini response as JSON: {e}")
+            logger.error(f"Failed to parse Gemini response as JSON ({error_detail(e)})")
             raise ValueError(f"Failed to parse extraction response: {e}")
         except Exception as e:
-            logger.error(f"Vertex AI Gemini error during quote extraction: {e}")
+            # By its type: the error of a value that could not be read quotes the value, which is
+            # the model's text, and a provider's error can repeat the prompt.
+            logger.error(f"Vertex AI Gemini error during quote extraction ({error_detail(e)})")
             raise
 
     async def generate_content(

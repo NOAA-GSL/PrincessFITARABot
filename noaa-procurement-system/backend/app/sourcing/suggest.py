@@ -8,6 +8,7 @@ from typing import Any
 
 from app.llm.base import LLMProvider
 from app.llm.factory import LLMProviderError, get_cached_llm_provider
+from app.log_detail import error_detail
 from app.models.intake import normalize_naics, normalize_psc
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,8 @@ def get_provider() -> LLMProvider | None:
     try:
         return get_cached_llm_provider()
     except LLMProviderError as e:
-        logger.warning("LLM provider unavailable, no sourcing suggestions: %s", e)
+        # By its type: the error's text says how the provider was set up.
+        logger.warning("LLM provider unavailable, no sourcing suggestions (%s)", error_detail(e))
         return None
 
 

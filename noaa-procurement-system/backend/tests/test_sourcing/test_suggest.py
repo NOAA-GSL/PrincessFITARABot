@@ -1,6 +1,7 @@
 """Suggesting PSC, NAICS and salient characteristics."""
 import json
 
+from app.llm.factory import LLMProviderError
 from app.models.intake import IntakeData, normalize_naics, normalize_psc, normalize_salient
 from app.sourcing import suggest
 
@@ -25,6 +26,9 @@ class FakeProvider:
             raise self.reply
         return self.reply
 
+
+# The autouse fixture in conftest replaces suggest.get_provider, so keep the real function to test it.
+real_get_provider = suggest.get_provider
 
 INTAKE = {"procurement_name": "UPS for the server room", "requirement_kind": "supply"}
 LINES = [{"description": "Smart-UPS 1500 {rack}", "part_number": "SMT1500RM2U", "manufacturer": "APC"}]
@@ -171,3 +175,13 @@ def test_the_call_times_out_before_the_pending_marker_expires():
     from app.sourcing import service
 
     assert 0 < suggest.SUGGESTION_CALL_TIMEOUT_SECONDS < service.SUGGESTION_TIMEOUT_SECONDS
+
+
+def test_a_provider_that_cannot_start_is_logged_by_the_type_of_its_error(monkeypatch, caplog):
+    def cannot_start():
+        raise LLMProviderError("Failed to initialize gemini for project secret-project-zqxj")
+
+    monkeypatch.setattr(suggest, "get_cached_llm_provider", cannot_start)
+    assert real_get_provider() is None
+    assert "LLM provider unavailable, no sourcing suggestions (LLMProviderError)" in caplog.text
+    assert "zqxj" not in caplog.text

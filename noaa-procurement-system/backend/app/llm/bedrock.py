@@ -11,6 +11,7 @@ section "AWS authentication".
 """
 import json
 import logging
+import re
 from typing import Any
 
 import boto3
@@ -19,9 +20,12 @@ from botocore.exceptions import ClientError
 from app.llm.base import LLMProvider
 from app.llm.bedrock_adapters import known_prefixes, resolve_adapter
 from app.llm.factory import LLMProviderError
+from app.log_detail import error_detail
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
+# How AWS writes the code of an error ("ThrottlingException"). Anything else in its place is not logged.
+_ERROR_CODE = re.compile(r"[A-Za-z0-9.]{1,64}")
 
 
 class BedrockProvider(LLMProvider):
@@ -65,17 +69,22 @@ class BedrockProvider(LLMProvider):
                 accept="application/json",
             )
         except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "Unknown")
-            msg = e.response.get("Error", {}).get("Message", str(e))
-            logger.error(f"Bedrock invoke_model failed: code={code}, message={msg}")
+            # The code AWS gives the error and the length of its message, never the message: it
+            # can repeat the request that was refused, and the request is the prompt.
+            code = str(e.response.get("Error", {}).get("Code", "Unknown"))
+            msg = str(e.response.get("Error", {}).get("Message", ""))
+            logger.error(
+                f"Bedrock invoke_model failed ({error_detail(e)}, "
+                f"code={code if _ERROR_CODE.fullmatch(code) else 'Unknown'}, a message of {len(msg)} characters)"
+            )
             raise
         raw = response["body"].read()
         try:
             parsed = json.loads(raw)
             return self._adapter.parse_response(parsed)
         except (KeyError, IndexError, json.JSONDecodeError) as e:
-            preview = raw[:500] if isinstance(raw, (bytes, str)) else repr(raw)[:500]
-            logger.error(f"Bedrock response parse failed: {e}; raw={preview!r}")
+            # By its length: the reply is the model's text, which can repeat the prompt.
+            logger.error(f"Bedrock response parse failed ({error_detail(e)}); the reply was {len(raw)} bytes")
             raise ValueError(
                 f"Unexpected Bedrock response shape from {self._model_id}: {e}"
             )
@@ -94,7 +103,10 @@ class BedrockProvider(LLMProvider):
         try:
             data = json.loads(response_text.strip())
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse Bedrock extraction JSON: {e}")
+            logger.error(
+                f"Failed to parse Bedrock extraction JSON ({error_detail(e)}); "
+                f"the reply was {len(response_text)} characters"
+            )
             raise ValueError(f"Failed to parse extraction response: {e}")
 
         line_items = []
