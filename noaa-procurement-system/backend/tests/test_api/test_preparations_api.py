@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -24,6 +25,7 @@ from app.config import get_settings
 from app.main import app
 from app.preparation import runner, store
 from app.preparation.models import NO_SEARCH, STOPPED, TIMED_OUT, Brief, Preparation
+from app.sourcing import sam
 from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
 from tests.test_preparation.test_runner import (
     CARD_FORMS,
@@ -34,6 +36,9 @@ from tests.test_preparation.test_runner import (
     answer_everything,
     mandatory_replies,
 )
+from tests.test_sourcing.test_sam_representation import KEY as SAM_KEY
+from tests.test_sourcing.test_sam_representation import answers as sam_far
+from tests.test_sourcing.test_sam_representation import record as sam_record
 
 # Long enough to count: a token setting under 32 characters switches the API off.
 SECRET = "s3cret-test-token-0123456789-abcdefgh"
@@ -58,6 +63,8 @@ INTAKE = {"external_ref": REF, "owner_email": "pat.lee@noaa.gov", "procurement_n
 READY_KEYS = {"status", "schema", "answers", "reasons", "sources", "flags", "model", "prepared_at", "sample"}
 ANSWER_KEYS = {"items", "price_sources", "vendor_website", "price_reasonable", "purchase_kind",
                "is_it", "is_property", "extra_approvals", "third_party", "sec508"}
+# The kinds of flag the workflow app knows (its FLAG_KINDS); "sec889" is a warning there, like the first two.
+FLAG_KINDS = {"prohibited", "third_party", "sec889", "extra_approval", "note"}
 BUSY = {"detail": "A preparation is already under way."}
 
 
@@ -187,7 +194,7 @@ def test_asked_and_read_key_for_key(live: TestClient, preparing: FakeAgentProvid
     assert body["sources"] and all(set(source) == {"title", "url"} for source in body["sources"])
     assert all(source["url"].startswith(("http://", "https://")) for source in body["sources"])
     assert all(isinstance(flag, dict) and isinstance(flag["text"], str) and flag["text"] for flag in body["flags"])
-    assert {flag["kind"] for flag in body["flags"]} <= {"prohibited", "third_party", "extra_approval", "note"}
+    assert {flag["kind"] for flag in body["flags"]} <= FLAG_KINDS
     assert body["flags"][:2] == [
         {"kind": "prohibited", "text": "This may include a prohibited item: Food or bottled water."},
         {"kind": "extra_approval", "key": "training", "text": "This may need an extra approval: Training course."},
@@ -196,6 +203,66 @@ def test_asked_and_read_key_for_key(live: TestClient, preparing: FakeAgentProvid
     assert body["model"] == "fake-model" and datetime.fromisoformat(body["prepared_at"])
     # The forms are the card set, with Section 508: the reading said IT over the intake's "not IT".
     assert sorted(fake_filler.calls) == CARD_FORMS_IT and package(temp_output_dir)["status"] == "completed"
+
+
+def sam_answers(monkeypatch: pytest.MonkeyPatch, provides: str) -> list[httpx.Request]:
+    """SAM.gov, stood in for: one active registration named Acme LLC. Returns the requests made of it."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        found = [sam_record("Acme LLC", "ACME00000001", far=sam_far(provides, "No"))]
+        return httpx.Response(200, json={"entityData": found if "legalBusinessName" in request.url.params else []})
+
+    client = sam.SamClient(SAM_KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)
+    return seen
+
+
+def test_a_clean_match_in_sam_is_read_as_the_tick_its_reason_and_a_source(
+        live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy, temp_output_dir: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sec889`` is a ``tick`` in the workflow app: it takes "Yes" as ticked, and shows the reason beside it."""
+    answer_everything(preparing)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = grounded_reply(("Acme", "acme.com", 300.0))
+    seen = sam_answers(monkeypatch, "No")
+    assert ask(live).status_code == 202
+    body = result(live)
+    assert set(body) == READY_KEYS and set(body["answers"]) == ANSWER_KEYS | {"sec889"}
+    assert body["answers"]["sec889"] == "Yes"
+    assert set(body["reasons"]) == {"is_it", "is_property", "purchase_kind", "third_party", "sec889"}
+    reason = body["reasons"]["sec889"]
+    assert reason.startswith("SAM.gov: Acme LLC (UEI ACME00000001) represents that it does not provide and does "
+                             "not use covered telecommunications equipment or services (FAR 52.204-26)")
+    assert len(reason) <= 500 and {"kind": "note", "text": reason} in body["flags"]
+    assert body["sources"][-1] == {"title": "SAM.gov entity record",
+                                   "url": "https://sam.gov/entity/ACME00000001/coreData"}
+    assert {flag["kind"] for flag in body["flags"]} <= FLAG_KINDS - {"sec889"}
+    # Of the request, only the vendor's name was sent; and the key is in nothing the app reads or the bot keeps.
+    assert [dict(request.url.params)["legalBusinessName"] for request in seen[:1]] == ["acme"]
+    for request in seen:
+        assert set(request.url.params) <= {"legalBusinessName", "dbaName", "registrationStatus", "includeSections"}
+        for private in ("pat.lee", REF, "mail room", "420"):
+            assert private not in str(request.url) and private not in str(dict(request.headers))
+    kept = (temp_output_dir / "preparations" / f"prep-{REF}.json").read_text()
+    assert SAM_KEY not in json.dumps(body) and SAM_KEY not in kept and "api_key" not in kept
+
+
+def test_a_yes_in_sam_is_read_as_a_warning_of_the_kind_the_app_knows_and_no_tick(
+        live: TestClient, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_everything(preparing)
+    mandatory_replies(preparing)
+    preparing.replies["Thermal label printer"] = grounded_reply(("Acme", "acme.com", 300.0))
+    sam_answers(monkeypatch, "Yes")
+    assert ask(live).status_code == 202
+    body = result(live)
+    assert set(body["answers"]) == ANSWER_KEYS and "sec889" not in body["reasons"]
+    [warning] = [flag for flag in body["flags"] if flag["kind"] == "sec889"]
+    assert set(warning) == {"kind", "text"} and 0 < len(warning["text"]) <= 500
+    assert "represents that it provides and does not use covered telecommunications" in warning["text"]
+    assert {flag["kind"] for flag in body["flags"]} <= FLAG_KINDS
 
 
 def test_what_is_stored_is_the_request_as_received_and_never_the_token(
