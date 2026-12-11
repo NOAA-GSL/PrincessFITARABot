@@ -159,6 +159,13 @@ def test_a_generated_igce_says_nothing_of_noaalink_or_a_fee_and_its_total_is_the
     assert base["D5"].value == "='Base Year'!FY_Total"
 
 
+def test_the_example_settings_and_the_readme_do_not_speak_of_a_fee() -> None:
+    root = Path(__file__).resolve().parents[4]
+    assert not FEE.search((root / "defaults.example.json").read_text(encoding="utf-8"))
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert not re.search(r"\bfees?\b|1\.03|3%", readme, re.IGNORECASE)
+
+
 # ── what was made while the fee was added ───────────────────────────────────
 
 def test_a_package_made_with_the_fee_is_served_as_stored_and_holds_plain_totals_once_made_again(

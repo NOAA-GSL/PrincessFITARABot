@@ -37,7 +37,7 @@
       "email": "first.last@noaa.gov"
     },
     "itso": {
-      "_comment": "Line-office IT Security Officer. Required as a second signer on the IT Compliance in Acquisition Checklist when the procurement total (with NOAALink fee) is at or above $250,000; populated into CISO_Name/CISO_Phone in that case.",
+      "_comment": "Line-office IT Security Officer. Required as a second signer on the IT Compliance in Acquisition Checklist when the procurement total is at or above $250,000; populated into CISO_Name/CISO_Phone in that case.",
       "name": "First Last",
       "title": "ITSO",
       "phone": "XXX-XXX-XXXX",

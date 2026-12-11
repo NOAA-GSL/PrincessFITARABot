@@ -1335,10 +1335,11 @@ Support and service contracts are classified as IT for FITARA purposes, even if 
 
 The IT Compliance in Acquisition Checklist always populates the **ISSO** contact
 block, and routes the **CISO** contact block to either the ISSO or the
-line-office ITSO based solely on the procurement total (base year × 1.03, the
-3% fee the IGCE template adds), regardless of IT/non-IT classification:
+line-office ITSO based solely on the procurement total (the base year's total
+as the IGCE states it: the sum of its lines, with nothing added), regardless
+of IT/non-IT classification:
 
-| Procurement total (with the 3% fee) | CISO contact block |
+| Procurement total | CISO contact block |
 |---|---|
 | ≥ $250,000 | ITSO (line-office) |
 | < $250,000 | ISSO |
