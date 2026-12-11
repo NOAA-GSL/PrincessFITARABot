@@ -15,6 +15,7 @@ from pydantic_core import PydanticSerializationError
 from app import identity
 from app.config import Settings, get_settings
 from app.llm import get_llm_provider
+from app.log_detail import error_detail
 from app.models import (
     ExtractedQuoteBody,
     ExtractedQuoteData,
@@ -25,6 +26,9 @@ from app.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+# What is stored and answered for an analysis that failed: this sentence and the type of the error.
+ANALYSIS_FAILED = "The analysis of the quote could not be completed ({kind})."
 
 router = APIRouter()
 
@@ -221,10 +225,14 @@ async def analyze_quote(
         return QuoteAnalysisResponse(**metadata)
 
     except Exception as e:
+        # Never the error's own text, stored or answered: a provider's error can repeat the
+        # quote's text, a model's reply or the address it was sent to. The log has the cause
+        # as far as a log may say it.
+        logger.warning("The analysis of quote %s could not be completed (%s)", quote_id, error_detail(e))
         processing_time = int((time.time() - start_time) * 1000)
         metadata.update({
             "status": "failed",
-            "error_message": str(e),
+            "error_message": ANALYSIS_FAILED.format(kind=type(e).__name__),
             "processing_time_ms": processing_time,
         })
         metadata_file.write_text(json.dumps(metadata, indent=2))
