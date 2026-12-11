@@ -797,7 +797,7 @@ async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_li
     # is no word about a check of CSP Enterprises as a mandatory source.)
     for wrong in ("mandatory-source check of CSP", "is not treated as a mandatory source", "named CSP Enterprises",
                   "CSP Enterprises lists", "CSP Enterprises could not be confirmed", "CSP Enterprises was not found",
-                  "it is a mandatory source"):
+                  "CSP Enterprises could not be checked", "it is a mandatory source"):
         assert wrong not in said, wrong
     assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR,
                            runner.SEC889_NOT_READ.format(name="CSP Enterprises", why=runner.SEC889_WHY["no_key"])]
