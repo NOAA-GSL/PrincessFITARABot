@@ -778,7 +778,7 @@ def _not_checked(found: reading.Reading | None, outcome: str, is_it: bool | None
     one beside a sentence saying it was not checked. ``is_it`` is a person's
     own answer to whether the purchase is IT, as the check is given it.
     """
-    rules = mandatory.applicable_rules(found)
+    rules = mandatory.applicable_rules(found, is_it)
     not_read = mandatory.not_read_sentence(is_it) if found is None else None
     sentences = [not_read] if not_read else []
     sentences += [mandatory.not_searchable_sentence(rule) for rule in rules if not rule.sites]

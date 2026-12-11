@@ -437,6 +437,63 @@ async def test_settled_as_not_it_and_not_read_says_nothing_of_csp_enterprises(
     assert "CSP" not in json.dumps(prep.result) and "csporders" not in json.dumps(prep.result)
 
 
+async def test_settled_as_not_it_and_read_as_it_hardware_says_nothing_of_csp_enterprises(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    """The person's answer wins: "is_it: No" is not read beside a sentence about the source for IT hardware."""
+    assert READ["is_it_hardware"] is True
+    answer_everything(preparing)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00", is_it_purchase=False))
+    assert prep.result["answers"]["is_it"] == "No"
+    # That the reading differs is still said, in the note about the IT answer itself.
+    assert runner.IT_DISAGREES.format(settled="not an IT", read="an IT") in notes(prep)
+    assert "CSP" not in json.dumps(prep.result) and "csporders" not in json.dumps(prep.result)
+    # Answered "Yes", or by nobody, the reading has the requestor sent to the portal as before.
+    for settled in (True, None):
+        write_pending(ready_to_run)
+        prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00",
+                                                   is_it_purchase=settled))
+        assert CSP_ON_ITS_PORTAL in notes(prep)
+
+
+async def _hangs(provider: object, found: object, lines: object, *, time_limit: float | None = None,
+                 is_it: bool | None = None) -> mandatory.MandatoryResult:
+    """A check of the mandatory sources that does not end by itself: the run has to stop it."""
+    await asyncio.sleep(30)
+    raise AssertionError("never reached")
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["not read", "read as IT hardware"])
+async def test_settled_as_not_it_says_nothing_of_csp_enterprises_when_the_run_itself_stops_the_check(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch, read: bool) -> None:
+    """The run then says of the sources what the check would have: it is given the person's answer too."""
+    limit(monkeypatch, 4)
+    monkeypatch.setattr(runner, "SEARCH_BY", 0.15)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
+    monkeypatch.setattr(mandatory, "check", _hangs)
+    answer_everything(preparing)
+    if not read:
+        preparing.json_replies[reading.READ_TASK] = RuntimeError("down")
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Why.", estimated_cost="420.00", is_it_purchase=False))
+    assert prep.status == "ready" and outcomes(prep)["mandatory"] == "error:TimeoutError"
+    assert "AbilityOne and UNICOR were not checked: the check ran out of time." in notes(prep)
+    assert ("GSA OS4 was not checked: the purchase could not be read." in notes(prep)) is (not read)
+    assert "CSP" not in json.dumps(prep.result) and "csporders" not in json.dumps(prep.result)
+
+
+async def test_not_settled_and_not_read_still_says_what_to_do_about_csp_enterprises_when_the_run_stops_the_check(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit(monkeypatch, 4)
+    monkeypatch.setattr(runner, "SEARCH_BY", 0.15)
+    monkeypatch.setattr(runner, "SEARCH_GRACE", 0.05)
+    monkeypatch.setattr(mandatory, "check", _hangs)
+    answer_everything(preparing)
+    preparing.json_replies[reading.READ_TASK] = RuntimeError("down")
+    prep = await run(ready_to_run)
+    assert mandatory.not_read_sentence() in notes(prep) and "CSP Enterprises" in mandatory.not_read_sentence()
+
+
 async def test_hardware_is_it_when_nobody_settled_it(ready_to_run: Path, preparing: FakeAgentProvider,
                                                      fake_filler: FillerSpy) -> None:
     answer_everything(preparing, {**READ, "is_it": False, "is_it_reason": "Not software."})
@@ -1496,6 +1553,11 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
     stopped = runner._not_checked(None, "error:TimeoutError", is_it=False)
     assert stopped.sentences[0] == "GSA OS4 was not checked: the purchase could not be read."
     assert not [said for said in stopped.sentences + stopped.notes if "CSP" in said]
+    # And so when the purchase was read as IT hardware: the person's answer wins.
+    stopped = runner._not_checked(read, "error:TimeoutError", is_it=False)
+    assert stopped.sentences == ["AbilityOne and UNICOR were not checked: the check ran out of time."]
+    assert stopped.notes == stopped.sentences and stopped.answered == {"abilityone": 0, "unicor": 0}
+    assert runner._not_checked(read, "error:TimeoutError", is_it=True).sentences[0] == CSP_ON_ITS_PORTAL
     stopped = runner._not_checked(read, "error:TimeoutError")
     assert mandatory.not_read_sentence() not in stopped.sentences
     # IT hardware: CSP Enterprises was never to be searched for, so it is not among what the time ran out on.

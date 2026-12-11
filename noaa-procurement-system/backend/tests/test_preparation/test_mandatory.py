@@ -297,9 +297,24 @@ async def test_the_check_of_a_purchase_not_read_and_settled_as_not_it_says_nothi
     for is_it in (True, None):
         result = await mandatory.check(agent_provider, None, [LINE], is_it=is_it)
         assert result.sentences[0] == NOT_READ and result.notes[0] == NOT_READ
-    # A purchase that was read is judged by its reading, as before: the answer changes nothing of the check.
-    read = await mandatory.check(agent_provider, _reading(is_it_hardware=True), [LINE], is_it=False)
-    assert read.sentences[0] == CSP_ON_ITS_PORTAL
+
+
+async def test_a_person_s_answer_that_the_purchase_is_not_it_wins_over_a_reading_of_it_hardware(
+        agent_provider) -> None:
+    """ "Is this IT: No" is never read beside a sentence about the source for IT hardware."""
+    hardware = _reading(is_it_hardware=True)
+    read = await mandatory.check(agent_provider, hardware, [LINE], is_it=False)
+    assert read.sentences and not [said for said in read.sentences + read.notes if "CSP" in said or "csporders" in said]
+    assert "csp" not in [rule.key for rule in mandatory.applicable_rules(hardware, is_it=False)]
+    # The rules that are not for IT purchases only are judged as ever.
+    assert ([rule.key for rule in mandatory.applicable_rules(hardware, is_it=False)]
+            == [key for key in _keys(hardware) if key != "csp"])
+    # Answered "Yes", or by nobody, the purchase is judged by its reading as before.
+    for is_it in (True, None):
+        read = await mandatory.check(agent_provider, hardware, [LINE], is_it=is_it)
+        assert read.sentences[0] == CSP_ON_ITS_PORTAL and read.notes[0] == CSP_ON_ITS_PORTAL
+        assert "csp" in [rule.key for rule in mandatory.applicable_rules(hardware, is_it=is_it)]
+    assert "csp" in _keys(hardware)
 
 
 async def test_no_search_is_made_for_csp_enterprises_and_the_requestor_is_sent_to_its_portal(agent_provider) -> None:

@@ -114,7 +114,8 @@ class MandatoryRule:
     # is said here and nowhere else.
     portal: str | None = None
     # Whether the rule is for IT purchases only: once a person has answered
-    # that the purchase is not IT, it cannot apply (not_read_sentence).
+    # that the purchase is not IT, it does not apply, read or not
+    # (applicable_rules, not_read_sentence).
     it_only: bool = False
 
     @property
@@ -214,8 +215,17 @@ class MandatoryResult:
     unclear: dict[str, int] = field(default_factory=dict)
 
 
-def applicable_rules(reading: Reading | None) -> list[MandatoryRule]:
-    return [rule for rule in RULES if rule.applies(reading)]
+def applicable_rules(reading: Reading | None, is_it: bool | None = None) -> list[MandatoryRule]:
+    """The rules that apply to the purchase as it was read.
+
+    ``is_it`` is a person's own answer to whether the purchase is IT, when
+    one was given (None when nobody has answered). The person's answer
+    wins: with "not IT", a rule for IT purchases only does not apply,
+    whatever the reading says, so that nothing is said of the source for IT
+    hardware beside "is this IT: No". Answered "Yes", or by nobody, the
+    rules follow the reading alone.
+    """
+    return [rule for rule in RULES if rule.applies(reading) and not (rule.it_only and is_it is False)]
 
 
 def is_source_site(rule: MandatoryRule, domain: str) -> bool:
@@ -731,12 +741,13 @@ async def check(
     the sentences are then still those of one result.
 
     ``is_it`` is a person's own answer to whether the purchase is IT, when
-    one was given. It changes only what is said of a purchase that was not
-    read (``not_read_sentence``); one that was read is judged by its reading.
+    one was given. With "not IT", nothing is said of a rule for IT purchases
+    only, whether the purchase was read (``applicable_rules``) or not
+    (``not_read_sentence``); otherwise the rules follow the reading.
     """
     if not lines:
         return MandatoryResult([], [], [], SKIPPED)
-    rules = applicable_rules(reading)
+    rules = applicable_rules(reading, is_it)
     pairs = [(rule, line) for rule in rules if rule.sites for line in lines]
     results = await _search_all(provider, pairs, time_limit)
     findings: list[MandatoryFinding] = []
