@@ -239,18 +239,30 @@ SEC889_WHY = {
     "stopping": "PrincessFITARABot was stopping, so nothing was looked up",
     "time": "the agent ran out of time",
     "refused": "SAM.gov refused the agent's API key",
+    # SAM was seen to answer a key it does not accept with a 404, as a site answers an address it does not know.
+    "address": ("SAM.gov answered the agent's request with HTTP 404 (not found), which can mean an address it does "
+                "not know or an API key it does not accept, so nothing could be read"),
     "limit": "SAM.gov's limit of requests for the agent's API key was reached",
     "unreachable": "SAM.gov could not be reached, or what it answered could not be read",
     "failed": "the lookup failed",
     "not_found": "no active registration that could be read was found under that name",
     "ambiguous": ("SAM.gov returned one or more active registrations under that name or a similar one, and "
                   "none could be taken as the vendor's with certainty"),
+    # Whether one registration is the only one of the name was not established: nothing is said of any.
+    "more": ("SAM.gov counts more registrations under that name or a similar one than it sent the agent, so none "
+             "could be taken as the vendor's with certainty"),
+    "uncounted": ("SAM.gov gave no count that could be read of the registrations it holds under that name or a "
+                  "similar one, so the agent cannot tell whether it was sent them all, and none could be taken as "
+                  "the vendor's with certainty"),
+    "unread": ("one or more of the entries SAM.gov sent for that name could not be read as registrations, so none "
+               "could be taken as the vendor's with certainty"),
     "unreadable": "the one registration SAM.gov returned under that name could not be read",
     "no_answers": ("the one active registration under that name, {legal} (UEI {uei}), holds no answer to "
                    "FAR 52.204-26 that could be read"),
 }
 # The client's notes for a lookup that failed, as reasons here.
-_SAM_ERRORS = {sam.KEY_REFUSED: "refused", sam.LIMIT_REACHED: "limit", sam.UNREACHABLE: "unreachable"}
+_SAM_ERRORS = {sam.KEY_REFUSED: "refused", sam.NO_SUCH_ADDRESS: "address", sam.LIMIT_REACHED: "limit",
+               sam.UNREACHABLE: "unreachable"}
 # No lookup was made, and none is said to have been.
 SEC889_NO_NAME = ("The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent "
                   "has the vendor's website ({site}) but no company name for it that it relies on. The "
@@ -895,14 +907,17 @@ def _sec889_found(run: _Run, name: str, finding: SamRepresentationFinding) -> st
 
     The tick is given only when exactly one active registration has the
     name as its legal name and no other could equally be the vendor (the
-    client's "registered"), SAM.gov does not mark it as excluded, and both
+    client's "registered", which it gives only when SAM.gov's own count says
+    that all it holds under the name was sent, and all of it could be read),
+    SAM.gov does not mark it as excluded, and both
     answers to FAR 52.204-26 are "No". A "Yes" and an exclusion are each a
     warning (kind ``sec889``). In every other case the answer is left out,
     and a note says what was read and what was not. The registration's page
     is cited whenever something it holds is said.
     """
     if finding.match != "registered" or len(finding.candidates) != 1:
-        _not_read(run, name, "not_found" if finding.match == "not_found" else "ambiguous")
+        # "registered" with any other number of candidates is no finding the client gives: as several.
+        _not_read(run, name, "ambiguous" if finding.match == "registered" else finding.match)
         return NO_ANSWER
     entity = finding.candidates[0]
     # Whoever registered typed the legal name: it is shown as a name, with nothing that punctuates a sentence.

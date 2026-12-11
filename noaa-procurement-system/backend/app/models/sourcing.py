@@ -7,6 +7,10 @@ from pydantic import BaseModel, Field
 from app.models.text import TextBody
 
 SamMatch = Literal["registered", "ambiguous", "not_found"]
+# What the lookup of a representation can also find: SAM holds more registrations than it sent
+# ("more"), it gave no count of them to tell by ("uncounted"), or something it sent among them
+# could not be read ("unread"). In none of them is one registration known to be the only one.
+SamRepresentationMatch = Literal["registered", "ambiguous", "not_found", "more", "uncounted", "unread"]
 
 
 class SamEntity(BaseModel):
@@ -43,8 +47,13 @@ class SamRepresentation(SamEntity):
 
 
 class SamRepresentationFinding(BaseModel):
-    """As SamFinding, for a lookup that asked for the representations too."""
-    match: SamMatch
+    """As SamFinding, for a lookup that asked for the representations too.
+
+    "registered" is given only when SAM's own count says that everything it
+    holds under the name was sent, and all of it could be read. There are
+    no candidates for "more", "uncounted" and "unread".
+    """
+    match: SamRepresentationMatch
     candidates: list[SamRepresentation] = Field(default_factory=list)
 
 

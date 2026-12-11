@@ -24,6 +24,14 @@ them), ``answerText`` "Yes" or "No"; entityRegistration.exclusionStatusFlag
 is "Y" or "N". repsAndCerts.pdfLinks carries a placeholder for the key and
 is never read. The sourcing checks do not ask for that section, and what
 they store is unchanged.
+
+A representation is what a compliance answer may rest on, so that lookup
+takes nothing for granted that the sourcing lookup does: SAM's
+``totalRecords`` must say, for both searches, that the registrations sent
+are all it holds (NOT verified live: how many SAM sends at once, and that
+``totalRecords`` counts every match; no further page is asked for, a lookup
+staying at two requests); every record sent must be readable; the answer
+must hold a list under ``entityData``; and nothing is answered from a cache.
 """
 import logging
 import re
@@ -32,7 +40,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import httpx
 from pydantic import ValidationError
@@ -80,6 +88,9 @@ NOT_CONFIGURED = "SAM is not configured; check at sam.gov."
 KEY_REFUSED = "The SAM API key was refused."
 LIMIT_REACHED = "SAM's daily limit was reached."
 UNREACHABLE = "SAM could not be reached."
+# Only the representation lookup says this of a 404; to the sourcing lookup it is a refused key, as
+# SAM was seen to answer one (see above), though an address SAM does not know is answered the same.
+NO_SUCH_ADDRESS = "SAM answered HTTP 404."
 
 _SUFFIXES = {"inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "limited",
              "lp", "llp", "pllc", "plc", "gmbh", "ag", "sa"}
@@ -158,42 +169,70 @@ def _representation(record: dict) -> dict[str, bool | None]:
             "excluded": _yes_no(reg.get("exclusionStatusFlag"), "y", "n")}
 
 
-def _parse(payload: object, kind: type[E], more: Callable[[dict], dict[str, object]] | None = None) -> list[E]:
-    records = payload.get("entityData") if isinstance(payload, dict) else None
-    entities: list[E] = []
-    for record in records or []:
-        if not isinstance(record, dict):
-            continue
-        reg = record.get("entityRegistration") or {}
-        if not isinstance(reg, dict):
-            continue
-        uei, name = reg.get("ueiSAM"), reg.get("legalBusinessName")
-        if not isinstance(uei, str) or not uei or not isinstance(name, str) or not name:
-            continue
-        dba = reg.get("dbaName")
-        try:
-            entities.append(kind(
-                legal_name=name,
-                dba_name=dba if isinstance(dba, str) and dba else None,
-                uei=uei,
-                registration_status=reg.get("registrationStatus"),
-                expiration_date=reg.get("registrationExpirationDate"),
-                small_naics=_small_naics(record),
-                **(more(record) if more else {}),
-            ))
-        except ValidationError:
-            logger.warning("Skipped a malformed SAM record")
-    return entities
+def _entity(record: object, kind: type[E], more: Callable[[dict], dict[str, object]] | None = None) -> E | None:
+    """One record of a search response as a registration, or None for one that cannot be read as one."""
+    if not isinstance(record, dict):
+        return None
+    reg = record.get("entityRegistration") or {}
+    if not isinstance(reg, dict):
+        return None
+    uei, name = reg.get("ueiSAM"), reg.get("legalBusinessName")
+    if not isinstance(uei, str) or not uei or not isinstance(name, str) or not name:
+        return None
+    dba = reg.get("dbaName")
+    try:
+        return kind(
+            legal_name=name,
+            dba_name=dba if isinstance(dba, str) and dba else None,
+            uei=uei,
+            registration_status=reg.get("registrationStatus"),
+            expiration_date=reg.get("registrationExpirationDate"),
+            small_naics=_small_naics(record),
+            **(more(record) if more else {}),
+        )
+    except ValidationError:
+        logger.warning("Skipped a malformed SAM record")
+        return None
 
 
 def parse_entities(payload: object) -> list[SamEntity]:
     """The usable registrations in a search response. Malformed records are skipped."""
-    return _parse(payload, SamEntity)
+    records = payload.get("entityData") if isinstance(payload, dict) else None
+    return [entity for entity in (_entity(record, SamEntity) for record in records or []) if entity is not None]
 
 
-def parse_representations(payload: object) -> list[SamRepresentation]:
-    """As ``parse_entities``, each registration with what it says for Section 889."""
-    return _parse(payload, SamRepresentation, _representation)
+@dataclass(frozen=True)
+class RepresentationsRead:
+    """One search of the representation lookup: what was read, and whether that is all SAM holds.
+
+    ``unread`` when a record SAM sent could not be read as a registration.
+    ``count`` is "all" when SAM's ``totalRecords`` is a count no greater
+    than the records it sent, "more" when it is greater, and "uncounted"
+    when it is missing or no count (a whole number, zero or more).
+    """
+    entities: list[SamRepresentation]
+    unread: bool
+    count: Literal["all", "more", "uncounted"]
+
+
+def read_representations(payload: object) -> RepresentationsRead:
+    """What a search response holds, each registration with what it says for Section 889.
+
+    Raises SamError when the answer holds no list of registrations: that is
+    not an answer that none is registered.
+    """
+    records = payload.get("entityData") if isinstance(payload, dict) else None
+    if not isinstance(records, list):
+        logger.warning("SAM answered with no list of registrations")
+        raise SamError(UNREACHABLE)
+    total = payload.get("totalRecords")
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        count: Literal["all", "more", "uncounted"] = "uncounted"
+    else:
+        count = "more" if total > len(records) else "all"
+    read = [_entity(record, SamRepresentation, _representation) for record in records]
+    entities = [entity for entity in read if entity is not None]
+    return RepresentationsRead(entities, len(entities) < len(records), count)
 
 
 def _decide(name: str, entities: list[E]) -> tuple[SamMatch, list[E]]:
@@ -226,9 +265,20 @@ def match(name: str, entities: list[SamEntity]) -> SamFinding:
     return SamFinding(match=found, candidates=candidates)
 
 
-def match_representation(name: str, entities: list[SamRepresentation]) -> SamRepresentationFinding:
-    """As ``match``, by the same rule, for registrations read with their representations."""
-    found, candidates = _decide(name, entities)
+def match_representation(name: str, searches: list[RepresentationsRead]) -> SamRepresentationFinding:
+    """As ``match``, by the same rule, for registrations read with their representations.
+
+    The rule is put only to a reading known to be whole: when SAM holds
+    more than it sent for either search, gave no count for one, or sent a
+    record that could not be read, that is the finding, and it has no
+    candidates, for one that was not read may be the vendor's as well.
+    """
+    for incomplete in ("more", "uncounted"):
+        if any(search.count == incomplete for search in searches):
+            return SamRepresentationFinding(match=incomplete)
+    if any(search.unread for search in searches):
+        return SamRepresentationFinding(match="unread")
+    found, candidates = _decide(name, [entity for search in searches for entity in search.entities])
     return SamRepresentationFinding(match=found, candidates=candidates)
 
 
@@ -238,12 +288,12 @@ class SamClient:
         # None means a client per lookup: an AsyncClient must not be shared
         # across event loops, and each background run may have its own.
         self._http = http
+        # Of the sourcing lookup only: a representation is read each time it is asked for.
         self._cache: dict[str, tuple[float, SamFinding]] = {}
-        # Kept apart: a sourcing lookup holds no representation, and is never answered with one.
-        self._representations: dict[str, tuple[float, SamRepresentationFinding]] = {}
 
-    async def _search(self, http: httpx.AsyncClient, param: str, name: str, sections: str = SOURCING_SECTIONS,
-                      parse: Callable[[object], list[E]] = parse_entities) -> list[E]:
+    async def _answer(self, http: httpx.AsyncClient, param: str, name: str, sections: str,
+                      on_404: str = KEY_REFUSED) -> object:
+        """What SAM answered to one search, as JSON. Raises SamError; ``on_404`` is the note for an HTTP 404."""
         params = {
             param: name,
             "registrationStatus": "A",
@@ -257,6 +307,9 @@ class SamClient:
             level = logging.WARNING if isinstance(e, httpx.HTTPError) else logging.ERROR
             logger.log(level, "SAM request failed: %s", type(e).__name__)
             raise SamError(UNREACHABLE) from None
+        if response.status_code == 404 and on_404 != KEY_REFUSED:
+            logger.warning("SAM answered HTTP 404")
+            raise SamError(on_404)
         if response.status_code in (401, 403, 404):
             logger.warning("SAM refused the API key (HTTP %s)", response.status_code)
             raise SamError(KEY_REFUSED)
@@ -267,7 +320,7 @@ class SamClient:
             logger.warning("SAM answered HTTP %s", response.status_code)
             raise SamError(UNREACHABLE)
         try:
-            return parse(response.json())
+            return response.json()
         except ValueError:
             logger.warning("SAM answered with something that is not JSON")
             raise SamError(UNREACHABLE) from None
@@ -296,40 +349,41 @@ class SamClient:
         """As ``lookup``, with what each registration says for Section 889. Raises SamError.
 
         The same two searches, by the same normalised name and matched by
-        the same rule; only the sections asked for differ. Nothing but the
-        name is sent. Cached as ``lookup`` caches, apart from it.
+        the same rule, put only to a reading known to be whole (see
+        ``match_representation``); the sections asked for differ. Nothing
+        but the name is sent. Never cached: SAM is asked each time, twice,
+        so that what is said of a registration is what SAM holds now.
         """
-        key = normalise(name)
-        if not key:
+        term = normalise(name)
+        if not term:
             return SamRepresentationFinding(match="not_found")
-        cached = self._representations.get(key)
-        if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
-            return cached[1]
-        asked = (name, REPRESENTATION_SECTIONS, parse_representations)
         if self._http is not None:
-            entities = await self._search_both(self._http, *asked)
+            searches = await self._read_both(self._http, term)
         else:
             async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as http:
-                entities = await self._search_both(http, *asked)
-        finding = match_representation(name, entities)
-        self._remember(key, finding, self._representations)
-        return finding
+                searches = await self._read_both(http, term)
+        return match_representation(name, searches)
 
-    async def _search_both(self, http: httpx.AsyncClient, name: str, sections: str = SOURCING_SECTIONS,
-                           parse: Callable[[object], list[E]] = parse_entities) -> list[E]:
+    async def _read_both(self, http: httpx.AsyncClient, term: str) -> list[RepresentationsRead]:
+        return [read_representations(await self._answer(http, param, term, REPRESENTATION_SECTIONS, NO_SUCH_ADDRESS))
+                for param in ("legalBusinessName", "dbaName")]
+
+    async def _search(self, http: httpx.AsyncClient, param: str, name: str) -> list[SamEntity]:
+        return parse_entities(await self._answer(http, param, name, SOURCING_SECTIONS))
+
+    async def _search_both(self, http: httpx.AsyncClient, name: str) -> list[SamEntity]:
         term = normalise(name)
-        entities = await self._search(http, "legalBusinessName", term, sections, parse)
-        return entities + await self._search(http, "dbaName", term, sections, parse)
+        entities = await self._search(http, "legalBusinessName", term)
+        return entities + await self._search(http, "dbaName", term)
 
-    def _remember(self, key: str, finding: SamFinding | SamRepresentationFinding, cache: dict | None = None) -> None:
-        cache = self._cache if cache is None else cache
+    def _remember(self, key: str, finding: SamFinding) -> None:
         now = time.monotonic()
-        for k in [k for k, (at, _) in cache.items() if now - at >= CACHE_SECONDS]:
-            del cache[k]
-        cache.pop(key, None)
-        cache[key] = (now, finding)
-        while len(cache) > MAX_CACHE_ENTRIES:
-            del cache[next(iter(cache))]
+        for k in [k for k, (at, _) in self._cache.items() if now - at >= CACHE_SECONDS]:
+            del self._cache[k]
+        self._cache.pop(key, None)
+        self._cache[key] = (now, finding)
+        while len(self._cache) > MAX_CACHE_ENTRIES:
+            del self._cache[next(iter(self._cache))]
 
 
 _client: SamClient | None = None
@@ -365,7 +419,12 @@ class KeyExpiry:
                 "(SAM_API_KEY_EXPIRES): it needs renewing.")
 
 
-def key_expiry(today: date | None = None) -> KeyExpiry | None:
+def today() -> date:
+    """Today's date, by UTC: what the key's expiry date and a registration's are compared with."""
+    return datetime.now(UTC).date()
+
+
+def key_expiry(on: date | None = None) -> KeyExpiry | None:
     """What to say of the key's expiry date: within KEY_EXPIRY_WARNING_DAYS of it, or past it. Else None.
 
     By the setting alone, which a person keeps: SAM.gov is not asked, and
@@ -374,7 +433,7 @@ def key_expiry(today: date | None = None) -> KeyExpiry | None:
     day = get_settings().SAM_API_KEY_EXPIRES
     if day is None:
         return None
-    today = today or datetime.now(UTC).date()
-    if today > day:
+    on = on or today()
+    if on > day:
         return KeyExpiry(day, True)
-    return KeyExpiry(day, False) if day - today <= timedelta(days=KEY_EXPIRY_WARNING_DAYS) else None
+    return KeyExpiry(day, False) if day - on <= timedelta(days=KEY_EXPIRY_WARNING_DAYS) else None

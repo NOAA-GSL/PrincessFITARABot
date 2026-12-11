@@ -34,7 +34,7 @@ from tests.test_preparation.test_runner import (
     write_intake,
     write_pending,
 )
-from tests.test_sourcing.test_sam_representation import KEY, PDF_LINKS, answers, record
+from tests.test_sourcing.test_sam_representation import KEY, PDF_LINKS, answers, record, unreadable_records
 
 UEI = "ACME00000001"
 SAM_SOURCE = {"title": "SAM.gov entity record", "url": f"https://sam.gov/entity/{UEI}/coreData"}
@@ -81,6 +81,18 @@ class Sam:
     @property
     def names(self) -> list[dict[str, str]]:
         return [dict(request.url.params) for request in self.seen]
+
+
+def sam_answering(monkeypatch: pytest.MonkeyPatch, legal: object, dba: object = None) -> None:
+    """The SAM client of a test whose two searches are answered with these bodies, whatever they are."""
+    none = {"totalRecords": 0, "entityData": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=legal if "legalBusinessName" in request.url.params else
+                              none if dba is None else dba)
+
+    client = sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)
 
 
 @pytest.fixture
@@ -312,15 +324,139 @@ async def test_anything_but_one_exact_match_is_said_and_nothing_is_ticked(
     assert outcomes(prep)["sec889"] == "no_answer"
 
 
-async def test_a_registration_whose_identifier_is_no_identifier_is_not_cited_or_ticked(
+def nothing_of_a_registration(prep: Preparation) -> None:
+    assert sec889_flags(prep) == [] and "sec889" not in prep.result["answers"]
+    assert "sec889" not in prep.result["reasons"]
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
+    assert UEI not in json.dumps(prep.result)
+
+
+ONE = {"totalRecords": 1, "entityData": [record("Acme LLC", UEI)]}
+A_PAGE = [record("Acme LLC", UEI)] + [record(f"Acme Parts {n} LLC", f"ACMEPARTS{n:03d}") for n in range(9)]
+
+
+@pytest.mark.parametrize(("legal", "dba"), [
+    ({"totalRecords": 25, "entityData": A_PAGE}, None),
+    ({"totalRecords": 2, "entityData": ONE["entityData"]}, None),
+    (ONE, {"totalRecords": 3, "entityData": []}),
+], ids=["a page of twenty-five", "one of two", "trading names that were not sent"])
+async def test_more_registrations_in_sam_than_it_sent_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        legal: dict, dba: dict | None) -> None:
+    """SAM's count is above what it sent: a second registration of the very name may be among the rest."""
+    one_vendor(preparing)
+    sam_answering(monkeypatch, legal, dba)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "SAM.gov counts more registrations under that name or a similar one than it sent the agent, so none "
+        "could be taken as the vendor's with certainty")]
+    nothing_of_a_registration(prep)
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+@pytest.mark.parametrize("total", [None, "1", True, -1, 1.5], ids=repr)
+async def test_no_count_from_sam_that_can_be_read_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        total: object) -> None:
+    one_vendor(preparing)
+    sam_answering(monkeypatch, {"totalRecords": total, "entityData": [record("Acme LLC", UEI)]})
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "SAM.gov gave no count that could be read of the registrations it holds under that name or a similar "
+        "one, so the agent cannot tell whether it was sent them all, and none could be taken as the vendor's "
+        "with certainty")]
+    nothing_of_a_registration(prep)
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+async def test_no_count_at_all_for_the_trading_names_is_said_and_nothing_is_ticked(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
         monkeypatch: pytest.MonkeyPatch) -> None:
     one_vendor(preparing)
-    Sam(monkeypatch, [record("Acme LLC", "x/../y?z")])
+    sam_answering(monkeypatch, ONE, {"entityData": []})
+    prep = await run(ready_to_run)
+    assert [text for text in said_of_sam(prep) if "gave no count that could be read" in text]
+    nothing_of_a_registration(prep)
+
+
+@pytest.mark.parametrize("unreadable", unreadable_records(),
+                         ids=["a number for a date", "no identifier", "no name", "no registration", "text", "nothing"])
+async def test_a_record_beside_the_match_that_cannot_be_read_is_said_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        unreadable: object) -> None:
+    """It may be a second registration of the name, with a "Yes": the one that was read is not ticked for it."""
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", UEI), unreadable])
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read(
+        "one or more of the entries SAM.gov sent for that name could not be read as registrations, so none "
+        "could be taken as the vendor's with certainty")]
+    nothing_of_a_registration(prep)
+    assert outcomes(prep)["sec889"] == "no_answer"
+
+
+async def test_a_record_that_cannot_be_read_and_no_other_is_not_said_to_be_no_registration(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    one_vendor(preparing)
+    Sam(monkeypatch, [], [unreadable_records()[0]])
+    prep = await run(ready_to_run)
+    [said] = said_of_sam(prep)
+    assert "could not be read as registrations" in said and "no active registration" not in said
+
+
+@pytest.mark.parametrize(("legal", "dba"), [
+    (ONE, {"error": {"code": "INTERNAL", "message": "try later"}}),
+    ({"totalRecords": 0}, None),
+    ({"totalRecords": 0, "entityData": None}, None),
+    (ONE, []),
+], ids=["an error for the trading names", "no list", "null for the list", "a list for the answer"])
+async def test_an_answer_from_sam_with_no_list_of_registrations_is_said_as_not_read_and_nothing_is_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        legal: object, dba: object) -> None:
+    """HTTP 200 with no list under entityData: whether another entity has or trades under the name is not known."""
+    one_vendor(preparing)
+    sam_answering(monkeypatch, legal, dba)
+    prep = await run(ready_to_run)
+    assert said_of_sam(prep) == [not_read("SAM.gov could not be reached, or what it answered could not be read")]
+    nothing_of_a_registration(prep)
+    assert "try later" not in json.dumps(prep.result)
+    assert outcomes(prep)["sec889"] == "error:SamError"
+
+
+async def test_a_vendor_excluded_after_a_first_preparation_is_not_ticked_by_the_next(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing of a registration is kept from one preparation to the next: each reads SAM.gov itself."""
+    one_vendor(preparing)
+    found = record("Acme LLC", UEI)
+    looked = Sam(monkeypatch, [found])
+    prep = await run(ready_to_run)
+    assert prep.result["answers"]["sec889"] == "Yes" and len(looked.seen) == 2
+    found["entityRegistration"]["exclusionStatusFlag"] = "Y"
+    write_pending(ready_to_run, "run-2")
+    prep = await run(ready_to_run, "run-2")
+    assert len(looked.seen) == 4
+    assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
+    assert sec889_flags(prep) == [
+        "SAM.gov: Acme LLC (UEI ACME00000001) is marked in SAM.gov as having an active exclusion." + ATTENTION + BY_NAME]
+
+
+@pytest.mark.parametrize("identifier", ["x/../y?z", "ACME00000001/../x", "ACME00000001?x=1", "ACME00000001\n",
+                                        "ACME0000001", "acme00000001"],
+                         ids=["no identifier", "one and a path after it", "one and a query after it",
+                              "one and a line break", "one character short", "small letters"])
+async def test_a_registration_whose_identifier_is_no_identifier_is_not_cited_or_ticked(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        identifier: str) -> None:
+    """Twelve capitals and digits and nothing else: one followed by anything more is not put into an address."""
+    one_vendor(preparing)
+    Sam(monkeypatch, [record("Acme LLC", identifier)])
     prep = await run(ready_to_run)
     assert said_of_sam(prep) == [not_read(
         "the one registration SAM.gov returned under that name could not be read")]
-    assert "sec889" not in prep.result["answers"] and "x/../y" not in json.dumps(prep.result)
+    assert "sec889" not in prep.result["answers"] and identifier.strip() not in json.dumps(prep.result)
+    assert not [source for source in prep.result["sources"] if "sam.gov" in source["url"]]
     assert outcomes(prep)["sec889"] == "no_answer"
 
 
@@ -354,12 +490,14 @@ async def test_without_a_key_nothing_is_looked_up_and_that_is_said(
 
 @pytest.mark.parametrize(("status", "fails", "why"), [
     (403, None, "SAM.gov refused the agent's API key"),
-    (404, None, "SAM.gov refused the agent's API key"),
+    (401, None, "SAM.gov refused the agent's API key"),
+    (404, None, "SAM.gov answered the agent's request with HTTP 404 (not found), which can mean an address it does "
+                "not know or an API key it does not accept, so nothing could be read"),
     (429, None, "SAM.gov's limit of requests for the agent's API key was reached"),
     (500, None, "SAM.gov could not be reached, or what it answered could not be read"),
     (200, httpx.ConnectError(f"no route to api.sam.gov?api_key={KEY}"),
      "SAM.gov could not be reached, or what it answered could not be read"),
-], ids=["refused", "refused as SAM does it", "limit", "an error of SAM's", "unreachable"])
+], ids=["forbidden", "refused", "not found", "limit", "an error of SAM's", "unreachable"])
 async def test_a_lookup_that_failed_is_said_with_its_reason_and_nothing_is_ticked(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture, status: int, fails: Exception | None, why: str) -> None:

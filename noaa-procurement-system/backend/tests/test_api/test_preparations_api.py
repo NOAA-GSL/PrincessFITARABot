@@ -212,7 +212,8 @@ def sam_answers(monkeypatch: pytest.MonkeyPatch, provides: str) -> list[httpx.Re
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         found = [sam_record("Acme LLC", "ACME00000001", far=sam_far(provides, "No"))]
-        return httpx.Response(200, json={"entityData": found if "legalBusinessName" in request.url.params else []})
+        found = found if "legalBusinessName" in request.url.params else []
+        return httpx.Response(200, json={"totalRecords": len(found), "entityData": found})
 
     client = sam.SamClient(SAM_KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     monkeypatch.setattr("app.sourcing.sam.get_client", lambda: client)

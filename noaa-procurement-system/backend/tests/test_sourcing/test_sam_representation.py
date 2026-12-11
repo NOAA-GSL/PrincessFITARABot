@@ -130,26 +130,140 @@ async def test_a_sourcing_lookup_reads_no_representation_and_stores_none() -> No
         "legal_name", "dba_name", "uei", "registration_status", "expiration_date", "small_naics"}
 
 
-async def test_the_two_lookups_are_cached_apart() -> None:
+async def test_a_representation_is_never_answered_from_a_cache_and_the_sourcing_lookup_still_is() -> None:
+    """What a registration says today is what a tick rests on: it is read each time it is asked for."""
     seen: list[httpx.Request] = []
     client = client_for([record("Acme LLC", "ACME00000001")], seen=seen)
     first = await client.lookup_representation("Acme")
     assert len(seen) == 2
-    assert await client.lookup_representation("ACME, LLC") is first and len(seen) == 2
+    again = await client.lookup_representation("ACME, LLC")
+    assert again == first and again is not first and len(seen) == 4
     plain = await client.lookup("Acme")
-    assert len(seen) == 4 and not hasattr(plain.candidates[0], "excluded")
-    assert await client.lookup_representation("Acme") is first and len(seen) == 4
+    assert len(seen) == 6 and not hasattr(plain.candidates[0], "excluded")
+    assert await client.lookup("Acme") is plain and len(seen) == 6
+    await client.lookup_representation("Acme")
+    assert len(seen) == 8
+
+
+async def test_a_registration_excluded_after_a_first_lookup_is_read_as_excluded_by_the_next() -> None:
+    found = [record("Acme LLC", "ACME00000001")]
+    client = client_for(found)
+    assert (await client.lookup_representation("Acme")).candidates[0].excluded is False
+    found[0]["entityRegistration"]["exclusionStatusFlag"] = "Y"
+    assert (await client.lookup_representation("Acme")).candidates[0].excluded is True
 
 
 async def test_a_lookup_that_failed_is_not_cached_and_says_no_more_than_the_sourcing_lookup(
         caplog: pytest.LogCaptureFixture) -> None:
-    replies = iter([httpx.Response(429, text=f"slow down {KEY}"), httpx.Response(200, json={"entityData": []}),
-                    httpx.Response(200, json={"entityData": []})])
+    none = {"totalRecords": 0, "entityData": []}
+    replies = iter([httpx.Response(429, text=f"slow down {KEY}"), httpx.Response(200, json=none),
+                    httpx.Response(200, json=none)])
     client = sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: next(replies))))
     with caplog.at_level(logging.DEBUG), pytest.raises(sam.SamError) as raised:
         await client.lookup_representation("Acme")
     assert raised.value.note == sam.LIMIT_REACHED and KEY not in str(raised.value) and KEY not in caplog.text
     assert (await client.lookup_representation("Acme")).match == "not_found"
+
+
+# ── whether every registration SAM holds under the name was read ─────────────
+
+def answering(legal: object, dba: object = None) -> sam.SamClient:
+    """A client whose two searches are answered with these bodies, whatever they are."""
+    none = {"totalRecords": 0, "entityData": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=legal if "legalBusinessName" in request.url.params else
+                              none if dba is None else dba)
+    return sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+async def test_more_registrations_than_the_answer_holds_is_a_finding_of_its_own_with_no_candidate() -> None:
+    """SAM says 25 match and sends some: another registration of the very name may be among the rest."""
+    page = [record("Acme LLC", "ACME00000001")] + [record(f"Acme Parts {n} LLC", f"ACMEPARTS{n:03d}") for n in range(9)]
+    one = {"totalRecords": 1, "entityData": [record("Acme LLC", "ACME00000001")]}
+    for legal, dba in (({"totalRecords": 25, "entityData": page}, None),
+                       ({"totalRecords": 2, "entityData": one["entityData"]}, None),
+                       (one, {"totalRecords": 1, "entityData": []}),
+                       (one, {"totalRecords": 11, "entityData": page})):
+        finding = await answering(legal, dba).lookup_representation("Acme")
+        assert (finding.match, finding.candidates) == ("more", [])
+    assert (await answering(one).lookup_representation("Acme")).match == "registered"
+
+
+@pytest.mark.parametrize("total", [None, "1", 1.0, True, -1, [1], {}], ids=repr)
+async def test_a_count_that_is_missing_or_no_count_is_a_finding_of_its_own_with_no_candidate(total: object) -> None:
+    """Without SAM's own count nothing says that the registrations sent are all there are. True is no count."""
+    found = {"totalRecords": total, "entityData": [record("Acme LLC", "ACME00000001")]}
+    good = {"totalRecords": 1, "entityData": found["entityData"]}
+    for legal, dba in ((found, None), (good, {"totalRecords": total, "entityData": []})):
+        finding = await answering(legal, dba).lookup_representation("Acme")
+        assert (finding.match, finding.candidates) == ("uncounted", [])
+    without = {"entityData": [record("Acme LLC", "ACME00000001")]}
+    assert (await answering(without).lookup_representation("Acme")).match == "uncounted"
+    assert (await answering(good, {"entityData": []}).lookup_representation("Acme")).match == "uncounted"
+
+
+def unreadable_records() -> list[object]:
+    number_for_a_date = record("ACME Inc.", "ACME00000002", far=answers("Yes", "Yes"))
+    number_for_a_date["entityRegistration"]["registrationExpirationDate"] = 20270301
+    no_identifier = record("ACME Inc.", "ACME00000002")
+    del no_identifier["entityRegistration"]["ueiSAM"]
+    no_name = record("ACME Inc.", "ACME00000002")
+    no_name["entityRegistration"]["legalBusinessName"] = None
+    return [number_for_a_date, no_identifier, no_name, {"entityRegistration": "junk"}, "junk", None]
+
+
+@pytest.mark.parametrize("unreadable", unreadable_records(),
+                         ids=["a number for a date", "no identifier", "no name", "no registration", "text", "nothing"])
+async def test_a_record_that_cannot_be_read_is_a_finding_of_its_own_with_no_candidate(unreadable: object) -> None:
+    """It may be a second registration of the very name: the one beside it is not taken as the only one."""
+    one = record("Acme LLC", "ACME00000001")
+    for legal, dba in (([one, unreadable], []), ([one], [unreadable]), ([unreadable], [])):
+        finding = await client_for(legal, dba).lookup_representation("Acme")
+        assert (finding.match, finding.candidates) == ("unread", [])
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"code": "INTERNAL", "message": "try later"}}, {"totalRecords": 0}, {"totalRecords": 0, "entityData": None},
+    {"totalRecords": 1, "entityData": {"entityRegistration": {}}}, {"totalRecords": 0, "entityData": ""}, [], "text",
+], ids=["an error", "no list", "null", "an object", "text for a list", "a list", "text"])
+async def test_an_answer_that_holds_no_list_of_registrations_is_not_read_as_none_registered(
+        body: object, caplog: pytest.LogCaptureFixture) -> None:
+    """HTTP 200 and JSON, but no list under entityData: whether anything is registered is not known."""
+    one = {"totalRecords": 1, "entityData": [record("Acme LLC", "ACME00000001")]}
+    for legal, dba in ((body, None), (one, body)):
+        with caplog.at_level(logging.DEBUG), pytest.raises(sam.SamError) as raised:
+            await answering(legal, dba).lookup_representation("Acme")
+        assert raised.value.note == sam.UNREACHABLE
+    assert "Acme" not in caplog.text and "try later" not in caplog.text
+
+
+async def test_the_sourcing_lookup_reads_such_answers_as_it_did() -> None:
+    """Only the representation lookup asks for SAM's count and a list: the sourcing checks are as they were."""
+    found = [record("Acme LLC", "ACME00000001")]
+    assert (await answering({"totalRecords": 25, "entityData": found}).lookup("Acme")).match == "registered"
+    assert (await answering({"entityData": found}, {"entityData": []}).lookup("Acme")).match == "registered"
+    assert (await answering({"entityData": [*found, "junk"]}, {}).lookup("Acme")).match == "registered"
+    assert (await answering({"error": "try later"}, {}).lookup("Acme")).match == "not_found"
+
+
+async def test_a_404_is_an_answer_of_its_own_to_this_lookup_and_a_refused_key_to_the_sourcing_lookup(
+        caplog: pytest.LogCaptureFixture) -> None:
+    client = sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(404, text=f"no such page {KEY}"))))
+    with caplog.at_level(logging.DEBUG), pytest.raises(sam.SamError) as raised:
+        await client.lookup_representation("Acme")
+    assert raised.value.note == sam.NO_SUCH_ADDRESS == "SAM answered HTTP 404."
+    with caplog.at_level(logging.DEBUG), pytest.raises(sam.SamError) as raised:
+        await client.lookup("Acme")
+    assert raised.value.note == sam.KEY_REFUSED
+    assert KEY not in caplog.text
+    for status in (401, 403):
+        refusing = sam.SamClient(KEY, http=httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request, status=status: httpx.Response(status))))
+        with pytest.raises(sam.SamError) as raised:
+            await refusing.lookup_representation("Acme")
+        assert raised.value.note == sam.KEY_REFUSED
 
 
 async def test_a_name_of_no_letters_or_digits_asks_nothing() -> None:
@@ -208,6 +322,19 @@ def test_within_fourteen_days_of_its_expiry_the_key_is_said_to_need_renewing(mon
     assert sam.key_expiry(date(2026, 12, 10)) == sam.KeyExpiry(day, False)
     assert sam.KeyExpiry(date(2026, 12, 24), False).sentence == (
         "The SAM.gov API key is recorded as expiring on 2026-12-24 (SAM_API_KEY_EXPIRES): it needs renewing.")
+
+
+def test_today_is_the_date_by_utc_and_what_the_key_s_date_is_compared_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+    before = datetime.now(UTC).date()
+    assert before <= sam.today() <= datetime.now(UTC).date()
+    expires(monkeypatch, date(2031, 5, 20))
+    monkeypatch.setattr(sam, "today", lambda: date(2031, 5, 21))
+    assert sam.key_expiry() == sam.KeyExpiry(date(2031, 5, 20), True)
+    monkeypatch.setattr(sam, "today", lambda: date(2031, 5, 6))
+    assert sam.key_expiry() == sam.KeyExpiry(date(2031, 5, 20), False)
+    monkeypatch.setattr(sam, "today", lambda: date(2031, 5, 5))
+    assert sam.key_expiry() is None
 
 
 def test_past_its_expiry_the_key_is_said_to_have_expired(monkeypatch: pytest.MonkeyPatch) -> None:
