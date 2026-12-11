@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -105,22 +107,40 @@ def iaa_attachment_b() -> dict[str, str]:
     return load_defaults().get("iaa_attachment_b", {})
 
 
-# How the example's placeholders are known (defaults.example.json): its office is "NOAA <YOUR-LAB-NAME>"
-# and each of its contacts is "First Last".
-EXAMPLE_OFFICE_MARK = "<YOUR-LAB-NAME>"
+# How the example's placeholders are known (defaults.example.json): text between angle brackets
+# ("NOAA <YOUR-LAB-NAME>", "<XXX>", "<Your lab's PPA title>"), its telephone number, and its name
+# for every contact.
+_EXAMPLE_PLACEHOLDER = re.compile(r"<[^<>]+>|XXX-XXX-XXXX")
 EXAMPLE_CONTACT_NAME = "First Last"
 
 
-def holds_example_placeholders() -> bool:
-    """Whether the defaults in use still hold the example's office name or the example's name for a contact.
+def _texts(value: Any) -> Iterator[str]:
+    """Every text under ``value``, however deep; nothing under a key that begins with "_" (a comment)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, inner in value.items():
+            if not (isinstance(key, str) and key.startswith("_")):
+                yield from _texts(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _texts(inner)
 
-    So with no ``defaults.json`` at all (the example is then what is read),
-    and with one that was copied from the example and not filled in.
+
+def holds_example_placeholders() -> bool:
+    """Whether the defaults in use hold what looks like a placeholder of the example.
+
+    Any text under the office, the contacts or the IAA Attachment B
+    settings that holds text between angle brackets or "XXX-XXX-XXXX", or
+    that is the example's name for a contact. So with no ``defaults.json``
+    at all (the example is then what is read), and with one that was copied
+    from the example and not filled in throughout. A ``defaults.json`` that
+    holds none of the three (``{}``) is not the example: what is read is
+    that file, and nothing of the example stands in for what it lacks.
     """
-    name = office().get("name")
-    people = [contact.get("name") for contact in contacts().values() if isinstance(contact, dict)]
-    people.append(iaa_attachment_b().get("poc_name"))
-    return (isinstance(name, str) and EXAMPLE_OFFICE_MARK in name) or EXAMPLE_CONTACT_NAME in people
+    held = load_defaults()
+    return any(text.strip() == EXAMPLE_CONTACT_NAME or _EXAMPLE_PLACEHOLDER.search(text)
+               for section in ("office", "contacts", "iaa_attachment_b") for text in _texts(held.get(section)))
 
 
 _ITIA_FALLBACK: dict[str, Any] = {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000}

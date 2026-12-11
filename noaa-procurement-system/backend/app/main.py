@@ -39,11 +39,13 @@ for _http_client in ("httpx", "httpcore"):
 
 settings = get_settings()
 
+# Of what looks like a placeholder, not of what is one: an office may write angle brackets of its own.
 EXAMPLE_DEFAULTS_IN_USE = (
-    "The defaults in use still hold placeholders of the example (the office's name or a contact's name is "
-    "the one in defaults.example.json): forms will carry placeholder text until a real defaults.json is set "
-    "up at the repository root. An intake made before then keeps the office's name and the contact it was "
-    "made with."
+    "The defaults in use hold what looks like placeholders of the example (text in angle brackets such as <...>, "
+    "XXX-XXX-XXXX, or a name that is the one in defaults.example.json) among the office, the contacts or the "
+    "IAA Attachment B settings: forms can carry that text as it stands until it is replaced in a defaults.json "
+    "at the repository root. An intake made before then keeps the office's name and the contact it was made "
+    "with."
 )
 
 
