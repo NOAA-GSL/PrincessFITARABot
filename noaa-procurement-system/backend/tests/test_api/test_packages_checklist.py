@@ -551,3 +551,37 @@ def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_
     assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.DOCX"), "IAA Attachment B") == [
         "IAA Attachment B is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."]
 
+
+@pytest.mark.parametrize(("method", "name", "filename"), [
+    ("fill_statement_of_need", "Statement of Need", "Statement_Of_Need-PR-1.docx"),
+    ("fill_iaa_attachment_b", "IAA Attachment B", "IAA_Attachment_B-PR-1.docx"),
+    ("fill_brand_sole_source", "Brand/Sole Source", "Brand_Or_Sole_Source-PR-1.docx"),
+])
+def test_each_word_based_document_handed_on_as_word_has_the_warning_under_its_own_name(
+        client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        method: str, name: str, filename: str) -> None:
+    """The three documents that are filled in as Word files: each is said by its name, and only the one it is."""
+    import app.processors.form_filler as form_filler
+    fake = form_filler.NOAAFormFiller
+
+    class OneInWord(fake):
+        def __getattr__(self, asked: str) -> Any:
+            fill = super().__getattr__(asked)
+            if asked != method:
+                return fill
+
+            def in_word() -> Path:
+                fill()
+                path = self.output_dir / filename
+                path.write_bytes(b"PK a Word file")
+                return path
+            return in_word
+
+    monkeypatch.setattr(form_filler, "NOAAFormFiller", OneInWord)
+    _write_intake(temp_output_dir, is_sole_source=True, vendor_name="Acme")
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert method in fake_filler.calls
+    said = f"{name} is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."
+    assert [warning for warning in pkg["validation_warnings"] if "Word document" in warning] == [said]
+    assert [doc["filename"] for doc in pkg["documents"] if doc["name"] == name] == [filename]

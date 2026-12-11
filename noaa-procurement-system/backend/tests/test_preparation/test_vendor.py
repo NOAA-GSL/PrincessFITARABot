@@ -928,3 +928,41 @@ def test_what_a_folded_row_noted_is_said_against_the_price_the_row_it_joins_uses
     assert cited["https://catalog.unicor.gov/a-dearer"] == OTHER + "UNICOR (catalog.unicor.gov)"
     note = vendor.disagreement_note(vendor.disagreements([row]))
     assert "$10.00 and $12.00 per unit; $10.00 and $13.00 per unit" in note and "$12.00 and $10.00" not in note
+
+
+# Each site as it is written here, not as the lists hold it: a site dropped from a list, or an ending
+# mistyped in one, is seen here and nowhere else.
+@pytest.mark.parametrize(("site", "name"), [
+    ("amazon.com", "Amazon Marketplace"), ("paypal.com", "PayPal"), ("squareup.com", "Square"),
+    ("square.site", "Square"), ("groupon.com", "Groupon"), ("ebay.com", "eBay"), ("walmart.com", "Walmart"),
+    ("etsy.com", "Etsy"), ("newegg.com", "Newegg"), ("aliexpress.com", "AliExpress"), ("alibaba.com", "Alibaba"),
+    ("temu.com", "Temu"), ("aliexpress.us", "AliExpress"), ("walmart.ca", "Walmart"), ("walmart.com.mx", "Walmart"),
+    ("newegg.ca", "Newegg"),
+    ("amazon.ca", "Amazon Marketplace"), ("amazon.com.mx", "Amazon Marketplace"), ("amazon.co.uk", "Amazon Marketplace"),
+    ("amazon.de", "Amazon Marketplace"), ("amazon.co.jp", "Amazon Marketplace"), ("amazon.com.au", "Amazon Marketplace"),
+    ("amazon.in", "Amazon Marketplace"), ("amazon.com.br", "Amazon Marketplace"), ("amazon.sg", "Amazon Marketplace"),
+    ("ebay.co.uk", "eBay"), ("ebay.de", "eBay"), ("ebay.ca", "eBay"), ("ebay.com.au", "eBay"), ("ebay.ph", "eBay"),
+    ("ebay.com.hk", "eBay"), ("ebay.com.my", "eBay"), ("ebay.com.tw", "eBay"), ("ebay.vn", "eBay"),
+    ("ebay.co.th", "eBay"),
+])
+def test_each_third_party_site_is_one_by_its_own_address_with_www_and_at_a_subdomain(site: str, name: str) -> None:
+    for link in (f"https://{site}/item/1", f"https://www.{site}/", f"http://shop.{site}/acme?x=1"):
+        assert vendor.third_party(link) == name, link
+    assert vendor.third_party(f"https://not{site}/") is None
+    assert vendor.third_party(f"https://{site}.example/") is None
+
+
+def test_the_third_party_sites_are_the_ones_listed_and_no_ending_is_shared_by_mistake() -> None:
+    assert set(vendor.THIRD_PARTY_SITES) == {
+        "amazon.com", "paypal.com", "squareup.com", "square.site", "groupon.com", "ebay.com", "walmart.com",
+        "etsy.com", "newegg.com", "aliexpress.com", "alibaba.com", "temu.com", "aliexpress.us", "walmart.ca",
+        "walmart.com.mx", "newegg.ca"}
+    assert set(vendor.THIRD_PARTY_COUNTRY_SITES) == {"amazon", "ebay"}
+    amazon, ebay = (vendor.THIRD_PARTY_COUNTRY_SITES[label][1] for label in ("amazon", "ebay"))
+    assert amazon == {"ca", "com.mx", "com.br", "co.uk", "de", "fr", "it", "es", "nl", "se", "pl", "com.be", "com.tr",
+                      "ie", "ae", "sa", "eg", "in", "co.jp", "com.au", "sg", "cn", "co.za"}
+    assert ebay == {"co.uk", "de", "fr", "it", "es", "ca", "com.au", "at", "ch", "ie", "nl", "pl", "be", "com.hk",
+                    "com.sg", "com.my", "ph", "com.tw", "vn", "co.th"}
+    # An ending of one is not an ending of the other for being on a list: eBay has no "ebay.co.jp" here.
+    assert vendor.third_party("https://ebay.co.jp/") is None and vendor.third_party("https://amazon.ph/") is None
+    assert vendor.third_party("https://amazon.vn/") is None and vendor.third_party("https://walmart.de/") is None

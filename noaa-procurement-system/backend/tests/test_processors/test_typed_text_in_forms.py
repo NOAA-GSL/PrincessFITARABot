@@ -327,3 +327,80 @@ def test_the_estimate_s_field_delegate_is_the_one_typed_or_blank_and_never_the_t
         summary = openpyxl.load_workbook(made)["Summary"]
         assert not [cell.value for row in summary.iter_rows() for cell in row
                     if isinstance(cell.value, str) and "Goes Here" in cell.value]
+
+
+def test_the_text_after_remains_unchanged_begins_its_paragraph_with_no_space_before_it(
+        tmp_path: Path, model: Recorder) -> None:
+    """ "<Remains unchanged> " goes with the space after it: taken without it, the paragraph began with that space.
+
+    The placeholders are tried longest first for that; the template writes
+    the marker with a small "u" in one paragraph and a capital in another.
+    """
+    from docx import Document
+    template = Document(str(TEMPLATES / "FY26_Contracts_IAA-Attachment B_Template.docx"))
+
+    def paragraphs(document: Any) -> list[str]:
+        cells = [cell for table in document.tables for row in table.rows for cell in row.cells]
+        return [p.text for p in document.paragraphs] + [p.text for cell in cells for p in cell.paragraphs]
+
+    marked = {text for text in paragraphs(template) if text.startswith(("<Remains unchanged> ", "<Remains Unchanged> "))}
+    assert {text[:20] for text in marked} == {"<Remains unchanged> ", "<Remains Unchanged> "}
+    made = filler(tmp_path).fill_iaa_attachment_b()
+    assert made is not None
+    after = paragraphs(Document(str(made)))
+    assert not [text for text in after if "emains" in text and "nchanged>" in text]
+    for text in marked:
+        begins = text[20:60]
+        assert "<" not in begins and not begins.startswith(" ")
+        assert [kept for kept in after if kept.startswith(begins)], begins
+        assert not [kept for kept in after if kept.startswith(" " + begins)]
+
+
+def small_template(tmp_path: Path, *paragraphs: str) -> Path:
+    """A folder of templates whose IAA Attachment B is these paragraphs and nothing else."""
+    from docx import Document
+    folder = tmp_path / "templates"
+    folder.mkdir()
+    document = Document()
+    for text in paragraphs:
+        document.add_paragraph(text)
+    document.save(str(folder / "FY26_Contracts_IAA-Attachment B_Template.docx"))
+    return folder
+
+
+def test_a_template_that_asks_for_a_narrative_without_example_text_gets_the_narrative(
+        tmp_path: Path, model: Recorder) -> None:
+    """The shipped template always writes an example; one that writes "<Needs to be generated>" alone is filled too."""
+    from docx import Document
+    model.narrative = "The mail room needs it."
+    folder = small_template(tmp_path, "Provide details of what this contract is for:",
+                            "Before <Needs to be generated> after", "No label for this one:", "",
+                            "Title: <Procurement Name/Title>")
+    intake = {"requisition_number": "REQ-1", "procurement_name": TITLE, "estimated_value": "300.00", "office": "Lab"}
+    made = NOAAFormFiller(intake, tmp_path / "out", folder).fill_iaa_attachment_b()
+    assert made is not None
+    assert [p.text for p in Document(str(made)).paragraphs] == [
+        "Provide details of what this contract is for:", f"Before {model.narrative} after", "No label for this one:",
+        "", f"Title: {TITLE}"]
+
+
+def test_example_text_with_a_lone_angle_bracket_in_it_is_read_as_far_as_its_first_closing_one(
+        tmp_path: Path, model: Recorder) -> None:
+    """An example not written as the shipped template writes its own ("cost < budget") is still taken out.
+
+    It cannot be read as an example that holds placeholders, and is read as
+    far as its first ">": what follows that stays, as it always did.
+    """
+    from docx import Document
+    model.narrative = "The mail room needs it."
+    folder = small_template(
+        tmp_path, "Purpose of this acquisition and tie to mission:",
+        "<Needs to be generated - Example Text: keep cost < budget> and this stays",
+        "Impact if not renewed:",
+        "<Needs to be generated - Example Text: <Organization Name> uses it> and so does this")
+    intake = {"requisition_number": "REQ-1", "procurement_name": TITLE, "estimated_value": "300.00", "office": "Lab"}
+    made = NOAAFormFiller(intake, tmp_path / "out", folder).fill_iaa_attachment_b()
+    assert made is not None
+    assert [p.text for p in Document(str(made)).paragraphs] == [
+        "Purpose of this acquisition and tie to mission:", f"{model.narrative} and this stays",
+        "Impact if not renewed:", f"{model.narrative} and so does this"]

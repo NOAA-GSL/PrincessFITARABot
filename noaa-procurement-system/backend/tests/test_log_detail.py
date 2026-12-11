@@ -93,3 +93,23 @@ def test_a_key_a_person_typed_is_not_said_in_the_place_of_a_validation_error() -
 def test_a_part_of_a_place_that_is_true_or_false_is_not_taken_for_a_position() -> None:
     from app.log_detail import _place
     assert _place(("items", 0, True, "nobody declared this zqxj"), {"items"}) == ("items", 0, "<key>", "<key>")
+
+
+def test_the_declared_names_are_those_of_every_model_however_far_below_the_first_it_is_defined() -> None:
+    """A model that extends a model that extends BaseModel declares names too, and its alias is one."""
+    from app.log_detail import _declared_names
+
+    class Above(BaseModel):
+        declared_above_zq1: int = 0
+
+    class Below(Above):
+        declared_below_zq2: int = Field(0, alias="aliasBelowZq3")
+
+    class Lowest(Below):
+        declared_lowest_zq4: int = 0
+
+    names = _declared_names()
+    assert {"declared_above_zq1", "declared_below_zq2", "aliasBelowZq3", "declared_lowest_zq4"} <= names
+    with pytest.raises(ValidationError) as refused:
+        Lowest(declared_lowest_zq4="typed zqxj")
+    assert error_detail(refused.value) == "ValidationError [(('declared_lowest_zq4',), 'int_parsing')]"
