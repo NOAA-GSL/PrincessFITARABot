@@ -23,6 +23,8 @@ What is pinned:
 - what each prompt does hold, to the character;
 - text a person typed is inside the marked block of a prompt and nowhere
   else, cannot close the block, and changes nothing but the text itself;
+- text a person typed, or a model wrote, is text where a form is written
+  from it, never a formula or a pattern;
 - SAM.gov is sent the vendor's name and nothing else of the request, the
   key in a header only, and nothing it answers is in a prompt;
 - logs name an error of the model or of SAM.gov by its type: its text can
@@ -37,7 +39,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import openpyxl
 import pytest
+from docx import Document
 from fastapi.testclient import TestClient
 
 from app import defaults as defaults_module
@@ -224,6 +228,13 @@ def made(output_dir: Path, ref: str = REF) -> set[str]:
     return {document["name"] for document in package(output_dir, ref)["documents"]}
 
 
+def words(docx: Path) -> str:
+    """Everything a Word document says, in its paragraphs and in its tables."""
+    document = Document(str(docx))
+    cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+    return "\n".join([*(paragraph.text for paragraph in document.paragraphs), *cells])
+
+
 def facts(prompt: str) -> tuple[str, str, str]:
     """A form filler's prompt as what stands before its facts, the facts, and what stands after them."""
     assert prompt.count(FACTS_START) == 1 and prompt.count(FACTS_END) == 1, prompt
@@ -382,6 +393,23 @@ def test_typed_instructions_stay_inside_the_marked_block_and_change_nothing_but_
         assert "{procurement_name} {0} {}" in inside
         # The typed text adds no line to the facts: it cannot pass for another of them.
         assert inside.count("\n") == facts(a)[1].count("\n")
+
+
+def test_a_typed_backslash_brace_or_equals_sign_is_text_in_the_forms_and_costs_the_package_none_of_them(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path) -> None:
+    """None is a pattern or a formula: what the model wrote, and what was typed, are in the forms as written."""
+    written = "It prints \\1 labels {0} for \\g<bins> on C:\\mail."
+    # ...and a character that cannot be seen, which a Word document cannot hold at all, is left out of it.
+    model.narrative = written + "\x07"
+    title = "=SUM(1,2) label printer {for} C:\\mail \\1"
+    assert prepare(live, what=title)["status"] == "ready"
+    assert len(model.content_prompts) == 3 and package(temp_output_dir)["validation_issues"] == []
+    folder = temp_output_dir / "packages" / f"pkg-{REF}"
+    text = words(folder / f"IAA_Attachment_B-{REF}.docx")
+    assert text.count(written) == 3 and title in text
+    # Nor is a title that begins as a formula one in the estimate's spreadsheet.
+    name = openpyxl.load_workbook(folder / f"IGCE-{REF}.xlsx")["Summary"]["C6"]
+    assert (name.value, name.data_type) == (title, "s")
 
 
 # ── SAM.gov ─────────────────────────────────────────────────────────────────
