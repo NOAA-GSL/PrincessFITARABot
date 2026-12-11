@@ -105,6 +105,24 @@ def iaa_attachment_b() -> dict[str, str]:
     return load_defaults().get("iaa_attachment_b", {})
 
 
+# How the example's placeholders are known (defaults.example.json): its office is "NOAA <YOUR-LAB-NAME>"
+# and each of its contacts is "First Last".
+EXAMPLE_OFFICE_MARK = "<YOUR-LAB-NAME>"
+EXAMPLE_CONTACT_NAME = "First Last"
+
+
+def holds_example_placeholders() -> bool:
+    """Whether the defaults in use still hold the example's office name or the example's name for a contact.
+
+    So with no ``defaults.json`` at all (the example is then what is read),
+    and with one that was copied from the example and not filled in.
+    """
+    name = office().get("name")
+    people = [contact.get("name") for contact in contacts().values() if isinstance(contact, dict)]
+    people.append(iaa_attachment_b().get("poc_name"))
+    return (isinstance(name, str) and EXAMPLE_OFFICE_MARK in name) or EXAMPLE_CONTACT_NAME in people
+
+
 _ITIA_FALLBACK: dict[str, Any] = {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000}
 
 

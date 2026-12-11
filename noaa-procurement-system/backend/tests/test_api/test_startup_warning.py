@@ -118,3 +118,90 @@ def test_the_http_client_logs_warnings_only_so_that_no_address_asked_for_is_logg
     assert app is not None                      # the application's module sets the levels where it sets up logging
     assert logging.getLogger(name).level == logging.WARNING
     assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+def _defaults_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == "app.main" and "defaults" in r.getMessage()]
+
+
+def _set_defaults(path: Path, change) -> None:
+    import json
+
+    from app import defaults
+    settings = json.loads(path.read_text())
+    change(settings)
+    path.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+
+
+def _real(settings: dict) -> None:
+    settings["office"]["name"] = "NOAA Tidewater Research Laboratory"
+    for contact in settings["contacts"].values():
+        if isinstance(contact, dict):
+            contact["name"] = "Ignatius Wolfram"
+    settings["iaa_attachment_b"]["poc_name"] = "Hortensia Quill"
+
+
+def test_one_warning_at_startup_when_the_defaults_are_still_the_example_s(
+        temp_output_dir: Path, example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    found = _defaults_warnings(caplog)
+    assert len(found) == 1 and found[0].levelno == logging.WARNING
+    assert found[0].getMessage() == (
+        "The defaults in use still hold placeholders of the example (the office's name or a contact's name is "
+        "the one in defaults.example.json): forms will carry placeholder text until a real defaults.json is set "
+        "up at the repository root. An intake made before then keeps the office's name and the contact it was "
+        "made with.")
+    # No value of the defaults is in the log.
+    for value in ("YOUR-LAB-NAME", "First Last", "XXX-XXX-XXXX", "first.last"):
+        assert value not in caplog.text
+
+
+def test_the_example_is_what_is_in_use_when_there_is_no_defaults_file_at_all(
+        temp_output_dir: Path, example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from app import defaults
+    example_defaults.unlink()
+    defaults.invalidate_cache()
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert len(_defaults_warnings(caplog)) == 1
+
+
+@pytest.mark.parametrize("left", ["the office", "a contact", "the agreement's contact"])
+def test_a_warning_when_one_placeholder_of_the_example_is_left(
+        temp_output_dir: Path, example_defaults: Path, caplog: pytest.LogCaptureFixture, left: str) -> None:
+    def change(settings: dict) -> None:
+        _real(settings)
+        if left == "the office":
+            settings["office"]["name"] = "NOAA <YOUR-LAB-NAME>"
+        elif left == "a contact":
+            settings["contacts"]["isso"]["name"] = "First Last"
+        else:
+            settings["iaa_attachment_b"]["poc_name"] = "First Last"
+
+    _set_defaults(example_defaults, change)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert len(_defaults_warnings(caplog)) == 1
+
+
+def test_no_warning_about_the_defaults_when_they_are_an_office_s_own(
+        temp_output_dir: Path, example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _set_defaults(example_defaults, _real)
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    assert _defaults_warnings(caplog) == []
+
+
+def test_defaults_that_cannot_be_read_do_not_stop_the_application_and_are_said_by_the_type_of_the_error(
+        temp_output_dir: Path, example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from app import defaults
+    example_defaults.write_text('{"office": {"name": "Secret Lab zqxj"')
+    defaults.invalidate_cache()
+    with caplog.at_level(logging.DEBUG), TestClient(app):
+        pass
+    [found] = _defaults_warnings(caplog)
+    assert found.getMessage() == "The defaults could not be checked for the example's placeholders (JSONDecodeError)"
+    assert "zqxj" not in caplog.text
+

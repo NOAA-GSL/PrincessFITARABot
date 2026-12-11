@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import defaults as team_defaults
 from app import errors
 from app.api.routes import (
     defaults,
@@ -20,6 +21,7 @@ from app.api.routes import (
     sourcing,
 )
 from app.config import get_settings
+from app.log_detail import error_detail
 from app.preparation import runner as preparation_runner
 from app.research import mode
 from app.sourcing import sam
@@ -36,6 +38,13 @@ for _http_client in ("httpx", "httpcore"):
     logging.getLogger(_http_client).setLevel(logging.WARNING)
 
 settings = get_settings()
+
+EXAMPLE_DEFAULTS_IN_USE = (
+    "The defaults in use still hold placeholders of the example (the office's name or a contact's name is "
+    "the one in defaults.example.json): forms will carry placeholder text until a real defaults.json is set "
+    "up at the repository root. An intake made before then keeps the office's name and the contact it was "
+    "made with."
+)
 
 
 @asynccontextmanager
@@ -71,6 +80,14 @@ async def lifespan(app: FastAPI):
     if expiring:
         # Only the date, as the setting gives it: never the key.
         logger.warning("%s", expiring.sentence)
+
+    # Said once, here, and with no value of the defaults: forms made meanwhile look finished and are not.
+    try:
+        if team_defaults.holds_example_placeholders():
+            logger.warning("%s", EXAMPLE_DEFAULTS_IN_USE)
+    except Exception as e:
+        # Nothing is changed by it: the defaults are read again, and fail as before, where they are used.
+        logger.warning("The defaults could not be checked for the example's placeholders (%s)", error_detail(e))
 
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
