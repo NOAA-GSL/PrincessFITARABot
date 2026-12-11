@@ -257,7 +257,7 @@ on (see `.env.example`); with them unset the app behaves as a single-user tool.
 |---------|--------|
 | `IDENTITY_HEADER` | Intakes, quotes and packages belong to the signed-in person. Others get "not found". |
 | `ADMIN_EMAILS` | See everything; only they can change Settings. Intakes created before sign-in was on have no owner and are visible to administrators only. |
-| `SERVICE_API_TOKEN` | Enables `/api/service`: the workflow app creates an intake per purchase request, reads the package, and copies its documents. Must be at least 32 characters; a shorter value counts as unset, with a warning at startup. |
+| `SERVICE_API_TOKEN` | Enables `/api/service`: the workflow app creates an intake per purchase request, reads the package, and copies its documents, and can ask for a purchase to be prepared (see [Prepare This Purchase](#prepare-this-purchase)). Must be at least 32 characters; a shorter value counts as unset, with a warning at startup. |
 | `RETURN_URL_PREFIX` | The package page shows **Back to my request** for intakes the workflow app created. A return link is accepted only when it starts with this value. |
 | `SERVICE_REFERENCE_PREFIX` | Optional. How the workflow app's references begin, for example `PROC-`. The wizard then refuses to start a new intake, or to file a quote, under a number that begins with it (letter case ignored), so nobody can take the workflow app's next reference in advance. Intakes the workflow app has created are worked on in the wizard as usual by their owner; anyone else is told the number is reserved, whether or not it is in use. An owner who deletes such an intake in the wizard cannot start it again there: only the workflow app can. |
 
@@ -377,8 +377,10 @@ few hundredths of a second. `POST /api/service/intakes` answers 503 as well
 when it cannot tell whether the reference is in use: nothing has been created
 or changed then, and the request can be sent again as it is.
 
-"Not there" is taken only from the filesystem saying so. Everywhere else an
-error of the disk or the share is an error, on every version of Python: the
+"Not there" is taken only from the filesystem saying so. For what this
+section speaks of (a package, an intake, its estimate, a quote, a
+preparation), any other error of the disk or the share is an error, on every
+version of Python, with the exceptions named in the next paragraphs: the
 wizard's package, ZIP and file addresses answer HTTP 503 instead of "not
 found", start-up leaves the package's record as it is, and a generation that
 fails while the earlier record cannot be read does not write `failed` over it.
@@ -415,7 +417,16 @@ sourcing warnings of a package never fail its generation. There, a stored
 sourcing file that cannot be read is read as none, so that the warnings are
 those of checks not made yet ("Sourcing checks are still running." where
 there is something to check), and when the estimate cannot be read the
-sourcing warnings are left out; either is logged.
+sourcing warnings are left out; either is logged. Two older looks are not
+held to the rule either. The wizard's price research asks which quote an
+intake is linked to, so as to keep that quote's vendor out of its sources,
+and takes an intake it cannot read just then as linked to none. And
+`defaults.json` is looked for with a test that tells "cannot be looked at"
+from "not there" on no version of Python: depending on the version the
+example values are used in its place, or the request ends as a server
+error. A run of a preparation that cannot look at its own record, twice
+over, goes on as that record's own; whatever it then writes is still
+checked with the record's lock held.
 
 A process that is killed while it generates a package again (a restart, a
 replica that is replaced) leaves the package reading `regenerating` for up to
@@ -427,6 +438,559 @@ takes over.
 The service API trusts its token alone. Keep it off the public internet: route
 it only between the two apps, and exclude `/api/service` from anything a
 browser can reach if your proxy allows it.
+
+### Prepare This Purchase
+
+With the service API on, the workflow app can ask this app to prepare a
+purchase request unattended. It sends what is wanted, why, the estimated
+amount and the purchase path. A run in the background then works out the
+items, researches prices, checks the mandatory sources, suggests a vendor,
+reads that vendor's Section 889 representation from SAM.gov, writes why the
+price is fair and reasonable, and has the forms for the path generated. That
+is a preparation: one for each intake, the latest request standing. The
+requestor reviews the result in the workflow app. Nothing here approves or
+buys anything.
+
+It needs `LLM_PROVIDER=gemini`, the only provider with web search. With any
+other provider, or when the provider cannot be started, a preparation fails
+with "No web search is configured for the agent."
+
+#### The steps
+
+| Step | Asks | What it does and produces | When it fails or runs out of time |
+|------|------|---------------------------|-----------------------------------|
+| 1 `itemise` | the model | Splits the title into items: description, maker and part number where the text names them, quantity. No more than `PREPARATION_MAX_ITEMS`, and never more than 50. | The whole request is listed as one item, with the note "The items could not be read from the request; the whole request is listed as one item. Check the item list." When more items were named than are kept, a note says how many were researched. |
+| 2 `read` | the model | Reads the kind of purchase (Supplies, Services, Construction), whether it is IT, whether it will be accountable property, whether it is office supplies or IT hardware, and which of the workflow app's prohibited items and kinds of purchase needing an extra approval it appears to match. Gives `purchase_kind`, `is_it`, `sec508`, `is_property`, `extra_approvals` and the `prohibited` and `extra_approval` flags. The IT answer and the kind are written into the intake, so that the forms follow them. | The kind is guessed from the wording by the existing word classifier, nothing else is read (a person's settled IT answer still stands), and a note says that the purchase was not screened against the two lists and what is left for the requestor to answer. When the intake could not be updated, a note says that the forms may not carry the answers. |
+| 3 `research` | the model with web search, once per item | The existing price research, on a fresh estimate that replaces the intake's own. Gives `items` (with unit prices) and the price sources. | Each item left without a price gets a note that says which of these it was: no price was found, the research failed or ran out of time, or it was not completed. Prices found before the time ran out are kept. |
+| 4 `mandatory` | the model with web search, once per source and item | Checks the mandatory sources (below). Gives one sentence for each source that applied, and a price source where a source lists an item with a price. | Each search that failed, settled nothing or did not finish is said as that in the source's sentence, which is also a note. |
+| 5 `vendor` | nothing outside | Builds the table of price sources and suggests a vendor. Gives `price_sources`, `vendor_website`, `third_party`. | With no source that has a website and priced every item, no vendor is suggested; when there are price sources at all, a note says so. |
+| `sec889` | SAM.gov | Reads the suggested vendor's Section 889 representation (below). May give `sec889`. | A note says that the representation could not be read from SAM.gov and why; the answer is left to the requestor. |
+| 6 `reasonable` | nothing outside | Writes `price_reasonable` from the price sources and step 4's sentences (below). | With no price source to list, or a statement that would not fit its field, there is none and a note says which. |
+| 7 `forms` | the package generator | Generates the package for the intake's purchase path, as the wizard would. | Skipped, with a note, when an item has no price. Otherwise a note says what happened: no time was left, the forms were still being generated when the preparation ended, they could not be generated, or a document is missing. A further note says when forms generated earlier are still stored and may not match the answers. |
+
+Steps 1 and 2 run side by side, and so do steps 3 and 4. A step that fails,
+or that the run stops for want of time, does not stop the others: what it
+would have filled is left out of the result, and a note says that it was not
+checked, never that nothing was there. Whatever the model wrote is taken only
+in the form asked for, cleaned and cut to length; anything else counts as no
+answer.
+
+The whole run has one time limit, `PREPARATION_TIMEOUT_SECONDS`, counted from
+the moment the preparation was asked for, and each stage must have ended by a
+share of it:
+
+| By this share of the limit | With the default of 180 seconds | What must have ended |
+|----------------------------|---------------------------------|----------------------|
+| 0.35 | 63 s | Steps 1 and 2. A run that starts later than this begins nothing. |
+| 0.80 | 144 s | Steps 3 and 4. Step 4 ends by itself then and keeps what it has; the run stops it from outside 0.03 of the limit later if it has not. |
+| 0.88 | about 158 s | The SAM.gov lookup, which is also never waited for longer than 20 seconds. |
+| 0.95 | 171 s | The wait for the forms. Forms that have begun are not interrupted: they are finished after the run has ended, and the result says that they may be ready shortly. |
+
+Within those shares a single call has its own wait: 60 seconds for each of
+steps 1 and 2, 90 seconds for one price search (a search that found nothing,
+or failed otherwise than by running out of time, is made once more), 60
+seconds for one mandatory-source search (its HTTP request is limited to 55),
+and 15 seconds for each request to SAM.gov. Price searches run three at a
+time, and so do mandatory-source searches.
+
+The whole preparation is `failed`, with a sentence for the requestor, only in
+these cases:
+
+| Message | When |
+|---------|------|
+| "No web search is configured for the agent." | The provider is not Gemini, or could not be started. |
+| "The agent ran out of time. Try again." | Steps 1 to 4 were all stopped for want of time; or the run started too late; or the whole limit passed. A preparation still `pending` past the limit (its process died, or was stopped) reads this way too, and a result that would be stored after the limit is stored as this instead, so that nobody reads `failed` and then `ready`. |
+| "The agent could not be reached. Try again." | Steps 1 to 4 all ended in an error. |
+| "The agent could not be reached for some steps and ran out of time on the others. Try again." | Some of each. |
+| "The agent stopped unexpectedly. Try again." | A fault in the run; or the application was stopping. |
+
+In every other case the preparation ends `ready` with what it has, and its
+notes say what is missing.
+
+#### The two calls
+
+Both are under `/api/service` and need the `X-Service-Token` header, like the
+calls above: 404 while the service API is off, 401 without the right token.
+
+| Call | Purpose |
+|------|---------|
+| `POST /api/service/preparations` | Ask for a preparation. Answers at once. |
+| `GET /api/service/preparations/{external_ref}` | Read it. |
+
+The body of the `POST` is JSON of at most 64 KiB:
+
+| Field | |
+|-------|---|
+| `external_ref` | The workflow request's reference, which is the intake's id and its requisition number. |
+| `owner_email` | Whose request it is. |
+| `what`, `why` | The title and the reason as typed, each at most 2,000 characters. A control character other than a tab or a line break (pasted text can hold one) is taken as one space. |
+| `estimated_cost` | A number, or text such as `420.50` or `$1,200`; not negative. Zero means the requestor has no figure yet. |
+| `purchase_path` | `micropurchase` or `over_micropurchase`. |
+| `return_url` | Optional; accepted only under `RETURN_URL_PREFIX`. |
+| `prohibited_items` | Optional. The workflow app's own list of labels: at most 100, each at most 1,000 characters. |
+| `extra_approvals` | Optional. The workflow app's own list of `{key, label}`: at most 100, a key at most 200 characters. |
+| `is_it_purchase` | `true` or `false` when a person has settled whether this is IT; `null` or absent when nobody has. |
+
+| Answer to the `POST` | Meaning |
+|----------------------|---------|
+| 202 `{"id": ..., "status": "pending"}` | Taken. The intake was made if there was none, and the run has begun. |
+| 409 "A preparation is already under way." | One is `pending` for the reference and inside its time limit. Nothing else is answered with 409. |
+| 403 | The reference is not this owner's to use: it is an intake that belongs to someone else or was made in the wizard, or a package or quotes left under it are not known to be this owner's. Nothing was changed. |
+| 422 | The body is not what the table above says, or the return link is not under `RETURN_URL_PREFIX`. The answer names the fields at fault without repeating what was sent. |
+| 413 | The body is larger than 64 KiB. |
+| 503 | What is stored under the reference could not be read or written just now. Ask again. |
+
+| Answer to the `GET` | Meaning |
+|---------------------|---------|
+| 200 `{"status": "pending"}` | The run is going. |
+| 200 `{"status": "failed", "message": ...}` | One of the sentences above. It may be asked for again. |
+| 200 `{"status": "ready", ...}` | The result (below). |
+| 404 | No preparation was asked for under the reference, or the reference is not an intake the workflow app made. |
+| 503 | The preparation is there and could not be read just now. Ask again; it is never answered as 404. |
+
+There is no status "stopped": a run that was stopped reads `failed` with "The
+agent stopped unexpectedly. Try again."
+
+**Asking again.** The last request stands. A `POST` for a reference whose
+preparation is `ready`, `failed`, or `pending` past its time limit replaces
+it under a new run; from that moment an earlier run that is still going
+writes nothing more, begins no further call to the model, the search or
+SAM.gov, and its forms are not published. The earlier result is not kept beside
+the new `pending`. Requests for one reference are taken one at a time, in
+whichever replica each arrives: of two that arrive together the second is
+answered 409.
+
+The intake's name and its purpose follow the request's title and reason only
+while the intake still holds exactly what the service itself last wrote
+there. The intake records what the service wrote, for each of the two on its
+own, in the same write as the value; one that a person has changed by hand in
+the wizard stays, and so does one with no record (an intake started over in
+the wizard), except that a purpose is given to an intake that has none. The
+workflow app's `POST /api/service/intakes` follows the same rule for the
+name. So that this works, the wizard's first step sends the name and the
+purpose only when the person edited them: a page opened before a request was
+asked again does not put the old title back when it is saved.
+
+A settled `is_it_purchase` is the answer: it is written into the intake, and
+`is_it` and `sec508` follow it, with the reason "A person answered this in
+the workflow app." The model's own reading is then kept only as a note when
+it differs. With nobody's answer the reading is used, and a purchase read as
+IT hardware counts as IT.
+
+**The result.** A `ready` answer carries, beside `status`: `schema` (1),
+`answers`, `reasons`, `sources`, `flags`, `model` (the model's name),
+`prepared_at` and `sample` (always `false`). A key is absent when its step
+gave nothing; nothing is filled in to stand for an answer that was not found.
+
+| In `answers` | |
+|--------------|---|
+| `purchase_kind` | "Supplies", "Services" or "Construction". |
+| `is_it`, `is_property` | "Yes" or "No". |
+| `sec508` | "Yes" when IT, else "Not applicable". |
+| `extra_approvals` | The keys, exactly as the workflow app sent them, that the purchase appears to match. |
+| `items` | Rows of `description`, `part_number`, `quantity`, `unit_price`, `link`. |
+| `price_sources` | Rows of `source`, `type`, `price`, `link`, `chosen` ("Yes" on the suggested one). At most 50. |
+| `vendor_website` | The front page of the suggested vendor's site. |
+| `third_party` | "Yes" when that site is a marketplace or payment processor on the bot's list, else "No". |
+| `sec889` | "Yes", and only under the rule below. |
+| `price_reasonable` | The statement, at most 2,000 characters. |
+
+`reasons` holds a sentence for `purchase_kind`, `is_it`, `is_property`,
+`third_party` (when "No") and `sec889`, each when its answer is there.
+`sources` is a list of `{title, url}`, at most 50, every `url` beginning
+`http` or `https`: the pages the prices came from, and the SAM.gov page of a
+registration that is spoken of. `flags` is a list of `{kind, text}` (the
+workflow app cuts a text longer than 500 characters):
+
+| Kind | Meaning |
+|------|---------|
+| `prohibited` | "This may include a prohibited item: ..." with the workflow app's own label. |
+| `extra_approval` | "This may need an extra approval: ..."; carries `key`, one of the keys received. |
+| `third_party` | The suggested vendor's site is a marketplace or payment processor: check who the seller is. |
+| `sec889` | SAM.gov holds a "Yes" to FAR 52.204-26 for the registration matched to the vendor, or marks it as excluded. |
+| `note` | Everything else: what was not done, not found or not checked, and what the requestor should look at. |
+
+**The package.** The forms are asked for under the run's id and are published
+only while that run is still the preparation's own and has not failed or run
+past its limit. A preparation can read `ready` while its forms are still
+being generated; the package is read as before, with
+`GET /api/service/intakes/{id}`, and `ready`, `regenerating` and
+`last_attempt_failed` mean there what they mean above. After a request was
+asked again, or a preparation failed with its forms still being made, the
+package can read `failed` (a first generation) or `ready` with
+`last_attempt_failed: true` (an earlier package kept): that is the forms of
+the run that no longer counts being left unpublished, not a fault to repair.
+The package's record then says "The preparation that asked for these
+documents was replaced or removed before they were ready, so they were not
+kept." or "The preparation that asked for these documents ended without a
+result before they were ready, so they were not kept." For any other failure
+the record says "The documents could not be made (...)." with the type of
+the error and never its text.
+
+A purchase card request (`micropurchase`) gets the Statement of Need, the
+Package Summary and the IT Compliance Checklist, plus Section 508 when it is
+an IT purchase, unless `forms_by_path` says otherwise. `over_micropurchase`
+gets the full package unless it is listed there.
+
+#### What reaches a model, the web search and SAM.gov
+
+The run is given the title, the reason, the estimated amount, the two lists
+and the settled IT answer, and nothing else of the request. What each step
+sends:
+
+| Step | Sent to the model |
+|------|-------------------|
+| 1 `itemise` | Fixed rules, and a marked block (`<<<REQUEST`) holding `What:` the title, cleaned and cut to 2,000 characters. |
+| 2 `read` | Fixed rules; the estimated total, written again by code as dollars and cents (or "The requestor gave no estimated total."); the workflow app's prohibited-item labels; its extra-approval keys and labels; and the marked block with `What:` and `Why:`. A person's settled IT answer is not sent. |
+| 3 `research` | Per item: fixed rules, and a marked block (`<<<ITEM`) with the description, part number and maker as step 1 named them. |
+| 4 `mandatory` | Per source and item: a task line, the source's name, description and own site, fixed rules, and the same `<<<ITEM` block. CSP Enterprises is not searched for. |
+| 5, `sec889`, 6 | Nothing. No model is asked. |
+| 7 `forms` | On the purchase card path, nothing: the forms make no model call. With IAA Attachment B in the form set (the full package has it), one call for each of its narratives (description, purpose and mission, impact): fixed instructions, a note that the facts are data and not instructions, and between `--- FACTS ---` and `--- END FACTS ---` the title, the product (the title again), "Product description (from quote): Not separately provided.", the period of performance, the estimated value (the total of the bot's own estimate, not the amount typed), the office's name and abbreviation from `defaults.json`, whether it is a renewal, and up to six line items with their quantities. |
+
+In steps 3 and 4 the model is run with web search switched on: the search
+queries are the model's own, written from that prompt, and are made by the
+provider (Vertex AI), not by this app.
+
+The title and the reason are sent as typed, cleaned and cut. Whatever a
+person writes there reaches the model, a name or an address included.
+
+Never in any prompt: the owner's address; the reference (which is also the
+intake's id and the requisition number); the return link; the service token;
+the purchase path; the office's contacts; the SAM.gov key; anything SAM.gov
+answered. Two requests that differ only in owner, reference, return link or
+token send the same prompts and the same requests to SAM.gov.
+
+Two more calls leave the application:
+
+- **SAM.gov.** `GET https://api.sam.gov/entity-information/v4/entities`,
+  twice for a lookup (by `legalBusinessName`, then by `dbaName`), with the
+  suggested vendor's name in small letters without punctuation or company
+  suffix, `registrationStatus=A` and
+  `includeSections=entityRegistration,repsAndCerts`. The key goes in the
+  `X-Api-Key` header. Nothing else of the request is sent. The step comes
+  after every step that asks a model, and the forms' narratives are not
+  given what it found.
+- **The grounding-redirect lookup.** Vertex AI gives each page a search cited
+  as an address on `vertexaisearch.cloud.google.com`. For each price the
+  search vouched for, steps 3 and 4 ask that host, and only that host, over
+  HTTPS where the address leads (one `GET` of the address exactly as the
+  search gave it, a 5-second limit, the redirect not followed), so that the
+  page itself can be stored as the source. Nothing of the request is added
+  to it.
+
+On the purchase-order path the narratives of one IAA Attachment B share a
+single wait of 75 seconds, counted from the first: each is waited for only as
+long as is left of it, one is not asked for at all with less than 2 seconds
+left, and after one was waited out the rest are not asked for. A section
+that was not asked for, did not come or came empty takes the templated text.
+
+What is logged and stored: the preparation's own code, the SAM.gov client and
+the narratives log an error by its type and a model's reply by its length,
+never the text of either, since an error's text can repeat a prompt, a key
+or an address. A step's stored outcome is `ok`, `no_answer`, `skipped` or
+`error:` and the type. The HTTP client's own loggers (`httpx`, `httpcore`)
+log warnings only, for every user of it in the application, so no request
+line, and with it no vendor's name sent to SAM.gov, is in the log. Not held
+to this: the form filler's "Failed to fill ..." lines (errors of files, Word
+and PDF handling) and the warnings that a provider could not be started log
+the error's text. The service API logs neither the token nor a request body
+nor an owner's address: a reference, and errors by their type.
+
+On disk, `preparations/prep-<reference>.json` under the output directory
+holds the request as it was received (the owner's address and the return
+link included), each step's times and outcome, and the result. It is not
+served: the `GET` gives the status and the result only. The token is a
+header and is never stored.
+
+#### Section 889 from SAM.gov
+
+After a vendor is suggested, its answers to FAR 52.204-26 (does it provide,
+and does it use, covered telecommunications equipment or services) are read
+from its SAM.gov registration. The lookup is made on both purchase paths,
+whether or not the purchase is IT. No model is involved.
+
+**The match is by name only.** The name looked up is the one the price
+research gave the vendor, and only when that name, its letters and digits
+compared, is the name part of the vendor's own site (`cdwg` in `cdwg.com`
+for "CDW-G"). SAM.gov is searched for that name, and a
+registration whose legal name equals it (case, punctuation and a company
+suffix aside) is taken. Nothing ties the registration to the website: a
+company of the same name is matched just as well. Every sentence about a
+registration therefore ends "It was matched to the suggested vendor by name
+only: check that it is the vendor.", and the person must do so before
+relying on it.
+
+`answers.sec889` is set to "Yes" only when all of this holds:
+
+- exactly one active registration has the name as its legal name, and no
+  other registration SAM.gov sent has it as its "doing business as" name;
+- SAM.gov's own count (`totalRecords`) says, for both searches, that it sent
+  every registration it holds for the search, and every record it sent could
+  be read;
+- SAM.gov gives the registration's status as "Active" and its identifier is
+  a well-formed UEI (12 capital letters or digits);
+- its exclusion flag was read and says it is not excluded;
+- both answers to FAR 52.204-26 were read and are "No";
+- its expiry date was read and is today (by UTC) or later.
+
+`reasons.sec889` and a note then carry: "SAM.gov: *legal name* (UEI *...*)
+represents that it does not provide and does not use covered
+telecommunications equipment or services (FAR 52.204-26); SAM.gov lists its
+registration as active, expiring *date*. It was matched to the suggested
+vendor by name only: check that it is the vendor." The sentences say what
+SAM.gov holds, never that the vendor complies.
+
+In every other case `sec889` is absent, the answer stays the requestor's to
+give, and the result says why:
+
+| What happened | What the result carries |
+|---------------|-------------------------|
+| An answer is "Yes" | A `sec889` flag saying which, ending "This needs the cardholder's attention before anything is bought from it." |
+| SAM.gov marks the registration as excluded | A `sec889` flag: "... is marked in SAM.gov as having an active exclusion. This needs the cardholder's attention before anything is bought from it." |
+| One answer, or the exclusion flag, could not be read | A note saying what was read and what was not, and "The Section 889 answer is left for you to give." |
+| Both "No", but the expiry date has passed | A note: "...; SAM.gov lists its registration with an expiry date of *date*, which has passed. The Section 889 answer is left for you to give." |
+| Both "No", but the expiry date could not be read | A note: "...; the expiry date of its registration could not be read from SAM.gov. The Section 889 answer is left for you to give." |
+| Anything below | A note: "The Section 889 representation of *name* could not be read from SAM.gov: *why*. The cardholder must get it from the vendor." |
+
+The reasons given in that last note:
+
+- "no active registration that could be read was found under that name";
+- "SAM.gov returned one or more active registrations under that name or a
+  similar one, and none could be taken as the vendor's with certainty";
+- "SAM.gov counts more registrations under that name or a similar one than
+  it sent the agent, so none could be taken as the vendor's with certainty";
+- "SAM.gov gave no count that could be read of the registrations it holds
+  under that name or a similar one, so the agent cannot tell whether it was
+  sent them all, and none could be taken as the vendor's with certainty";
+- "one or more of the entries SAM.gov sent for that name could not be read
+  as registrations, so none could be taken as the vendor's with certainty";
+- "the one registration SAM.gov returned under that name could not be read";
+- "the one active registration under that name, *legal name* (UEI *...*),
+  holds no answer to FAR 52.204-26 that could be read";
+- "no SAM.gov API key is set up for the agent, so nothing was looked up";
+- "SAM.gov refused the agent's API key" (HTTP 401 or 403);
+- "SAM.gov answered the agent's request with HTTP 404 (not found), which can
+  mean an address it does not know or an API key it does not accept, so
+  nothing could be read";
+- "SAM.gov's limit of requests for the agent's API key was reached" (HTTP
+  429);
+- "SAM.gov could not be reached, or what it answered could not be read"
+  (also an answer with no list of registrations in it: that is not taken as
+  "none registered");
+- "the agent ran out of time";
+- "the lookup failed";
+- "PrincessFITARABot was stopping, so nothing was looked up".
+
+In three cases nothing is looked up, nothing is sent to SAM.gov, and a note
+says so:
+
+- The suggested source is on a mandatory source's own site (GSA Advantage,
+  AbilityOne, UNICOR): "The Section 889 representation was not looked up in
+  SAM.gov: the suggested source is on *site*, a mandatory source's own site,
+  so the agent has no vendor's registered name to look up. The cardholder
+  must get the representation from the seller."
+- It is on the site of a marketplace or payment processor (the list the
+  `third_party` answer goes by: `amazon.com`, `paypal.com`, `squareup.com`,
+  `square.site`, `groupon.com` and their subdomains): "The Section 889
+  representation was not looked up in SAM.gov: the suggested source is on
+  *site*, the site of a marketplace or payment processor, where the seller is
+  not known to the agent. The cardholder must get the representation from
+  the seller."
+- The run has the vendor's website and no company name for it that it relies
+  on: "The suggested vendor's Section 889 representation was not looked up
+  in SAM.gov: the agent has the vendor's website (*site*) but no company
+  name for it that it relies on. The cardholder must get it from the vendor."
+
+With no vendor suggested the step is skipped and says nothing.
+
+The lookup asks SAM.gov each time: a representation is never answered from a
+cache (the sourcing checks' lookup still keeps its answers for 24 hours). It
+does not ask for further pages: when SAM.gov's count says there is more than
+it sent, that is the finding, with no tick. A lookup is two requests, so one
+preparation that looks a vendor up makes two.
+
+`SAM_API_KEY` must be the key of a **federal** user's SAM.gov account: a
+non-federal key without a SAM role allows only 10 requests a day. With no key
+set, the note above says that nothing was looked up, and the sourcing checks
+are skipped as before. A key expires and is renewed at sam.gov by the person
+it belongs to. `SAM_API_KEY_EXPIRES` records the day (YYYY-MM-DD): from 14
+days before it, and after it, a warning at startup and a note on every
+preparation that reaches the step say that the key needs renewing ("The
+agent's SAM.gov API key is recorded as expiring on *date*. Tell the
+administrator of PrincessFITARABot that it needs renewing."). Both are said
+only while a key is set. Nothing checks the date against SAM.gov: write the
+new one when the key is renewed.
+
+Not verified against SAM.gov itself: how many registrations it sends at
+once, that `totalRecords` counts every match, and what it answers when
+nothing matches. If that answer lacks the list or the count, every vendor
+that is not registered reads "could not be reached, or what it answered
+could not be read" or "gave no count": true, and never a tick. The address
+given as the source, `https://sam.gov/entity/<UEI>/coreData`, was not
+checked against the live site either.
+
+#### Mandatory sources and the fair-and-reasonable statement
+
+| Source | Applies to | Checked on |
+|--------|-----------|------------|
+| AbilityOne | Every item | `abilityone.gov` and its subdomains, and no other site |
+| UNICOR | Every item | `unicor.gov` and its subdomains |
+| GSA OS4 | Office supplies, by step 2's reading | GSA Advantage, `gsaadvantage.gov` and its subdomains; the sentences say "GSA Advantage", since a price there is what was seen, not which agreement it is sold under |
+| CSP Enterprises | IT hardware, by step 2's reading | Not searched |
+
+The check is a web search, one for each source and item. It sees only what a
+source publishes on the open web and a search engine has indexed. A price
+counts only when the search itself cites it to the source's own site and to
+no other, the sentence names the source as the seller, and one unit costs at
+least a cent and no more than `MICROPURCHASE_THRESHOLD`: a larger price is
+more likely misread than real, and is not kept. These prices appear among
+the price sources; they do not enter the estimate.
+
+Each source that applied leaves one sentence, written by code from what its
+searches came to. For one item:
+
+- "UNICOR lists the item with a price (checked by web search)."
+- "A web search that named UNICOR found no price for the item (listings
+  behind a sign-in, or not indexed by the search engine, were not seen);
+  check UNICOR directly if it must be used." Said only when the model's
+  reply was exactly the sentence its prompt gives for "nothing found" and the
+  search service's own record shows a query that named the source or its
+  site. A source is never said not to list an item.
+- "UNICOR could not be confirmed either way by web search; check UNICOR
+  directly." Any other reply without a price that counts.
+- "UNICOR could not be checked: the web search failed."
+- "UNICOR was not checked: the check ran out of time."
+
+With several items the sentence counts them under the same wordings. Every
+sentence but the first is also a `note` flag.
+
+**CSP Enterprises is not searched for.** Its prices for government buyers
+are on an ordering portal behind a sign-in, which no web search can see; the
+bot does not sign in to it. When the purchase was read as IT hardware the
+result says, as a note and in the statement: "CSP Enterprises was
+not checked as a mandatory source: its prices for government buyers are on
+its ordering portal behind a sign-in (https://doc.csporders.com/), which a
+web search cannot see. Check the price there or use a CSP Enterprises quote,
+and have CSP Enterprises confirm the price before ordering." A price the
+research finds on a website of the same name is a price source like any
+other.
+
+A person's "not IT" answer wins over the reading here as well: with
+`is_it_purchase: false` nothing is said of CSP Enterprises, whatever the
+reading says. When step 2 gave no reading, a sentence says that GSA OS4 was
+not checked and that whether CSP Enterprises applies was not decided, with
+the same pointer to the portal; with a settled "not IT" it says only "GSA
+OS4 was not checked: the purchase could not be read."
+
+**The suggested vendor** is chosen by code among the sources that have a
+website and priced every item: first a mandatory source whose own check
+priced every item, then a GSA Advantage listing, then any other; within
+those, the lowest total, and of equals the one listed first. A source that
+priced only some of the items, or has no website, is never suggested, and
+the result says so apart.
+
+**The statement** (`price_reasonable`) is written entirely by code; no model
+writes or rewords any of it. It gives the count of sources compared, the
+range of their prices, which one is suggested and why (for example "because
+it is the lowest price among the sources with a website that priced every
+item"), then step 4's sentences word for word. A reason is given only when
+the evidence bears it: "because it is a mandatory source" only when that
+source's own check priced every item. The statement is never cut: one that
+would pass 2,000 characters names fewer sources, and failing that is not
+given, with a note.
+
+#### Settings
+
+In `.env` at the repo root, with the settings of the table at the top of
+this section (see `.env.example`):
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `PREPARATION_TIMEOUT_SECONDS` | `180` | The whole run's limit, counted from the request. Past it a preparation reads `failed` and can be asked for again. |
+| `PREPARATION_MAX_ITEMS` | `10` | Items researched for one request; at least 1. A request that names more gets a note. |
+| `MICROPURCHASE_THRESHOLD` | `10000` | In dollars: the most one unit may cost in a price taken from a mandatory source. From 0.01 to 1000000000, with no more than two decimals; any other value stops the application at startup. The workflow app has a threshold of its own, which this does not read. |
+| `SAM_API_KEY` | unset | The SAM.gov Entity API key of a federal user. Used by the sourcing checks and by the Section 889 lookup. Unset: neither asks SAM.gov, and each says so. |
+| `SAM_API_KEY_EXPIRES` | unset | The day that key expires, as YYYY-MM-DD. Anything else that is not blank stops the application at startup. |
+
+`SERVICE_API_TOKEN` is counted without the space around it and must then be
+at least 32 characters.
+
+#### Deploying it beside the workflow app
+
+- Set `SERVICE_REFERENCE_PREFIX=PROC-`: the GSL workflow app's references
+  begin so, and the wizard then leaves those numbers to it.
+- The Kubernetes templates under `noaa-procurement-system/k8s/` name
+  `SAM_API_KEY` and none of the service or preparation settings: add
+  `SERVICE_API_TOKEN` to the secret and the others to the config map.
+- **Two replicas.** A run lives in the process that took its request. What
+  keeps two replicas apart is on disk: the preparation, and the locks around
+  it, are files under `preparations/` in the output directory, so every
+  replica must mount the same output directory, on a filesystem that keeps
+  `flock` between them. When the replica that runs a preparation dies, the
+  preparation stays `pending` until its time limit has passed, then reads
+  `failed` ("The agent ran out of time. Try again.") and can be asked for
+  again; nothing at startup settles it. Forms that process was building are
+  left under `packages/.building` and removed by the sweep at a later
+  startup, as described above.
+- **Stopping.** When the application stops, each run still going is first
+  stored as stopped and then cancelled; forms already being built are
+  finished; a request that is just being taken is let finish. None of these
+  waits has a limit of its own: the platform's kill grace period is the
+  bound.
+- **Replaced copies.** As above: of packages moved aside under `.replaced`,
+  the latest for each requisition number is kept.
+- **Rolling back.** A preparation stored by this version can hold the step
+  `sec889`. A build from before that step cannot read such a file and takes
+  it for none: the `GET` answers 404, and the request can be asked again.
+- **Tests.** The test suite replaces the provider factory, so no test
+  reaches a real model even where a developer's `.env` configures one.
+
+#### Known limits
+
+- The mandatory-source check is a web search. It misses whatever a source
+  shows only behind a sign-in or a search engine has not indexed, and it
+  never establishes that a source does not sell an item.
+- The Section 889 match is by name only (above), and SAM.gov's paging and
+  count were not verified against the live service.
+- The list of marketplaces and payment processors is short and fixed. A
+  `third_party` of "No" says only that the site is not on it: how the vendor
+  takes payment was not checked.
+- An item's unit price is the estimate's (it counts every source found for
+  the item), while its link is to the cheapest source's page.
+- A price from a source whose web address could not be used is counted in
+  the unit price but is not a row of the price sources; a note says so.
+- The intake file has no lock of its own. A save in the wizard that falls
+  between the service's read and its write of the same intake is lost; the
+  window is the length of that write.
+- `POST /api/service/intakes` does not take the lock that requests for a
+  preparation take. An intake deleted while a preparation is being asked for
+  can leave a 202 followed by a 404.
+- A run that could not read its own preparation when it started does
+  nothing; the preparation stays `pending`, and is answered 409, until the
+  time limit has passed.
+- Stopping waits without limit for a request that is waiting on a lock and
+  for forms being built.
+- The lock files under `preparations/` (`prep-*.lock`, `ask-*.lock`) are
+  never removed; every valid request leaves one, a refused one included.
+- The HTTP limits given to the provider's calls were recorded at review as
+  bounding each phase of a request (connecting, reading), not the request as
+  a whole; this was not measured. A narrative call that stalls past its wait
+  is left on a daemon thread.
+- A carriage return in a title is taken by `POST /api/service/preparations`
+  and refused (422) by `POST /api/service/intakes`.
+- A title may be up to 2,000 characters on one line; the forms' title fields
+  were not checked with titles that long.
+- The tests of what hostile typed text can do read the generated Word and
+  Excel files. They do not run the conversion to PDF, so the PDFs themselves
+  were not checked.
+- Item descriptions, part numbers and the reasons of step 2 are a model's
+  text, written from what a person typed. They are cleaned of what cannot be
+  seen and cut to length, but may hold `<`, quotes or a leading `=`:
+  whatever shows them (the workflow app, a spreadsheet) must treat them as
+  text and escape them.
+- Not exercised by any test or trial: more than one replica and `flock`
+  across processes under the real server, a client that disconnects, a real
+  provider stall.
 
 ---
 
@@ -447,6 +1011,10 @@ Copy `.env.example` (at the repo root) to `.env` and configure:
 | `AWS_REGION` | Bedrock region (if using Bedrock) | `us-east-1` |
 | `OLLAMA_BASE_URL` | Ollama server URL (if using Ollama) | `http://ollama:11434` |
 | `OLLAMA_MODEL` | Ollama model name (if using Ollama) | `llama3.2` |
+
+The settings of a shared deployment, of "Prepare this purchase" and of
+SAM.gov are listed under
+[Shared Deployment with the Workflow App](#shared-deployment-with-the-workflow-app).
 
 **Using a local LLM (Ollama):** set `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`
 (the bundled container `http://ollama:11434`, or a remote box on your network),
