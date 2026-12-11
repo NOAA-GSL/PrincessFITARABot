@@ -111,6 +111,8 @@ PREPARATION_MOVED_ON = ("The preparation that asked for these documents was repl
 PREPARATION_FAILED = ("The preparation that asked for these documents ended without a result before they were "
                       "ready, so they were not kept.")
 INTAKE_CANNOT_READ = "The intake could not be read just now. Try again shortly."
+# What a record says of a generation that failed, for any error whose words are not the application's own.
+GENERATION_FAILED = "The documents could not be made ({kind})."
 
 
 def _is_there(path: Path) -> bool:
@@ -1118,6 +1120,19 @@ def generate_package_documents(
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def _said_of(error: Exception) -> str:
+    """What is stored of the error a generation failed with: the application's own sentence, else its type.
+
+    The text of any other error is not kept: it can repeat what the
+    documents were being made from (a validation error quotes the value it
+    refused, an error of the disk the path) or what something outside was
+    sent. Its type says what kind of failure it was, here and in the log.
+    """
+    if isinstance(error, preparation_store.NotCurrentError) and str(error) in (PREPARATION_MOVED_ON, PREPARATION_FAILED):
+        return str(error)
+    return GENERATION_FAILED.format(kind=type(error).__name__)
+
+
 def _record_failure(
     base: Path, package_id: str, output_dir: Path, generation: str, owner: str | None, error: Exception,
     package_data: dict, moved_in: bool,
@@ -1132,6 +1147,8 @@ def _record_failure(
     put back over it. A publish that failed before its first file had moved
     has changed nothing, and is a failed attempt like any other.
     """
+    # By its type, here and in the record: see _said_of.
+    logger.warning("Package %s: its generation failed (%s)", package_id, type(error).__name__)
     with package_lock(base, package_id):
         if _still_latest(output_dir, generation, owner) is None:
             logger.info("Package %s: a generation that was overtaken failed; nothing is recorded", package_id)
@@ -1147,9 +1164,9 @@ def _record_failure(
             return
         if earlier is not None and _is_ready(earlier):
             record = {**earlier, "last_attempt_failed": True, "last_attempt_at": datetime.now(UTC).isoformat(),
-                      "last_attempt_error": str(error)}
+                      "last_attempt_error": _said_of(error)}
         else:
-            record = _as_failed(package_data, str(error))
+            record = _as_failed(package_data, _said_of(error))
         json_file.write_atomic(output_dir / "package.json", record)
         try:
             (output_dir / PENDING).unlink(missing_ok=True)

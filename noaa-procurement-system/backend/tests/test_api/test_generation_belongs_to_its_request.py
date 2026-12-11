@@ -1296,7 +1296,9 @@ def test_a_generation_whose_preparation_moved_on_publishes_nothing(
     # Nothing was ready before: the package says that its generation failed, and holds no document.
     record = _record(_pkg(out))
     assert record["status"] == "failed" and record["documents"] == [] and _names(_pkg(out)) == ["package.json"]
-    assert record["error"] == ("the last document could not be made" if fails else packages.PREPARATION_MOVED_ON)
+    # What the generation failed with is recorded by its type: the text of an error is not kept.
+    assert record["error"] == ("The documents could not be made (RuntimeError)." if fails
+                               else packages.PREPARATION_MOVED_ON)
     assert _nothing_half_built(out)
     assert client.get("/api/packages/pkg-PR-9", headers=ANN).json()["status"] == "failed"
 

@@ -27,8 +27,8 @@ What is pinned:
   never a formula or a pattern, where a form is written from it;
 - SAM.gov is sent the vendor's name and nothing else of the request, the
   key in a header only, and nothing it answers is in a prompt;
-- logs name an error of the model or of SAM.gov by its type: its text can
-  hold the prompt, the key or the request.
+- logs and what is stored name an error by its type: its text can hold the
+  prompt, the key or the request.
 """
 import json
 import logging
@@ -49,7 +49,7 @@ from fastapi.testclient import TestClient
 from app import defaults as defaults_module
 from app.config import get_settings
 from app.main import app
-from app.preparation import itemise, mandatory, reading
+from app.preparation import itemise, mandatory, reading, runner
 from app.preparation.common import DATA_NOTE
 from app.processors import form_filler
 from app.research import prompt as research_prompt
@@ -614,3 +614,21 @@ def test_a_lookup_in_sam_that_fails_is_logged_by_the_type_of_its_error(
     assert_logs_say_no_more_than_a_type(caplog)
     assert any(record.name == "app.sourcing.sam" and "ConnectError" in record.getMessage() for record in caplog.records)
     assert LEAK not in kept_text(temp_output_dir) + json.dumps(body) and SAM_KEY not in kept_text(temp_output_dir)
+
+
+def test_forms_that_fail_are_stored_by_the_type_of_their_error_not_its_text(
+        live: TestClient, model: Recorder, sam_gov: Sam, temp_output_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """Whatever stops a generation, its text can repeat what the forms were made from."""
+    def fails(self: form_filler.NOAAFormFiller) -> Path:
+        raise ValueError(f"{LEAK}: 1 validation error for {self.data['purpose']!r} of {self.data['owner_email']}")
+
+    monkeypatch.setattr(form_filler.NOAAFormFiller, "fill_igce", fails)
+    with caplog.at_level(logging.DEBUG):
+        body = prepare(live)
+    assert body["status"] == "ready" and runner.FORMS_FAILED in [flag["text"] for flag in body["flags"]]
+    record = package(temp_output_dir)
+    assert record["status"] == "failed" and record["documents"] == []
+    assert record["error"] == "The documents could not be made (ValueError)."
+    assert_logs_say_no_more_than_a_type(caplog)
+    assert LEAK not in kept_text(temp_output_dir)
