@@ -1522,12 +1522,15 @@ class NOAAFormFiller:
                 base_year_total += float(ext)
             except (TypeError, ValueError):
                 continue
+        # A total of dollars and cents, as the IGCE shows it: added up as binary fractions, lines
+        # that come to the threshold to the cent can fall a hair short of it.
+        base_year_total = round(base_year_total, 2)
         if base_year_total > 0:
             return base_year_total
 
         quote_total = self.data.get("total_amount")
         try:
-            return float(quote_total or 0)
+            return round(float(quote_total or 0), 2)
         except (TypeError, ValueError):
             return 0.0
 

@@ -86,6 +86,31 @@ def test_the_lines_are_added_up_and_nothing_is_added_to_their_sum(tmp_path: Path
     assert _signer(form.fill_it_compliance_checklist()) == ISSO
 
 
+@pytest.mark.parametrize("prices", [
+    (122_898.48, 74_148.37, 52_953.15),     # as binary fractions these add up to 249,999.99999999997
+    (16_542.85, 77_358.04, 156_099.11),
+])
+def test_lines_that_add_up_to_the_threshold_to_the_cent_name_the_itso(
+        tmp_path: Path, officers: Path, prices: tuple[float, ...]) -> None:
+    """The total is one of dollars and cents, as the IGCE shows it: lines that come to $250,000.00 are at the
+    threshold, whatever their sum is as binary fractions."""
+    lines = [{"description": f"Item {n}", "quantity": 1, "unit_price": price, "extended_price": price}
+             for n, price in enumerate(prices, 1)]
+    form = NOAAFormFiller({"requisition_number": "REQ-1", "is_it_purchase": True, "line_items": lines},
+                          tmp_path / "out", TEMPLATES)
+    assert form._compute_procurement_total() == 250_000.00
+    assert _signer(form.fill_it_compliance_checklist()) == ITSO
+
+
+def test_lines_a_cent_under_the_threshold_name_the_isso(tmp_path: Path, officers: Path) -> None:
+    lines = [{"description": f"Item {n}", "quantity": 1, "unit_price": price, "extended_price": price}
+             for n, price in enumerate((122_898.48, 74_148.37, 52_953.14), 1)]
+    form = NOAAFormFiller({"requisition_number": "REQ-1", "is_it_purchase": True, "line_items": lines},
+                          tmp_path / "out", TEMPLATES)
+    assert form._compute_procurement_total() == 249_999.99
+    assert _signer(form.fill_it_compliance_checklist()) == ISSO
+
+
 def test_nothing_in_the_form_filler_is_named_for_the_fee() -> None:
     named = [name for owner in (form_filler, NOAAFormFiller) for name in dir(owner)
              if "noaalink" in name.lower() or "fee" in name.lower()]
