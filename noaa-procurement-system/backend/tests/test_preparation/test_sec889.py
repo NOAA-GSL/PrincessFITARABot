@@ -1372,3 +1372,122 @@ def test_the_sam_record_is_cited_even_when_the_sources_are_at_the_most_the_app_t
                                  for n in range(runner.MAX_SOURCES - 1)]
     runner._cite_sam(hand, UEI)
     assert hand.sources.count(SAM_SOURCE) == 1
+
+
+# ── behaviour that nothing pinned ───────────────────────────────────────────
+
+DELL = {"key": "site:dell.com", "source": "Dell", "type": "Open market", "name": "Dell", "name_shown": True}
+
+
+async def _said_by_hand(output_dir: Path, row: vendor.PriceRow) -> runner._Run:
+    hand = runner._Run(output_dir, REF, "run-1", BRIEF, FakeAgentProvider(), 180, time.monotonic())
+    assert await runner._sec889_lookup(hand, row) == "ok"
+    return hand
+
+
+def test_a_sentence_of_exactly_the_most_a_flag_holds_is_kept_and_one_character_more_is_not() -> None:
+    assert runner.MAX_FLAG_TEXT == 500
+    whole, longer, shorter = "a" * 500, "a" * 501, "said without the site"
+    assert runner._fitting(whole, shorter) == whole
+    assert runner._fitting(longer, shorter) == shorter
+    assert runner._fitting("a" * 499, shorter) == "a" * 499
+
+
+async def test_the_sentence_with_the_tick_names_the_site_at_five_hundred_characters_and_not_at_one_more(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the lookup: the website's length decides, and the tick is given either way."""
+    label = "d" * 40                                    # a long name, so that a site short enough to be one decides
+    source, name = f"{label}.com", label.capitalize()
+    shown = {"key": f"site:{source}", "source": name, "type": "Open market", "name": name, "name_shown": True}
+
+    async def said(website: str) -> str:
+        Sam(monkeypatch, [record(f"{name} LLC", UEI, website=website)])
+        hand = await _said_by_hand(ready_to_run, vendor.PriceRow(site=source, link="", **shown))
+        assert hand.answers == {"sec889": "Yes"} and [flag["text"] for flag in hand.flags] == [hand.reasons["sec889"]]
+        return hand.reasons["sec889"]
+
+    def at(length: int) -> str:
+        """A subdomain of the source's site whose address is ``length`` characters long."""
+        address = "a" * (length - len(source) - 1) + "." + source
+        assert len(address) == length and vendor.typed_site(address) == address
+        return address
+
+    short = await said(at(50))
+    assert short.endswith(f", {at(50)}, is part of the site of the suggested source ({source}).")
+    room = runner.MAX_FLAG_TEXT - len(short) + 50
+    fits, too_long = await said(at(room)), await said(at(room + 1))
+    assert len(fits) == runner.MAX_FLAG_TEXT == 500
+    assert fits.endswith(f", {at(room)}, is part of the site of the suggested source ({source}).")
+    assert too_long.endswith(" It was matched to the suggested vendor by name, and its website in SAM.gov is part of "
+                             "the site of the suggested source.")
+    assert at(room + 1) not in too_long and len(too_long) < runner.MAX_FLAG_TEXT
+
+
+@pytest.mark.parametrize(("website", "ending"), [
+    ("dell.com", "its website in SAM.gov, dell.com, is the site of the suggested source."),
+    ("https://shop.dell.com/", "its website in SAM.gov, shop.dell.com, is part of the site of the suggested source "
+                               "(dell.com)."),
+    ("outlet.dell.com", "its website in SAM.gov, outlet.dell.com, is part of the site of the suggested source "
+                        "(dell.com)."),
+])
+async def test_a_row_whose_link_is_at_a_subdomain_of_its_site_is_compared_by_the_row_s_site(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch, website: str, ending: str) -> None:
+    """The site the row stands for is what the website in SAM.gov is held against, not the page it links to.
+
+    Held against the link's site (shop.dell.com), a website of dell.com
+    would be a site above it and one at outlet.dell.com another site: no tick.
+    """
+    looked = Sam(monkeypatch, [record("Dell LLC", UEI, website=website)])
+    row = vendor.PriceRow(site="dell.com", link="https://shop.dell.com/item/1", **DELL)
+    hand = await _said_by_hand(ready_to_run, row)
+    assert len(looked.seen) == 2
+    assert hand.answers == {"sec889": "Yes"} and hand.reasons["sec889"].endswith(ending)
+
+
+async def test_a_row_whose_link_is_at_a_subdomain_is_not_ticked_for_a_website_on_another_site(
+        ready_to_run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    Sam(monkeypatch, [record("Dell LLC", UEI, website="shop.dell.example")])
+    hand = await _said_by_hand(ready_to_run, vendor.PriceRow(site="dell.com", link="https://shop.dell.com/item/1",
+                                                              **DELL))
+    assert hand.answers == {} and hand.reasons == {}
+    [flag] = hand.flags
+    assert "lists its website as shop.dell.example, which is not the site of the suggested source (dell.com)." \
+        in flag["text"]
+
+
+def _read(count: str, *, unread: bool = False, entities: list[SamRepresentation] | None = None
+          ) -> sam.RepresentationsRead:
+    return sam.RepresentationsRead(entities or [], unread, count)
+
+
+def test_a_count_that_is_not_whole_is_said_before_a_record_that_was_not_read_and_that_before_a_conflict() -> None:
+    """The order the code has: more, uncounted, miscounted (in either search), then unread, then conflicting."""
+    acme = SamRepresentation(legal_name="Acme LLC", uei=UEI, excluded=False)
+    twice = [acme, acme.model_copy(update={"excluded": True})]
+    order = ["more", "uncounted", "miscounted"]
+    for count in order:
+        for searches in ([_read(count, unread=True, entities=twice), _read("all")],
+                         [_read("all", unread=True, entities=twice), _read(count)]):
+            found = sam.match_representation("Acme", searches)
+            assert found.match == count and found.candidates == []
+    # Among the counts, by that order and not by which search had which.
+    for first, second in itertools.combinations(order, 2):
+        for searches in ([_read(first), _read(second)], [_read(second), _read(first)]):
+            assert sam.match_representation("Acme", searches).match == first
+    # With every count whole: a record that was not read, before two that differ.
+    for searches in ([_read("all", unread=True, entities=twice), _read("all")],
+                     [_read("all", entities=twice), _read("all", unread=True)]):
+        assert sam.match_representation("Acme", searches).match == "unread"
+    assert sam.match_representation("Acme", [_read("all", entities=twice), _read("all")]).match == "conflicting"
+    assert sam.match_representation("Acme", [_read("all", entities=[acme]), _read("all")]).match == "registered"
+
+
+@pytest.mark.parametrize("typed", [
+    "a.b://acme.com", "acme.com://", "://acme.com", "www.acme.com/?next=https://acme.com/", "acme.com/a://b",
+    "httpx://acme.com", "http ://acme.com",
+])
+def test_a_typed_address_with_a_scheme_s_mark_anywhere_but_after_http_or_https_is_not_read(typed: str) -> None:
+    """Without "http:" or "https:" at its start nothing is put before it, so "://" inside it is another scheme's."""
+    assert vendor.typed_site(typed) is None
+    # The same mark after a scheme that is read is part of the path or the query.
+    assert vendor.typed_site("https://acme.com/?next=https://other.example/") == "acme.com"
