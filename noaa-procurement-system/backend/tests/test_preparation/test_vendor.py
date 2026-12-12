@@ -938,6 +938,10 @@ def test_what_a_folded_row_noted_is_said_against_the_price_the_row_it_joins_uses
     ("etsy.com", "Etsy"), ("newegg.com", "Newegg"), ("aliexpress.com", "AliExpress"), ("alibaba.com", "Alibaba"),
     ("temu.com", "Temu"), ("aliexpress.us", "AliExpress"), ("walmart.ca", "Walmart"), ("walmart.com.mx", "Walmart"),
     ("newegg.ca", "Newegg"),
+    ("bestbuy.com", "Best Buy"), ("target.com", "Target"), ("rakuten.com", "Rakuten"), ("mercari.com", "Mercari"),
+    ("tiktok.com", "TikTok Shop"), ("facebook.com", "Facebook Marketplace"), ("stripe.com", "Stripe"),
+    ("shopify.com", "Shopify"), ("shop.app", "Shop (Shopify)"), ("wish.com", "Wish"), ("dhgate.com", "DHgate"),
+    ("backmarket.com", "Back Market"), ("reverb.com", "Reverb"),
     ("amazon.ca", "Amazon Marketplace"), ("amazon.com.mx", "Amazon Marketplace"), ("amazon.co.uk", "Amazon Marketplace"),
     ("amazon.de", "Amazon Marketplace"), ("amazon.co.jp", "Amazon Marketplace"), ("amazon.com.au", "Amazon Marketplace"),
     ("amazon.in", "Amazon Marketplace"), ("amazon.com.br", "Amazon Marketplace"), ("amazon.sg", "Amazon Marketplace"),
@@ -956,7 +960,9 @@ def test_the_third_party_sites_are_the_ones_listed_and_no_ending_is_shared_by_mi
     assert set(vendor.THIRD_PARTY_SITES) == {
         "amazon.com", "paypal.com", "squareup.com", "square.site", "groupon.com", "ebay.com", "walmart.com",
         "etsy.com", "newegg.com", "aliexpress.com", "alibaba.com", "temu.com", "aliexpress.us", "walmart.ca",
-        "walmart.com.mx", "newegg.ca"}
+        "walmart.com.mx", "newegg.ca",
+        "bestbuy.com", "target.com", "rakuten.com", "mercari.com", "tiktok.com", "facebook.com", "stripe.com",
+        "shopify.com", "shop.app", "wish.com", "dhgate.com", "backmarket.com", "reverb.com"}
     assert set(vendor.THIRD_PARTY_COUNTRY_SITES) == {"amazon", "ebay"}
     amazon, ebay = (vendor.THIRD_PARTY_COUNTRY_SITES[label][1] for label in ("amazon", "ebay"))
     assert amazon == {"ca", "com.mx", "com.br", "co.uk", "de", "fr", "it", "es", "nl", "se", "pl", "com.be", "com.tr",
@@ -966,3 +972,23 @@ def test_the_third_party_sites_are_the_ones_listed_and_no_ending_is_shared_by_mi
     # An ending of one is not an ending of the other for being on a list: eBay has no "ebay.co.jp" here.
     assert vendor.third_party("https://ebay.co.jp/") is None and vendor.third_party("https://amazon.ph/") is None
     assert vendor.third_party("https://amazon.vn/") is None and vendor.third_party("https://walmart.de/") is None
+
+
+def test_a_site_on_both_lists_and_shopify_s_sites_are_each_handled_one_way() -> None:
+    """A third-party site is said first wherever both are asked, so a site on both lists is a third-party site.
+
+    Only square.site is on both. Shopify's own address and its Shop app are
+    third-party sites and not shared platforms; a shop at myshopify.com is
+    on a shared platform and is not called Shopify's.
+    """
+    assert set(vendor.THIRD_PARTY_SITES) & vendor.SHARED_SITES == {"square.site"}
+    for link, name in (("https://shop.app/m/acme", "Shop (Shopify)"), ("https://www.shopify.com/", "Shopify"),
+                       ("https://acme.shopify.com/", "Shopify")):
+        assert vendor.third_party(link) == name and vendor.shared_platform(link) is None, link
+    shop = "https://acme.myshopify.com/products/1"
+    assert vendor.third_party(shop) is None and vendor.shared_platform(shop) == "myshopify.com"
+    assert vendor.third_party("https://myshopify.com/") is None
+    # An address that only ends like one of the new sites is not one.
+    for link in ("https://workshop.app/", "https://notstripe.com/", "https://target.com.example/",
+                 "https://web.app/", "https://acme.web.app/"):
+        assert vendor.third_party(link) is None, link

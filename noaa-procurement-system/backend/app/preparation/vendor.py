@@ -87,6 +87,19 @@ THIRD_PARTY_SITES = {
     "walmart.ca": "Walmart",
     "walmart.com.mx": "Walmart",
     "newegg.ca": "Newegg",
+    "bestbuy.com": "Best Buy",
+    "target.com": "Target",
+    "rakuten.com": "Rakuten",
+    "mercari.com": "Mercari",
+    "tiktok.com": "TikTok Shop",
+    "facebook.com": "Facebook Marketplace",
+    "stripe.com": "Stripe",
+    "shopify.com": "Shopify",
+    "shop.app": "Shop (Shopify)",
+    "wish.com": "Wish",
+    "dhgate.com": "DHgate",
+    "backmarket.com": "Back Market",
+    "reverb.com": "Reverb",
 }
 # Marketplaces with a site of their own in other countries, by the label the
 # site is registered under and what stands right of it: "amazon.co.uk" and
