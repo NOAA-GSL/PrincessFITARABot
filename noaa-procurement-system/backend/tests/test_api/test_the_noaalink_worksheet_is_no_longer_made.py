@@ -154,6 +154,52 @@ def test_the_application_starts_with_such_a_file_and_says_so_once_at_startup(
     assert json.loads(example_defaults.read_text())["forms_by_path"] == json.loads(written)["forms_by_path"]
 
 
+@pytest.mark.parametrize(("path", "falls_back_to"), [
+    ("over_micropurchase", "that path gets the full package"),
+    ("micropurchase", "the built-in set for that path is used"),
+])
+@pytest.mark.parametrize("entry", [
+    {"always": ["NOAALink"]},
+    {"always": ["NOAALink", "NOAALink"], "it": ["Section 508", "NOAALink"]},
+    {"_comment": "the worksheet alone", "always": ["NOAALink"], "it": []},
+])
+def test_a_form_set_with_nothing_left_in_always_once_the_worksheet_is_out_is_ignored_like_a_faulty_one(
+        client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path,
+        caplog: pytest.LogCaptureFixture, path: str, falls_back_to: str, entry: dict) -> None:
+    """Used without the name it would ask for no document on every request: a package of nothing, which passes."""
+    settings = json.loads(_old_defaults(example_defaults))
+    settings["forms_by_path"] = {path: entry}
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    with caplog.at_level(logging.DEBUG):
+        first, again = defaults.forms_by_path(), defaults.forms_by_path()
+    builtin = {"always": ["Statement of Need", "Package Summary", "IT Compliance Checklist"], "it": ["Section 508"]}
+    assert first == again == {"micropurchase": builtin}                   # the path keeps what it has without the entry
+    warned = _defaults_warnings(caplog)
+    assert len(warned) == 1 and f"forms_by_path entry {path!r} is ignored" in warned[0]
+    assert "no document is left in 'always'" in warned[0] and warned[0].endswith(falls_back_to)
+    assert "noaalink" not in caplog.text.lower() and "the worksheet alone" not in caplog.text
+    _write_intake(temp_output_dir, purchase_path=path)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert pkg["documents"] and pkg["validation_issues"] == []
+    made = set(fake_filler.calls)
+    assert {"fill_statement_of_need", "create_package_summary"} <= made and not _names_the_worksheet(pkg["documents"])
+    assert ("fill_igce" in made) is (path == "over_micropurchase")       # the full package there; the card's set here
+
+
+def test_a_form_set_that_was_written_with_an_empty_always_is_used_as_written(
+        example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Only a list emptied by a retired name is the fault: what an administrator wrote empty is theirs to write."""
+    settings = json.loads(_old_defaults(example_defaults))
+    settings["forms_by_path"] = {"over_micropurchase": {"always": [], "it": ["Section 508"]}}
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    with caplog.at_level(logging.DEBUG):
+        assert defaults.forms_by_path()["over_micropurchase"] == {"always": [], "it": ["Section 508"]}
+    assert _defaults_warnings(caplog) == []
+
+
 @pytest.mark.parametrize("is_it", [True, False])
 def test_a_package_on_a_path_whose_set_names_the_worksheet_is_complete_without_it(
         client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path, is_it: bool) -> None:

@@ -243,9 +243,14 @@ def _checked_forms(configured: Any) -> dict[str, Any]:
             )
             continue
         fault = _entry_fault(entry)
+        used = _without_retired(entry) if fault is None else None
+        if used is not None and used is not entry and not used["always"]:
+            # Used so, the path would get no document on every request: a package of nothing.
+            # (An ``always`` that was written empty is not this: it is used as written.)
+            fault = "no document is left in 'always' without a form that is no longer made"
         if fault is None:
-            forms[path] = _without_retired(entry)
-            if forms[path] is not entry:
+            forms[path] = used
+            if used is not entry:
                 logger.warning(
                     "defaults: forms_by_path entry %r names a form that is no longer made; "
                     "that name is ignored and the rest of the entry is used", path,
@@ -280,7 +285,9 @@ def forms_by_path() -> dict[str, Any]:
     under a key that is not a purchase path is warned about too. The name of a
     form that is no longer made (``RETIRED_DOCUMENT_NAMES``) is not such a
     fault: the entry is used without that name, with a warning that names the
-    path and nothing else.
+    path and nothing else. But an entry whose ``always`` holds nothing once
+    such names are out is ignored like a faulty one, with that warning: used,
+    it would ask for no document at all.
     """
     global _checked  # noqa: PLW0603 - one remembered result, replaced when the settings are read again
     configured = load_defaults().get("forms_by_path")
