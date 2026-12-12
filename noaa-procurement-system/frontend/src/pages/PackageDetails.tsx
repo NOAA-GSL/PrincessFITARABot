@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { isAxiosError } from 'axios';
 import { useParams, Link } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
-import { usePackage, useGeneratePackage } from '@/hooks/usePackages';
+import { usePackage, useGeneratePackage, isUnderWay } from '@/hooks/usePackages';
 import { useIntake } from '@/hooks/useIntake';
 import { packagesApi } from '@/api/packages';
 import { Card, CardBody } from '@/components/ui/Card';
@@ -14,7 +14,7 @@ import { DocumentsTable } from '@/components/packages/DocumentsTable';
 import { ValidationCard } from '@/components/packages/ValidationCard';
 import { PackageFailedCard } from '@/components/packages/PackageFailedCard';
 import { toast } from '@/lib/toast';
-import type { GeneratedDocument, PackageResponse } from '@/types';
+import type { GeneratedDocument } from '@/types';
 
 export default function PackageDetails() {
   const { id } = useParams<{ id: string }>();
@@ -22,16 +22,21 @@ export default function PackageDetails() {
   const intakeQuery = useIntake(pkgQuery.data?.intake_id);
   const generate = useGeneratePackage();
 
-  // Toast on transition into a successful terminal state.
-  const previousStatusRef = useRef<PackageResponse['status'] | null>(null);
+  // Toast when a generation that was running has ended with a package to show.
+  // A package generated again stays "completed" throughout, so the status
+  // alone does not tell; and one whose new generation failed is not a success.
+  const wasUnderWayRef = useRef<boolean | null>(null);
+  const underWay = pkgQuery.data ? isUnderWay(pkgQuery.data) : null;
+  const status = pkgQuery.data?.status;
+  const lastAttemptFailed = pkgQuery.data?.last_attempt_failed === true;
   useEffect(() => {
-    const current = pkgQuery.data?.status ?? null;
-    const prev = previousStatusRef.current;
-    if (prev && prev !== current && (current === 'completed' || current === 'validated')) {
+    if (underWay === null) return;
+    const done = status === 'completed' || status === 'validated';
+    if (wasUnderWayRef.current && !underWay && done && !lastAttemptFailed) {
       toast.success('Package generation complete');
     }
-    previousStatusRef.current = current;
-  }, [pkgQuery.data?.status]);
+    wasUnderWayRef.current = underWay;
+  }, [underWay, status, lastAttemptFailed]);
 
   if (pkgQuery.isLoading) {
     return <div className="flex justify-center py-12"><Spinner /></div>;
@@ -91,6 +96,22 @@ export default function PackageDetails() {
 
       <PackageHeaderCard pkg={pkg} onDownloadAll={handleDownloadAll} />
 
+      {intakeQuery.data?.data.return_url && !isGenerating && pkg.status !== 'failed' && (
+        <Card><CardBody>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-gray-700">
+              This package belongs to a purchase request. When it looks right, go back to the request to submit it.
+            </p>
+            <a
+              href={intakeQuery.data.data.return_url}
+              className="inline-flex items-center rounded-md bg-noaa-blue px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+            >
+              Back to my request
+            </a>
+          </div>
+        </CardBody></Card>
+      )}
+
       <IntakeSummaryCard
         intakeId={pkg.intake_id}
         intake={intakeQuery.data?.data}
@@ -101,6 +122,26 @@ export default function PackageDetails() {
       {pkg.status === 'failed' && (
         <PackageFailedCard
           errorMessage={null}
+          onRetry={handleRetry}
+          isRetrying={generate.isPending}
+        />
+      )}
+
+      {pkg.regenerating && !isGenerating && (
+        <Card><CardBody>
+          <div className="flex items-center gap-3" role="status">
+            <Spinner />
+            <p className="text-sm text-gray-700">
+              This package is being generated again. The documents below are from the earlier generation and stay
+              available until the new ones replace them.
+            </p>
+          </div>
+        </CardBody></Card>
+      )}
+
+      {pkg.last_attempt_failed && !pkg.regenerating && !isGenerating && pkg.status !== 'failed' && (
+        <PackageFailedCard
+          errorMessage="Generating this package again did not finish. The documents below are from the earlier generation, which is unchanged. You can retry."
           onRetry={handleRetry}
           isRetrying={generate.isPending}
         />

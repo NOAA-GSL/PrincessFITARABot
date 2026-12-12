@@ -30,6 +30,11 @@ export interface IntakeData {
   /** Why the kind was suggested; null once the person chose it. */
   requirement_kind_reason?: string | null;
 
+  /** Set by the server; never sent back on update. */
+  owner_email?: string | null;
+  purchase_path?: 'micropurchase' | 'over_micropurchase' | null;
+  return_url?: string | null;
+
   // Wizard progress (1..5): Intake, Items, Estimate, Compliance, Generate
   current_step?: number;
 
@@ -49,9 +54,6 @@ export interface IntakeData {
   base_year_end?: string | null;
   option_years?: number | null;
   no_period_of_performance?: boolean | null;
-  // NOAALink "type of requirement" categories: any of "Software", "Hardware",
-  // "Services", "SMS". Empty/unset -> backend infers smart defaults.
-  noaalink_categories?: string[] | null;
 
   // Cost. Derived from the intake's estimate by the backend when one exists, or from the quote total while opted out.
   estimated_value?: string | null;
@@ -62,6 +64,15 @@ export interface IntakeData {
   is_it_purchase?: boolean | null;
   /** Outside checklist items marked provided, by item key. Managed by PATCH /intake/{id}/checklist/{key}. */
   checklist_provided?: Record<string, ProvidedMark>;
+  // Sourcing (FAR Part 8). A reason says why the value was suggested; null once the person set it.
+  psc_code?: string | null;
+  psc_code_reason?: string | null;
+  naics_code?: string | null;
+  naics_code_reason?: string | null;
+  salient_characteristics?: string[] | null;
+  salient_characteristics_reason?: string | null;
+  checked_agency_inventory?: boolean;
+  checked_excess_property?: boolean;
   section_508_applicable?: boolean | null;
   // "1" = component/internal replacement part; "2" = no controls under 508 standards.
   section_508_not_applicable_reason?: string | null;
@@ -70,9 +81,6 @@ export interface IntakeData {
   faaps_number?: string | null;
   itia_number?: string | null;
   fisma_id?: string | null;
-
-  // Time
-  time_constraint?: string | null;
 
   // Renewal/Sole source
   is_renewal?: boolean | null;
@@ -84,7 +92,6 @@ export interface IntakeData {
   purpose?: string | null;
   background?: string | null;
   technical_specifications?: string | null;
-  special_requirements?: string | null;
   basis_of_estimate?: string | null;
 
   // FITARA-specific
@@ -361,6 +368,11 @@ export interface PackageResponse {
   price_basis?: PackagePriceBasis | null;
   /** Checklist as it stood at generation, with the intake's ticks merged on read. null for older packages. */
   checklist?: ChecklistEntry[] | null;
+  /** The package was generated again and that failed: what is shown is the earlier package, unchanged. */
+  last_attempt_failed?: boolean;
+  last_attempt_at?: string | null;
+  /** The package is being generated again: what is shown is still the earlier package, until the new one replaces it. */
+  regenerating?: boolean;
 }
 
 export interface PackageListResponse {
@@ -412,8 +424,6 @@ export interface Defaults {
   office: OfficeDefaults;
   contacts: {
     task_manager: ContactDefaults;
-    requisitioner: ContactDefaults;
-    other_poc: ContactDefaults;
     isso: ContactDefaults;
     itso: ContactDefaults;
   };
@@ -431,4 +441,70 @@ export interface HealthResponse {
   llm_provider: string;
   /** 'agent' when the backend can research prices itself. */
   research_mode: 'agent' | 'manual';
+}
+
+export type SourcingCheckKey = 'sam_manufacturer' | 'sam_vendor';
+export type SourcingCheckStatus = 'idle' | 'running' | 'done' | 'failed' | 'skipped';
+
+export interface SamEntity {
+  legal_name: string;
+  dba_name?: string | null;
+  uei: string;
+  registration_status?: string | null;
+  expiration_date?: string | null;
+  /** NAICS codes for which SAM marks the company a small business. */
+  small_naics: string[];
+}
+
+export interface SamFinding {
+  match: 'registered' | 'ambiguous' | 'not_found';
+  candidates: SamEntity[];
+}
+
+export interface SourcingDecision {
+  kind: 'sam_pick' | 'noted';
+  /** For sam_pick: the chosen registration; null for "none of these". */
+  uei?: string | null;
+  comment?: string | null;
+  decided_at: string;
+}
+
+export interface SourcingCheck {
+  status: SourcingCheckStatus;
+  run_id?: string | null;
+  started_at?: string | null;
+  checked_at?: string | null;
+  note?: string | null;
+  sam?: SamFinding | null;
+  decision?: SourcingDecision | null;
+}
+
+export interface SourcingEntry {
+  id: string;
+  subject: 'line' | 'vendor';
+  line_id?: string | null;
+  vendor_name?: string | null;
+  /** Three positions: [description, part number, manufacturer]; [vendor, '', ''] for a vendor. */
+  item: string[];
+  checks: Partial<Record<SourcingCheckKey, SourcingCheck>>;
+}
+
+export interface SourcingResponse {
+  intake_id: string;
+  entries: SourcingEntry[];
+  created_at: string;
+  updated_at: string;
+  revision: number;
+  warnings: string[];
+  sam_configured: boolean;
+  /** True while codes are being suggested in the background. */
+  suggestion_pending: boolean;
+  /** The intake's updated_at when this was computed; null when unknown. */
+  intake_updated_at: string | null;
+}
+
+export interface SourcingDecisionRequest {
+  kind: SourcingDecision['kind'];
+  uei?: string | null;
+  comment?: string | null;
 }

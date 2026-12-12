@@ -11,6 +11,7 @@ import type { ReviewGap, ReviewGenerateArgs } from '@/components/quickstart/Quic
 import { quickStartOrchestrator, QuickStartError, waitForResearch } from '@/lib/quickStartOrchestrator';
 import type { ProgressStep, OrchestratorResult, ResearchWaitOptions } from '@/lib/quickStartOrchestrator';
 import { deriveIntake } from '@/lib/deriveIntake';
+import { withoutSourcingFields } from '@/lib/sourcing';
 import { intakeKey, useIntake } from '@/hooks/useIntake';
 import { estimateKey } from '@/hooks/useEstimate';
 import { useHealth } from '@/hooks/useHealth';
@@ -116,7 +117,9 @@ export default function QuickStart({ researchWait }: QuickStartProps = {}) {
         await updateQuote.mutateAsync({ quoteId: result.quoteId, data: args.quote });
       }
       // Always update intake before generate (carries any inline edits + sets quote_id).
-      await intakeApi.update(result.intakeId, { ...args.intake, quote_id: result.quoteId });
+      // The Sourcing section saves its codes and ticks itself as they change, and the
+      // review's values are a snapshot from mount, so they must not overwrite them.
+      await intakeApi.update(result.intakeId, { ...withoutSourcingFields(args.intake), quote_id: result.quoteId });
 
       const pkg = await packagesApi.generate({ intake_id: result.intakeId, convert_to_pdf: true });
       toast.success('Generation started');

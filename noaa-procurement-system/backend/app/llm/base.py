@@ -36,6 +36,13 @@ class SearchResult:
     search_suggestions_html: str | None = None
     # Which passages of the text the search itself ties to which citations.
     supports: list[SearchSupport] = field(default_factory=list)
+    # The web search queries the provider's response carries for this reply.
+    # They come from the search service, not from the model's text, but the
+    # provider may not document them as the searches it executed (see
+    # app.llm.gemini: present on the one live nothing-found reply checked,
+    # 2026-12-09, still not documented as executed queries). Empty when it
+    # reports none: that does not prove no search ran.
+    search_queries: list[str] = field(default_factory=list)
 
 
 class LLMProvider(ABC):
@@ -60,9 +67,25 @@ class LLMProvider(ABC):
         """True when :meth:`search` is implemented."""
         return False
 
-    async def search(self, prompt: str) -> SearchResult:
-        """Answer ``prompt`` using live web search and report the pages used."""
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
+        """Answer ``prompt`` using live web search and report the pages used.
+
+        ``http_timeout_seconds`` is for a caller that waits less than the
+        provider's own HTTP limit: the request then ends on its own before
+        the caller stops waiting. It can shorten the provider's limit, never
+        lengthen it. None means the provider's own.
+        """
         raise NotImplementedError(f"{self.provider_name} does not support search")
+
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        """Answer ``prompt`` with a JSON document only, without search.
+
+        ``prompt`` is used exactly as given, never formatted. The default goes
+        through :meth:`generate_content` with a template that is only the
+        placeholder, so braces in the prompt survive; providers with a JSON
+        mode override this.
+        """
+        return await self.generate_content("{prompt}", {"prompt": prompt}, max_tokens=max_tokens)
 
     @abstractmethod
     async def extract_quote_data(self, pdf_text: str) -> ExtractedQuoteData:
@@ -126,6 +149,9 @@ Required fields:
       in a column labeled "ITEM", "Item", "Item #", "Item No.", "Part #",
       "Part No.", "SKU", "Catalog #", or "Model" and is distinct from the
       description. Use null if the quote has no such identifier for the line.
+    - manufacturer: The company that makes the item (often a "Mfr",
+      "Manufacturer" or "Brand" column, or the brand at the start of the
+      description). Use null if the quote does not say.
     - description: The item description
     - quantity: Quantity as a number
     - unit_price: Unit price as a number (no currency symbols)

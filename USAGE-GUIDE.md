@@ -32,7 +32,6 @@ This will generate:
 - Statement of Need (Word + PDF)
 - Brand/Sole Source form (if applicable)
 - Section 508 Checklist (PDF)
-- NOAALink Worksheet (PDF)
 
 ### 3. Optional: Analyze Templates/Quotes
 ```bash
@@ -87,14 +86,7 @@ All hardcoded paths referencing `.claude/skills/gov-purchase-packager/` have bee
 - **ICT Item Name**: Now automatically matches the procurement title
 - **Quote Parsing**: Enhanced extraction of total value, dates, and vendor info
 - **Statement of Need**: Date placeholder now replaced with actual date
-- **NOAALink Worksheet**: Corrected field placements for ITIA, FISMA ID, and costs
 - **Validation**: Improved package validation with clearer reporting
-
-### NOAALink Field Mapping Fix (2026-01-22)
-- **Critical Fix**: PDF form fields now correctly mapped to visual labels
-- **Cost Fields**: All 4 cost fields (Text26-29) now properly populated
-- **Historical Section**: Text30-34 correctly left blank for new procurements
-- **Verification**: Field positions confirmed via marker test methodology
 
 See `FIXES-SUMMARY.md` for detailed technical information.
 See `NOAA-PROCUREMENT-README.md` for full changelog.

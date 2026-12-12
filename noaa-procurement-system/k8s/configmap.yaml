@@ -7,7 +7,27 @@ data:
   APP_ENV: "production"
   LOG_LEVEL: "INFO"
   LLM_PROVIDER: "gemini"
-  # agent | off. "agent" needs LLM_PROVIDER=gemini.
+  # What LLM_PROVIDER "gemini" needs (Google Vertex AI). As these templates stand
+  # none of it is set: the provider cannot start, /api/health/ready reads
+  # "degraded", the wizard's price research is manual, and every prepared
+  # purchase fails with "No web search is configured for the agent."
+  # Uncomment and give your own project; the value here is a placeholder that
+  # names no project.
+  # VERTEX_PROJECT_ID: "REPLACE-WITH-YOUR-GCP-PROJECT-ID"
+  # The region and the model, with their defaults:
+  # VERTEX_LOCATION: "us-central1"
+  # GEMINI_MODEL: "gemini-2.5-flash"
+  # Credentials are not in this config map and not in secrets.example.yaml. Use
+  # one of:
+  #   1) Workload identity: give the backend's pod a Kubernetes service account
+  #      that is bound to a Google service account allowed to use Vertex AI.
+  #      Nothing is set here then.
+  #   2) A service account's key file: put the JSON into a Secret of its own,
+  #      mount it into the backend's pod as a file (a volume and a volumeMount
+  #      added to backend-deployment.yaml), and name that file here:
+  # GOOGLE_APPLICATION_CREDENTIALS: "/var/secrets/google/key.json"
+  # agent | off, for the wizard's price research only ("agent" needs
+  # LLM_PROVIDER=gemini). A prepared purchase does not read it.
   RESEARCH_MODE: "agent"
   # Uncomment to switch to Bedrock — pair with the matching key in secrets.yaml
   # LLM_PROVIDER: "bedrock"
@@ -16,3 +36,53 @@ data:
   TEMPLATES_DIR: "/app/templates"
   UPLOAD_DIR: "/app/uploads"
   OUTPUT_DIR: "/app/output"
+  # The day the SAM.gov key (SAM_API_KEY, in secrets.yaml) expires, as YYYY-MM-DD
+  # (optional). From 14 days before it, and after it, a warning at startup and a
+  # note on every prepared purchase say the key needs renewing; nothing is said
+  # while no key is set. Anything that is not such a date stops the application
+  # at startup. Nothing checks the date against SAM.gov: write the new one when
+  # the key is renewed.
+  # SAM_API_KEY_EXPIRES: "2027-03-31"
+
+  # === Shared deployment behind a sign-in proxy (optional) ===
+  # Leave all of these out for a single-user setup. What each does is said in
+  # the .env.example at the repo root and in the README ("Shared Deployment
+  # with the Workflow App").
+  #
+  # IDENTITY_HEADER names the request header in which the sign-in proxy passes
+  # the signed-in person's email. When set, every intake has an owner and a
+  # person sees only their own.
+  # SECURITY: the header is trusted as given. The backend does not check that the
+  # proxy sent it, so anyone who can reach the backend port directly can send the
+  # header and be anyone, an administrator included. Set this ONLY when the
+  # backend is reachable solely through the sign-in proxy (which must also strip
+  # the header from what clients send).
+  # IDENTITY_HEADER: "Cf-Access-Authenticated-User-Email"
+  # People who see every intake and may change Settings (a JSON list).
+  # ADMIN_EMAILS: '["someone@example.gov"]'
+  # The shared secret for /api/service, SERVICE_API_TOKEN, is in secrets.yaml.
+  # REQUIRED beside the workflow app: its FRONTEND_URL followed by "/". The
+  # workflow app sends a return link with every intake and preparation it posts,
+  # and one that does not start with this value is refused (HTTP 422).
+  # RETURN_URL_PREFIX: "https://workflow.example.gov/"
+  # Optional. How the workflow app's references begin. When set, the wizard
+  # refuses to start a new intake, or to file a quote, under a number that begins
+  # with it (letter case ignored): those numbers are handed out by the workflow
+  # app and are not for anyone to take in advance. The service API, and intakes
+  # it has made, are not affected.
+  # SERVICE_REFERENCE_PREFIX: "PROC-"
+  # The micropurchase threshold, in dollars: the most one unit may cost in a
+  # price taken from a mandatory source (the workflow app has its own). From
+  # 0.01 to 1000000000 (the most the estimate takes for one unit), with no more
+  # than two decimals; any other value stops the application from starting.
+  # MICROPURCHASE_THRESHOLD: "10000"
+  #
+  # "Prepare this purchase" (POST /api/service/preparations). Needs
+  # SERVICE_API_TOKEN and LLM_PROVIDER=gemini (the only provider with web search).
+  # The whole unattended run's limit, in seconds, counted from the request. Past
+  # it the preparation reads as failed and can be asked for again. A number from
+  # 30 to 540 (the workflow app takes a preparation as lost after 600 seconds);
+  # any other value stops the application from starting:
+  # PREPARATION_TIMEOUT_SECONDS: "180"
+  # Items researched per request (at least 1); a request naming more gets a note:
+  # PREPARATION_MAX_ITEMS: "10"

@@ -55,7 +55,6 @@ The wizard will guide you through:
 - Period of performance (pre-filled from quote) ✨ NEW!
 - Cost information (pre-filled from quote) ✨ NEW!
 - Section 508 compliance details
-- NOAALink worksheet data (FISMA ID pre-filled)
 - Renewal information (if applicable)
 - Brand/sole source determination
 - **AI-generated narrative content** (or manual entry as fallback) ✨ NEW!
@@ -76,11 +75,6 @@ The wizard will guide you through:
 The default ITIA number and the threshold live in `defaults.json` under the
 `itia` block. Edit them via the web app's Settings page or directly in
 `defaults.json`; the CLI wizard and the web app read the same values.
-
-**Standardized Values (NOAALink Worksheet Only):**
-- Task Manager: Jenny Fox (720-582-3707, jenny.fox@noaa.gov)
-- Requisitioner: Simon Lile (307-217-6372, simon.lile@noaa.gov)
-- Other POC: Greg Pratt (720-372-3548, greg.pratt@noaa.gov)
 
 **Output:** `sessions/noaa-procurement/intake-{PR-NUMBER}.json`
 
@@ -147,20 +141,7 @@ python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325
    - ⚠️ Technical compliance standards pre-selected based on category, review and adjust as needed
    - File: `Section508_Checklist-{PR-NUMBER}.pdf`
 
-5. **NOAALink Worksheet** - Auto-Filled PDF
-   - Customer information auto-filled
-   - **Standardized contacts (always):**
-     - Task Manager: Jenny Fox (720-582-3707)
-     - Requisitioner: Simon Lile (307-217-6372)
-     - Other POC: Greg Pratt (720-372-3548)
-   - Requirement details auto-filled
-   - Financial data auto-filled (FISMA ID, estimated value)
-   - **Type of requirement checkbox** auto-selected (Software/Hardware/Services)
-   - **New procurement** radio button always checked
-   - **Historical information** left blank (no previous contract data)
-   - File: `NOAALink_Worksheet-{PR-NUMBER}.pdf`
-
-6. **FITARA Checklist** - Auto-Filled PDF ✨ NEW!
+5. **FITARA Checklist** - Auto-Filled PDF ✨ NEW!
    - Requirement title and POC information auto-filled
    - Lab/Branch/Division auto-filled from office
    - Contract period of performance auto-filled
@@ -174,7 +155,7 @@ python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325
    - **Signature fields cleared** - ready for Senior IT Manager signature
    - File: `FITARA_Checklist-{PR-NUMBER}.pdf`
 
-7. **Package Summary** - Markdown
+6. **Package Summary** - Markdown
    - Overview of all generated documents
    - Next steps checklist
    - File: `PACKAGE_SUMMARY.md`
@@ -228,7 +209,6 @@ Place these templates in the `input/` directory:
 - `FY26 TEMPLATE Statement_Of_Need.docx` - Statement of Need template
 - `BRAND OR SOLE SOURCE Blank Form.docx` - Brand/Sole Source justification template
 - `NOAA-Section 508-standards-checklist - prefilled template.pdf` - Section 508 checklist
-- `NOAALink_Worksheet_Form_GSL Template.pdf` - NOAALink worksheet
 - `OAR_FITARA_Checklist_GSL Template.pdf` - FITARA IT acquisition checklist ✨ NEW!
 
 ---
@@ -245,7 +225,7 @@ After running the generator, you need to:
 
 ### 2. Review Auto-Filled PDF Forms ✨ ENHANCED!
 
-The Section 508, NOAALink, and FITARA PDFs are now **automatically filled**!
+The Section 508 and FITARA PDFs are now **automatically filled**!
 
 **Section 508 Checklist:**
 - ✅ Basic information fields are auto-filled (system name, office, contact, requisition, ICT item)
@@ -254,14 +234,6 @@ The Section 508, NOAALink, and FITARA PDFs are now **automatically filled**!
   - Software: Accessibility for vision-impaired users
   - Web Content: WCAG standards (non-text content, audio/video)
 - ⚠️ Review and adjust technical compliance checkboxes for your specific ICT requirements
-
-**NOAALink Worksheet:**
-- ✅ All critical fields auto-filled
-- ✅ Standardized contacts: Jenny Fox (Task Mgr), Simon Lile (Requisitioner), Greg Pratt (POC)
-- ✅ Type of requirement checkbox auto-selected based on procurement type
-- ✅ "New - No previous contract" always selected
-- ✅ Historical information intentionally left blank
-- ⚠️ Verify requirement description and financial data accuracy
 
 **FITARA Checklist:** ✨ NEW!
 - ✅ Requirement title and POC information auto-filled
@@ -334,17 +306,15 @@ Compile all documents and submit through your procurement system.
 │                         │     📄 Fills Word docs
 │                         │     📋 Fills PDF forms
 │                         │     🔄 Converts Word → PDF
-│                         │     👥 Uses standardized contacts
-└─────────────────────────┘        for NOAALink
+└─────────────────────────┘
            │
            ▼
 ┌─────────────────────────┐
 │  Generated Package      │ ◄── Output in output/procurement/
-│  • IGCE (Excel)         │     ✅ 5 Excel/Word forms filled
-│  • SOW (Word + PDF)     │     ✅ 3 PDF forms auto-filled
-│  • Brand/Sole (Word+PDF)│     ✅ 2 PDFs auto-converted
+│  • IGCE (Excel)         │     ✅ Excel/Word forms filled
+│  • SOW (Word + PDF)     │     ✅ PDF forms auto-filled
+│  • Brand/Sole (Word+PDF)│     ✅ Word forms converted to PDF
 │  • Section 508 (PDF)    │     ✨ PDF form filling!
-│  • NOAALink (PDF)       │     ✨ 21+ fields filled!
 │  • FITARA (PDF)         │     ✨ IT Description auto-generated!
 │  • Package Summary (MD) │     📋 Checklist + next steps
 └─────────────────────────┘
@@ -416,20 +386,7 @@ If you see "LibreOffice not found", you need to manually convert Word documents 
 If PDF forms aren't being filled:
 - Check that `fillpdf` library is installed: `pip3 install fillpdf`
 - Verify the template PDFs have fillable form fields
-- For NOAALink: Field names are generic (Text2, Text3), so mapping is based on template analysis
 - For Section 508: Only basic info is filled; technical standards require manual review
-
-### NOAALink standardized values
-
-The NOAALink worksheet uses **standardized contact information**:
-- **Text4-6**: Task Manager = Jenny Fox (720-582-3707, jenny.fox@noaa.gov)
-- **Text7-9**: Requisitioner = Simon Lile (307-217-6372, simon.lile@noaa.gov)
-- **Text10-12**: Other POC = Greg Pratt (720-372-3548, greg.pratt@noaa.gov)
-- **Group7**: Always set to "New - No previous contract"
-- **Check Box15-18**: Auto-selected based on requirement type (Software/Hardware/Services)
-- **Historical fields**: Intentionally left blank
-
-These values are hardcoded and do NOT use intake wizard contact information.
 
 ### FITARA Checklist auto-generation ✨ NEW!
 
@@ -455,7 +412,6 @@ ia-framework/
 │   ├── FY26 TEMPLATE Statement_Of_Need.docx
 │   ├── BRAND OR SOLE SOURCE Blank Form.docx
 │   ├── NOAA-Section 508-standards-checklist - prefilled template.pdf
-│   ├── NOAALink_Worksheet_Form_GSL Template.pdf
 │   ├── OAR_FITARA_Checklist_GSL Template.pdf ✨ NEW!
 │   └── quotes/
 │       └── {your-quote-files}.pdf
@@ -470,7 +426,6 @@ ia-framework/
 │   ├── Brand_Or_Sole_Source-{PR-NUMBER}.docx
 │   ├── Brand_Or_Sole_Source-{PR-NUMBER}.pdf ✨ Auto-converted
 │   ├── Section508_Checklist-{PR-NUMBER}.pdf ✨ Auto-filled
-│   ├── NOAALink_Worksheet-{PR-NUMBER}.pdf ✨ Auto-filled
 │   ├── FITARA_Checklist-{PR-NUMBER}.pdf ✨ Auto-filled (NEW!)
 │   └── PACKAGE_SUMMARY.md
 │
@@ -609,24 +564,6 @@ Save to: `sessions/noaa-procurement/intake-{PR-NUMBER}.json`
 **Statement of Need Fixes:**
 - "Insert date here" header placeholder now replaced with actual date
 - Technical specifications now include model, description, and quantity from quote
-
-**NOAALink Worksheet Fixes:**
-- ITIA number now properly placed in correct field
-- FISMA ID placement corrected
-- Exhibit 300 field left blank as required
-- Estimated life cycle cost and IT costs fields properly filled
-- Previous contractor field left blank for new procurements
-
-**NOAALink Field Mapping Correction (v1.1.1):**
-- Fixed critical field mapping issue where PDF form field names didn't match visual labels
-- `Text29` correctly mapped to "Cost of this requisition" (was incorrectly using Text30)
-- `Text30-34` (Historical Information) now correctly left blank for new procurements
-- All 4 cost fields now properly populated:
-  - Text26: Estimated Life-cycle Cost
-  - Text27: IT costs included in Life-cycle Cost
-  - Text28: Estimated One-Year Cost
-  - Text29: Cost of this requisition
-- Verified via marker test methodology to ensure accurate field placement
 
 **Improved Validation:**
 - Enhanced package validation with clearer error/warning reporting

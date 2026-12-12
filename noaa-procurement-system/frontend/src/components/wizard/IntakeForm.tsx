@@ -6,7 +6,6 @@ import { Textarea } from '@/components/ui/Textarea';
 import { FormField } from '@/components/ui/FormField';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { WizardNav } from './WizardNav';
-import { NOAALINK_CATEGORIES } from '@/lib/deriveIntake';
 import { suggestRequirementKind } from '@/lib/classify';
 import { strictIsoDate } from '@/lib/dates';
 import type { IntakeData, ContractType, RequirementKind } from '@/types';
@@ -26,16 +25,24 @@ export interface IntakeFormValues {
   base_year_start?: string;
   base_year_end?: string;
   no_period_of_performance?: boolean;
-  noaalink_categories?: string[];
   option_years?: number;
   delivery_schedule?: string;
-  time_constraint?: string;
   purpose?: string;
   background?: string;
 }
 
+/**
+ * Which of the two fields the workflow app may also write were changed in this
+ * form, against the values it was opened with. A value typed back as it was
+ * counts as not changed.
+ */
+export interface IntakeFormEdited {
+  procurement_name: boolean;
+  purpose: boolean;
+}
+
 interface IntakeFormProps {
-  onSubmit: (values: IntakeFormValues) => void | Promise<void>;
+  onSubmit: (values: IntakeFormValues, edited: IntakeFormEdited) => void | Promise<void>;
   initial?: Partial<IntakeData>;
   isSubmitting?: boolean;
 }
@@ -51,7 +58,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
   const isNew = !initial?.requirement_kind;
   const [userPicked, setUserPicked] = useState(false);
 
-  const { register, handleSubmit, watch, setValue, trigger, formState: { errors, isSubmitted } } = useForm<IntakeFormValues>({
+  const { register, handleSubmit, watch, setValue, trigger, formState: { errors, isSubmitted, dirtyFields } } = useForm<IntakeFormValues>({
     defaultValues: {
       requisition_number: initial?.requisition_number ?? '',
       procurement_name: initial?.procurement_name ?? '',
@@ -65,10 +72,8 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       base_year_start: strictIsoDate(initial?.base_year_start) ?? '',
       base_year_end: strictIsoDate(initial?.base_year_end) ?? '',
       no_period_of_performance: initial?.no_period_of_performance ?? false,
-      noaalink_categories: initial?.noaalink_categories ?? [],
       option_years: initial?.option_years ?? 0,
       delivery_schedule: strictIsoDate(initial?.delivery_schedule) ?? '',
-      time_constraint: initial?.time_constraint ?? '',
       purpose: initial?.purpose ?? '',
       background: initial?.background ?? '',
     },
@@ -109,6 +114,9 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
     // Stored text the date input could not show stays as stored unless a date
     // replaces it: a blank is left out of the save rather than sent over it.
     const keepStoredDelivery = !delivery_schedule && !!previouslyEntered(initial?.delivery_schedule);
+    // Read from the form's own record of what differs from the values it was
+    // opened with: the intake as loaded may have changed since, the form has not.
+    const edited = { procurement_name: !!dirtyFields.procurement_name, purpose: !!dirtyFields.purpose };
     return onSubmit({
       ...rest,
       ...(keepStoredDelivery ? {} : { delivery_schedule }),
@@ -118,7 +126,7 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       // left in them is not sent.
       no_period_of_performance: noPeriod,
       option_years: service && !noPeriod ? values.option_years : (initial?.option_years ?? 0),
-    });
+    }, edited);
   }
 
   return (
@@ -222,19 +230,6 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
             <Input id="delivery_schedule" type="date" hasError={!!errors.delivery_schedule}
               {...register('delivery_schedule', { validate: (v) => isService || !!v || 'Delivery date is required for a supply' })} />
           </FormField>
-          <FormField label="Time constraint" htmlFor="time_constraint"><Input id="time_constraint" {...register('time_constraint')} /></FormField>
-          <div>
-            <span className="block text-sm font-medium text-gray-700 mb-1">NOAALink category (check all that apply)</span>
-            <div className="flex flex-wrap gap-4">
-              {NOAALINK_CATEGORIES.map(({ value, label }) => (
-                <label key={value} htmlFor={`nl-${value}`} className="flex items-center gap-2 text-sm">
-                  <input id={`nl-${value}`} type="checkbox" value={value} className="h-4 w-4 rounded border-gray-300"
-                    {...register('noaalink_categories')} />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </div>
         </CardBody>
       </Card>
 

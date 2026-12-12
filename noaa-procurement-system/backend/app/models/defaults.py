@@ -6,6 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.defaults import CONTACT_ROLES
+from app.models.text import TextBody
+
 _PHONE_RE = re.compile(r"^\d{3}-\d{3}-\d{4}$")
 YesNo = Literal["Yes", "No"]
 SolicitationProcedures = Literal["SIMPLIFIED ACQUISITION", "FAR PART 12", "FAR PART 15"]
@@ -53,7 +56,7 @@ class ItiaDefaults(BaseModel):
     threshold_usd: int = Field(..., ge=0)
 
 
-class Defaults(BaseModel):
+class Defaults(TextBody):
     """Editable subset of defaults.json. Unknown top-level keys (e.g. `deployment`)
     are preserved by the writer in the route layer — they are not part of this model."""
     model_config = ConfigDict(extra="ignore")
@@ -62,10 +65,19 @@ class Defaults(BaseModel):
     iaa_attachment_b: IaaAttachmentBDefaults
     itia: ItiaDefaults
 
+    @field_validator("contacts", mode="before")
+    @classmethod
+    def _only_the_contacts_that_are_read(cls, v: object) -> object:
+        # Any other entry (a page loaded while there were more contacts still sends two) is not
+        # part of what is saved: nothing is asked of it, and what the file holds for it stays.
+        if isinstance(v, dict):
+            return {role: person for role, person in v.items() if role in CONTACT_ROLES}
+        return v
+
     @field_validator("contacts")
     @classmethod
     def _required_contact_keys(cls, v: dict[str, ContactDefaults]) -> dict[str, ContactDefaults]:
-        required = {"task_manager", "requisitioner", "other_poc", "isso", "itso"}
+        required = set(CONTACT_ROLES)
         missing = required - set(v.keys())
         if missing:
             raise ValueError(f"contacts is missing required keys: {sorted(missing)}")

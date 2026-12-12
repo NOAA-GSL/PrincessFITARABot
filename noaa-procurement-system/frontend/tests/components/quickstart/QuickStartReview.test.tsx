@@ -192,6 +192,17 @@ describe('QuickStartReview', () => {
     expect(screen.getByText(/extraction didn't find this/i)).toBeInTheDocument();
   });
 
+  it('asks for no NOAALink category and sends none', async () => {
+    const onGenerate = vi.fn();
+    renderReview({ onGenerate });
+    expect(screen.queryByText(/NOAALink/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Type of requirement/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /^(Software|Hardware|Services|Strategic Mgmt Services)$/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(generateButton()).toBeEnabled());
+    await userEvent.click(generateButton());
+    expect(onGenerate.mock.calls[0][0].intake).not.toHaveProperty('noaalink_categories');
+  });
+
   it('"Edit in full wizard" link navigates to /new/:intakeId', () => {
     renderReview();
     const link = screen.getByRole('link', { name: /edit in full wizard/i });
@@ -781,5 +792,20 @@ describe('QuickStartReview — ITIA auto-fill', () => {
     }));
     await waitFor(() => expect(screen.getByLabelText(/estimated value/i)).toHaveValue('$200,000.00'));
     expect(screen.getByLabelText(/itia number/i)).toHaveValue('');
+  });
+});
+
+describe('QuickStartReview sourcing', () => {
+  it('shows the sourcing section in compact form', async () => {
+    renderReview();
+    expect(await screen.findByText('Sourcing (FAR Part 8)')).toBeInTheDocument();
+  });
+
+  it('reads the live intake, so codes saved in the background show up', async () => {
+    server.use(http.get(`${API}/intake/PR-1`, () =>
+      HttpResponse.json(intakeResponse({ ...intakeFull, psc_code: '7025', checked_agency_inventory: true }))));
+    renderReview();
+    await screen.findByLabelText('I checked agency inventory');
+    await waitFor(() => expect(screen.getByLabelText('I checked agency inventory')).toBeChecked());
   });
 });

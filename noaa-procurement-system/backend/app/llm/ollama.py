@@ -7,6 +7,7 @@ import httpx
 
 from app.config import get_settings
 from app.llm.base import LLMProvider
+from app.log_detail import error_detail
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ class OllamaProvider(LLMProvider):
                     unit_price=float(item.get("unit_price", 0)),
                     total=float(item.get("total", 0)),
                     part_number=item.get("part_number"),
+                    manufacturer=item.get("manufacturer"),
                 ))
 
             return ExtractedQuoteData(
@@ -89,10 +91,10 @@ class OllamaProvider(LLMProvider):
             )
 
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse Ollama response as JSON: {e}")
+            logger.error(f"Failed to parse Ollama response as JSON ({error_detail(e)})")
             raise ValueError(f"Failed to parse extraction response: {e}")
         except httpx.HTTPError as e:
-            logger.error(f"Ollama API error: {e}")
+            logger.error(f"Ollama API error ({error_detail(e)})")
             raise
 
     async def generate_content(

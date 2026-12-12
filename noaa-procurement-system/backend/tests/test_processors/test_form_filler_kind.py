@@ -77,19 +77,6 @@ def test_narrative_variant(filler_factory) -> None:
     assert "General Requirements" in filler_factory({**SERVICE, "is_it_purchase": False})._templated_technical_specs()
 
 
-def test_noaalink_inference_by_kind(filler_factory) -> None:
-    # A keyword-free name: "UPS" in SUPPLY's own name is itself a hardware keyword.
-    supply = {**SUPPLY, "procurement_name": "Office order"}
-    assert "Hardware" in filler_factory({**supply, "product_description": "Cabinet"})._infer_noaalink_categories()
-    assert "Hardware" not in filler_factory({**supply, "product_description": "Backup software"})._infer_noaalink_categories()
-    assert "Services" in filler_factory({**SERVICE, "product_description": "Janitorial"})._infer_noaalink_categories()
-    # With no keyword at all the kind alone decides, IT or not; never an empty list.
-    for is_it in (True, False, None):
-        assert filler_factory({**supply, "is_it_purchase": is_it})._infer_noaalink_categories() == ["Hardware"]
-        service = {**SERVICE, "procurement_name": "Office order", "is_it_purchase": is_it}
-        assert filler_factory(service)._infer_noaalink_categories() == ["Services"]
-
-
 # ---- Review follow-ups: missing dates, stale dates, the override ----------
 
 # Intake JSON stores a missing date as null, so the key is present with None.

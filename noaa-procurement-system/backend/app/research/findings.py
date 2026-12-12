@@ -19,7 +19,9 @@ import httpx
 from pydantic import ValidationError
 
 from app.llm.base import SearchCitation, SearchResult
+from app.log_detail import error_detail
 from app.models.estimate import EstimateLine, PriceSource, SourceType
+from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,16 @@ def _names_site(name: str, domain: str) -> bool:
     return any(label in compact or compact in label for label in _site_labels(domain))
 
 
+def site_of(url: object) -> str | None:
+    """The site of a plain web address, lower-cased and without "www.", or None."""
+    return _domain(url)
+
+
+def names_site(name: str, domain: str) -> bool:
+    """Whether a company or source name is the name of the site at ``domain``."""
+    return _names_site(name, domain)
+
+
 def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
     """Best-effort check that a source is the quoting vendor, by name or by site."""
     vendor = _compact(vendor_name)
@@ -231,20 +243,26 @@ def _attributed_sites(sentence: _Sentence, result: SearchResult) -> list[_Site]:
     return sites
 
 
-def _cited_site(sentence: _Sentence, result: SearchResult) -> _Site | None:
-    """The one site a sentence can be cited to, or None when that is not clear."""
+def _cited_site(sentence: _Sentence, result: SearchResult, single_site: bool = False) -> _Site | None:
+    """The one site a sentence can be cited to, or None when that is not clear.
+
+    With ``single_site`` a sentence the search attributes to more than one
+    site is never cited to any of them, whatever it names.
+    """
     sites = _attributed_sites(sentence, result)
     if not sites:
-        logger.info("Dropped a price from %r: not attributed to a page by the search",
-                    sentence.site)
+        # Lengths and counts only: the name is the model's text.
+        logger.info("Dropped a price from a site named in %d characters: "
+                    "not attributed to a page by the search", len(sentence.site))
         return None
     if len(sites) == 1:
         return sites[0]
     named = [site for site in sites if _names_site(sentence.site, site.domain)]
-    if len(named) != 1:
+    if single_site or len(named) != 1:
         logger.info(
-            "Dropped a price from %r: attributed to %s, and %d of them match its name",
-            sentence.site, ", ".join(site.domain for site in sites), len(named),
+            "Dropped a price from a site named in %d characters: "
+            "attributed to %d sites, and %d of them match its name",
+            len(sentence.site), len(sites), len(named),
         )
         return None
     return named[0]
@@ -277,15 +295,26 @@ def build_sources(
     *,
     line: EstimateLine,
     today: date | None = None,
+    single_site: bool = False,
+    named_only: bool = False,
 ) -> list[PriceSource]:
-    """Validated agent-found sources for ``line`` from one search reply, in reply order."""
+    """Validated agent-found sources for ``line`` from one search reply, in reply order.
+
+    ``single_site`` leaves out a price the search attributes to more than one
+    site, instead of citing it to the one its sentence names: for a caller to
+    whom the site a price is on is the whole finding.
+
+    ``named_only`` leaves out a price whose sentence names nobody that can be
+    seen, instead of keeping it under its site: for a caller that goes by
+    whose price the model says it is, to whom the site is not a name.
+    """
     as_of_date = (today or datetime.now().astimezone().date()).isoformat()
     sources: list[PriceSource] = []
     seen: list[str] = []
     for sentence in _price_sentences(result.text)[:MAX_SENTENCES]:
         if len(sources) == MAX_SOURCES:
             break
-        site = _cited_site(sentence, result)
+        site = _cited_site(sentence, result, single_site)
         if site is None:
             continue
         if any(_is_vendor(vendor, sentence.site, site.domain) for vendor in context.vendor_names):
@@ -297,12 +326,21 @@ def build_sources(
                 id=uuid4().hex[:12],
                 found_by="agent",
                 source_type=_source_type(site.domain, line),
-                name=sentence.site[:MAX_NAME_LENGTH],
+                # The name is the model's text and is stored: nothing that cannot be seen, and
+                # no marker of a block. A name of nothing else is no name: the source is then
+                # known by its site, which the search vouches for, as a source is shown
+                # wherever its site does not bear its name.
+                name=(clean(sentence.site, MAX_NAME_LENGTH, normalise=False)
+                      or ("" if named_only else clean(site.domain, MAX_NAME_LENGTH, normalise=False))),
                 reference=_front_page(site.citation),
                 unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,
             )
-        except ValidationError:
+        except ValidationError as e:
+            # A price that is none, or no name and no site to know the source by. By the
+            # name's length and the kind of fault: the name is the model's text.
+            logger.info("Dropped a price from a site named in %d characters: it could not be kept as a source (%s)",
+                        len(sentence.site), error_detail(e))
             continue
         # Looked up last: no request is made for a sentence that is dropped.
         source.reference = _reference(site)

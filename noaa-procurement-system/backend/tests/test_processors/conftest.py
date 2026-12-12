@@ -20,8 +20,6 @@ NON_GSL_DEFAULTS: dict[str, Any] = {
     },
     "contacts": {
         "task_manager":  {"name": "Alice Tester", "title": "Lead PM",  "phone": "305-555-0101", "email": "alice@noaa.gov"},
-        "requisitioner": {"name": "Bob Buyer",    "title": "Buyer",    "phone": "305-555-0102", "email": "bob@noaa.gov"},
-        "other_poc":     {"name": "Carol Other",  "title": "Backup",   "phone": "305-555-0103", "email": "carol@noaa.gov"},
     },
     "iaa_attachment_b": {
         "poc_name": "Dave POC",

@@ -170,7 +170,9 @@ def _write(
     output_dir: Path, intake_id: str, apply: Callable[[Estimate | None], Estimate]
 ) -> None:
     """Apply a change to the estimate unless it is gone or ``apply`` skips."""
-    if not store.exists(output_dir, intake_id):
+    # Only an estimate the filesystem says is gone is passed over. One that cannot
+    # be looked at just now is read under its lock, and ``apply`` skips if it is gone.
+    if not store.may_exist(output_dir, intake_id):
         return
     try:
         store.mutate(output_dir, intake_id, apply)
@@ -268,16 +270,20 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
         # build_sources may look up a redirect over HTTP; keep it off the loop.
         sources = await asyncio.to_thread(build_sources, result, context, line=line)
         if not sources:
-            # The reply is the only clue to why a line went unpriced.
-            logger.info("No sources for line %s from reply: %r", line.id, result.text[:300])
+            # Its length only: the reply is a model's text, and can echo the
+            # item or a page it read. A reply of some length that gave no
+            # source is one whose prices the search did not vouch for.
+            logger.info("No sources for line %s from a reply of %d characters", line.id, len(result.text))
     except TimeoutError:
         return _Outcome("failed", TIMED_OUT)
     except UnreadableReply:
         return _Outcome("failed", "The research reply could not be read")
-    except Exception:
+    except Exception as e:
         # A background task has nowhere to raise to: record the failure on the
-        # line so the user sees it and can retry.
-        logger.exception("Research failed for line %s", line.id)
+        # line so the user sees it and can retry. Logged by type, without the
+        # traceback: a provider's error can quote the prompt, which names the
+        # item and the vendor.
+        logger.error("Research failed for line %s (%s)", line.id, type(e).__name__)
         return _Outcome("failed", "Research failed")
     html = result.search_suggestions_html
     return _Outcome(

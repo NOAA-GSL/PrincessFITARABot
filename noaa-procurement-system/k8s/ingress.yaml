@@ -13,7 +13,14 @@ spec:
   - host: procurement.noaa.gov
     http:
       paths:
-      # API routes to backend
+      # API routes to backend.
+      # As it stands this is for a single-user setup. Before IDENTITY_HEADER or
+      # SERVICE_API_TOKEN is set: this path passes a client's own headers to the
+      # backend (the sign-in proxy in front must replace the identity header, and
+      # nothing may reach this ingress except through it), and it routes
+      # /api/service, the workflow app's private API, publicly (it must not be:
+      # have the workflow app call the backend's service inside the cluster).
+      # See the README, "Shared Deployment with the Workflow App".
       - path: /api
         pathType: Prefix
         backend:

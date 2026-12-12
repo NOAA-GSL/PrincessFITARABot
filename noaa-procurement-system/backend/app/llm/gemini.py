@@ -2,13 +2,43 @@
 import asyncio
 import json
 import logging
+import math
 from typing import Any
 
 from app.config import get_settings
 from app.llm.base import LLMProvider, SearchCitation, SearchResult, SearchSupport
+from app.log_detail import error_detail
 from app.models import ExtractedQuoteData, LineItem
 
 logger = logging.getLogger(__name__)
+
+# The HTTP limit of a JSON-only call. Without one a hung call keeps its worker
+# thread after the caller has stopped waiting (app.preparation.common waits
+# this long too).
+JSON_HTTP_TIMEOUT_SECONDS = 60
+# The HTTP limit of a search, for the same reason. A little longer than the
+# longest wait of a caller (app.research.runner.LINE_TIMEOUT_SECONDS), so the
+# caller's own limit still decides what a slow search is reported as.
+SEARCH_HTTP_TIMEOUT_SECONDS = 100
+# The HTTP limit of a call that writes text for a document, for the same
+# reason: the form filler waits for a narrative on a thread that nothing can
+# end (app.processors.form_filler.NARRATIVE_WAIT_SECONDS), so the limit is
+# shorter than that wait, and a call that stalled ends by itself soon after.
+CONTENT_HTTP_TIMEOUT_SECONDS = 60
+
+
+def _search_timeout_ms(seconds: float | None) -> int:
+    """The HTTP limit of one search in milliseconds: the caller's when it is shorter, else our own.
+
+    A limit that is no time at all (none, zero, negative, not a number, under
+    a millisecond) is not taken: a search is never left without a limit.
+    """
+    ours = SEARCH_HTTP_TIMEOUT_SECONDS * 1000
+    if seconds is None or isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return ours
+    if not math.isfinite(seconds) or seconds * 1000 < 1:
+        return ours
+    return min(int(seconds * 1000), ours)
 
 
 class GeminiProvider(LLMProvider):
@@ -60,17 +90,21 @@ class GeminiProvider(LLMProvider):
     def supports_search(self) -> bool:
         return True
 
-    async def search(self, prompt: str) -> SearchResult:
+    async def search(self, prompt: str, *, http_timeout_seconds: float | None = None) -> SearchResult:
         """Answer a prompt with Grounding with Google Search.
 
         Documentation source: google-genai 2.23.0 types (GoogleSearch,
         GroundingMetadata, GroundingSupport) and live calls to Vertex AI.
         Last verified: 2026-10-02
+        The HTTP limit is per request, as in generate_json:
+        GenerateContentConfig.http_options, HttpOptions.timeout in
+        milliseconds, a whole number (installed source, verified 2026-12-09).
+        A caller may name a shorter limit than SEARCH_HTTP_TIMEOUT_SECONDS.
         """
         # The SDK call blocks; keep it off the event loop.
-        return await asyncio.to_thread(self._search, prompt)
+        return await asyncio.to_thread(self._search, prompt, _search_timeout_ms(http_timeout_seconds))
 
-    def _search(self, prompt: str) -> SearchResult:
+    def _search(self, prompt: str, timeout_ms: int = SEARCH_HTTP_TIMEOUT_SECONDS * 1000) -> SearchResult:
         types = self.genai_types
         response = self.client.models.generate_content(
             model=self._model_name,
@@ -81,6 +115,7 @@ class GeminiProvider(LLMProvider):
                 tools=[types.Tool(google_search=types.GoogleSearch())],
                 max_output_tokens=4000,
                 temperature=0,
+                http_options=types.HttpOptions(timeout=timeout_ms),
             ),
         )
         candidates = response.candidates or []
@@ -109,20 +144,76 @@ class GeminiProvider(LLMProvider):
             if support.segment and support.segment.text and support.grounding_chunk_indices
         ]
         entry = metadata.search_entry_point if metadata else None
+        # GroundingMetadata.web_search_queries: the installed google-genai
+        # 2.23.0 types (read 2026-12-09) document it only as "Web search
+        # queries for the following-up web search", and search_entry_point as
+        # the "Google search entry for the following-up web searches", whose
+        # rendered_content is a "web content snippet that can be embedded in
+        # a web page". Neither is documented as a record of the searches that
+        # were executed for this reply. What is relied on: they are fields of
+        # the service's response, not text the model wrote. Checked against
+        # one live reply that found nothing (2026-12-09, gemini-2.5-flash, a
+        # mandatory-source prompt for a made-up item): web_search_queries
+        # was present, four queries that each named the source and the item;
+        # there were no citations and no supports, and rendered_content was
+        # present. That is one reply: the SDK still does not document the
+        # field as the queries that were executed.
+        queries = [
+            query for query in (metadata.web_search_queries or [] if metadata else [])
+            if isinstance(query, str) and query.strip()
+        ]
         return SearchResult(
             text=response.text or "",
             citations=citations,
             search_suggestions_html=entry.rendered_content if entry else None,
             supports=supports,
+            search_queries=queries,
         )
 
-    def _call(self, prompt: str, max_output_tokens: int = 1000) -> str:
-        """Call Vertex AI via the google-genai SDK."""
+    async def generate_json(self, prompt: str, max_tokens: int = 8000) -> str:
+        """Answer with JSON only (Vertex JSON mode), no search tool.
+
+        Documentation source: google-genai 2.23.0 installed types,
+        GenerateContentConfig.response_mime_type ("application/json") and
+        GenerateContentResponse.text (None when there is no text part). JSON
+        mode cannot be combined with the search tool (see _search), so this
+        call has none. The HTTP limit is per request:
+        GenerateContentConfig.http_options, HttpOptions.timeout in
+        milliseconds (_api_client.get_timeout_in_seconds divides by 1000 for
+        the HTTP client), and with no retry_options a call is made once.
+        Last verified: 2026-12-09
+        """
+        # The SDK call blocks; keep it off the event loop so a time limit can cancel the wait.
+        return await asyncio.to_thread(self._call_json, prompt, max_tokens)
+
+    def _call_json(self, prompt: str, max_output_tokens: int) -> str:
         response = self.client.models.generate_content(
             model=self._model_name,
             contents=prompt,
             config=self.genai_types.GenerateContentConfig(
                 max_output_tokens=max_output_tokens,
+                temperature=0,
+                response_mime_type="application/json",
+                http_options=self.genai_types.HttpOptions(timeout=JSON_HTTP_TIMEOUT_SECONDS * 1000),
+            ),
+        )
+        return response.text or ""
+
+    def _call(self, prompt: str, max_output_tokens: int = 1000, http_timeout_seconds: int | None = None) -> str:
+        """Call Vertex AI via the google-genai SDK.
+
+        With ``http_timeout_seconds``, the HTTP limit of the request, as in
+        generate_json: GenerateContentConfig.http_options, HttpOptions.timeout
+        in milliseconds. Without, the call has none, as before.
+        """
+        limit = {} if http_timeout_seconds is None else {
+            "http_options": self.genai_types.HttpOptions(timeout=http_timeout_seconds * 1000)}
+        response = self.client.models.generate_content(
+            model=self._model_name,
+            contents=prompt,
+            config=self.genai_types.GenerateContentConfig(
+                max_output_tokens=max_output_tokens,
+                **limit,
             ),
         )
         return response.text
@@ -152,6 +243,7 @@ class GeminiProvider(LLMProvider):
                     unit_price=float(item.get("unit_price", 0)),
                     total=float(item.get("total", 0)),
                     part_number=item.get("part_number"),
+                    manufacturer=item.get("manufacturer"),
                 ))
 
             return ExtractedQuoteData(
@@ -172,10 +264,12 @@ class GeminiProvider(LLMProvider):
             )
 
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse Gemini response as JSON: {e}")
+            logger.error(f"Failed to parse Gemini response as JSON ({error_detail(e)})")
             raise ValueError(f"Failed to parse extraction response: {e}")
         except Exception as e:
-            logger.error(f"Vertex AI Gemini error during quote extraction: {e}")
+            # By its type: the error of a value that could not be read quotes the value, which is
+            # the model's text, and a provider's error can repeat the prompt.
+            logger.error(f"Vertex AI Gemini error during quote extraction ({error_detail(e)})")
             raise
 
     async def generate_content(
@@ -186,7 +280,7 @@ class GeminiProvider(LLMProvider):
     ) -> str:
         """Generate procurement document content using Gemini."""
         prompt = template.format(**context)
-        return self._call(prompt, max_output_tokens=max_tokens)
+        return self._call(prompt, max_output_tokens=max_tokens, http_timeout_seconds=CONTENT_HTTP_TIMEOUT_SECONDS)
 
     async def analyze_compliance(
         self,

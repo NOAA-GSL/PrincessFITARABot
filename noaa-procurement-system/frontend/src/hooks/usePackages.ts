@@ -13,15 +13,17 @@ export function usePackages() {
   });
 }
 
+/** A generation is running for the package: its first, or another while the earlier documents stay in place. */
+export function isUnderWay(pkg: PackageResponse | undefined): boolean {
+  return !!pkg && (pkg.status === 'pending' || pkg.status === 'generating' || pkg.regenerating === true);
+}
+
 export function usePackage(id: string | undefined) {
   return useQuery({
     queryKey: packageKey(id ?? ''),
     queryFn: () => packagesApi.getById(id!),
     enabled: !!id,
-    refetchInterval: (q) => {
-      const status = (q.state.data as PackageResponse | undefined)?.status;
-      return status === 'pending' || status === 'generating' ? 2000 : false;
-    },
+    refetchInterval: (q) => (isUnderWay(q.state.data as PackageResponse | undefined) ? 2000 : false),
   });
 }
 
