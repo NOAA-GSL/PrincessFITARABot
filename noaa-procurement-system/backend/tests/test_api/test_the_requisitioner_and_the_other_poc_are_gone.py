@@ -116,6 +116,11 @@ def test_a_save_leaves_the_contacts_it_does_not_show_exactly_as_stored(
     again = client.get("/api/defaults").json()
     assert set(again["contacts"]) == ROLES and again["contacts"]["task_manager"]["phone"] == "303-555-0199"
     assert client.put("/api/defaults", json=again).status_code == 200     # and it can be saved again
+    # An edit to either officer reaches the file too: what is stored for them does not win over what is sent.
+    again["contacts"]["isso"]["phone"], again["contacts"]["itso"]["name"] = "303-555-0155", "Renamed Officer"
+    assert client.put("/api/defaults", json=again).status_code == 200
+    officers = json.loads(example_defaults.read_text())["contacts"]
+    assert (officers["isso"]["phone"], officers["itso"]["name"]) == ("303-555-0155", "Renamed Officer")
 
 
 def test_a_save_still_refuses_a_fault_in_a_contact_that_is_read(client: TestClient, example_defaults: Path) -> None:

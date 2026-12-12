@@ -244,7 +244,7 @@ def _checked_forms(configured: Any) -> dict[str, Any]:
             continue
         fault = _entry_fault(entry)
         used = _without_retired(entry) if fault is None else None
-        if used is not None and used is not entry and not used["always"]:
+        if used is not None and used is not entry and entry["always"] and not used["always"]:
             # Used so, the path would get no document on every request: a package of nothing.
             # (An ``always`` that was written empty is not this: it is used as written.)
             fault = "no document is left in 'always' without a form that is no longer made"

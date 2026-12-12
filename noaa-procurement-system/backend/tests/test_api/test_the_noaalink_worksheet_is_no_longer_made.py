@@ -200,6 +200,18 @@ def test_a_form_set_that_was_written_with_an_empty_always_is_used_as_written(
     assert _defaults_warnings(caplog) == []
 
 
+def test_an_always_written_empty_is_used_as_written_when_the_worksheet_is_taken_out_of_its_it_list(
+        example_defaults: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The administrator wrote no document for every request: that is not a list the worksheet's going emptied."""
+    settings = json.loads(_old_defaults(example_defaults))
+    settings["forms_by_path"] = {"over_micropurchase": {"always": [], "it": ["NOAALink", "Section 508"]}}
+    example_defaults.write_text(json.dumps(settings))
+    defaults.invalidate_cache()
+    with caplog.at_level(logging.DEBUG):
+        assert defaults.forms_by_path()["over_micropurchase"] == {"always": [], "it": ["Section 508"]}
+    assert "no document is left" not in caplog.text
+
+
 @pytest.mark.parametrize("is_it", [True, False])
 def test_a_package_on_a_path_whose_set_names_the_worksheet_is_complete_without_it(
         client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path, is_it: bool) -> None:

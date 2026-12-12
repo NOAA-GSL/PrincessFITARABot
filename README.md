@@ -183,8 +183,10 @@ Settings page and requires when the settings are saved. A `defaults.json`
 written earlier may hold others there (`requisitioner` and `other_poc` were
 asked for while the NOAALink Worksheet was made, which alone printed them):
 such an entry is not read, not checked and not shown, whatever is written in
-it, and saving from the Settings page leaves it in the file exactly as it is.
-It can be deleted from the file by hand, or left.
+it, and saving from the Settings page leaves it in the file with the values it
+has. It can be deleted from the file by hand, or left. (The older command-line
+scripts under `gov-purchase-packager/`, which are not kept in step with the web
+application, still read those two entries from the same file.)
 
 **A deployment, a demo included, needs a real `defaults.json` before its
 first intake is made.** Without the file, or with one copied from the example
@@ -908,9 +910,7 @@ must do so before relying on it.
   number of records it sent, and every record it sent could be read;
 - no two records it sent carry the same identifier and differ in anything
   the agent reads (legal name, trading name, status, expiry date, the two
-  answers, the exclusion flag, the website; and the NAICS codes marked as
-  small business, should SAM.gov send them, which this lookup does not ask
-  for);
+  answers, the exclusion flag, the website);
 - SAM.gov gives the registration's status as "Active" and its identifier is
   a well-formed UEI (12 capital letters or digits);
 - its exclusion flag was read and says it is not excluded;
