@@ -8,7 +8,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.models.estimate import MAX_UNIT_PRICE
 
-
 # The bounds of PREPARATION_TIMEOUT_SECONDS (see the setting).
 MIN_PREPARATION_TIMEOUT_SECONDS = 30
 MAX_PREPARATION_TIMEOUT_SECONDS = 540

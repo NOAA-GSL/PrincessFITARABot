@@ -56,7 +56,13 @@ import httpx
 from pydantic import ValidationError
 
 from app.config import get_settings
-from app.models.sourcing import SamEntity, SamFinding, SamMatch, SamRepresentation, SamRepresentationFinding
+from app.models.sourcing import (
+    SamEntity,
+    SamFinding,
+    SamMatch,
+    SamRepresentation,
+    SamRepresentationFinding,
+)
 
 logger = logging.getLogger(__name__)
 E = TypeVar("E", bound=SamEntity)

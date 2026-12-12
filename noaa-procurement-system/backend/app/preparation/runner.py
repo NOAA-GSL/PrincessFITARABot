@@ -242,15 +242,15 @@ SEC889_LEFT = " The Section 889 answer is left for you to give."
 SEC889_BY_NAME = " It was matched to the suggested vendor by name only: check that it is the vendor."
 # With the tick. {site} is the registration's website in SAM.gov as a site (vendor.typed_site): never the
 # text SAM.gov holds. The second of each pair is for names and sites too long for a flag with the first.
-SEC889_SAME_SITE = (" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is the "
-                    "site of the suggested source.",
-                    " It was matched to the suggested vendor by name, and its website in SAM.gov is the site of "
-                    "the suggested source.")
+SEC889_SAME_SITE = ((" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is the "
+                    "site of the suggested source."),
+                    (" It was matched to the suggested vendor by name, and its website in SAM.gov is the site of "
+                    "the suggested source."))
 # The website is at a subdomain of the source's site: one source, as the price rows count sites.
-SEC889_PART_OF_SITE = (" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is "
-                       "part of the site of the suggested source ({source}).",
-                       " It was matched to the suggested vendor by name, and its website in SAM.gov is part of "
-                       "the site of the suggested source.")
+SEC889_PART_OF_SITE = ((" It was matched to the suggested vendor by name, and its website in SAM.gov, {site}, is "
+                       "part of the site of the suggested source ({source})."),
+                       (" It was matched to the suggested vendor by name, and its website in SAM.gov is part of "
+                       "the site of the suggested source."))
 # Everything else is as for the tick, and the website does not bear the match out: no tick.
 SEC889_CHECK = " The Section 889 answer is left for you to give: check that it is the vendor."
 SEC889_OTHER_SITE = ("; SAM.gov lists its website as {site}, which is not the site of the suggested source "

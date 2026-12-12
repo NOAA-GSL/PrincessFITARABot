@@ -252,7 +252,7 @@ def plain_site(link: object) -> str | None:
         return None
     try:
         # Reading the port is what refuses one that is not a number.
-        urlsplit(link).port
+        urlsplit(link).port  # noqa: B018 - read for the ValueError it raises, not for its value
     except ValueError:
         return None
     return site

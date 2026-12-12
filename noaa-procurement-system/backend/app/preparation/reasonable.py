@@ -35,7 +35,14 @@ from app.models.estimate import EstimateLine
 from app.preparation.common import NO_ANSWER, OK, SKIPPED
 from app.preparation.mandatory import RULES, RULES_BY_KEY, MandatoryRule, is_source_site
 from app.preparation.models import MAX_TEXT_LENGTH, money
-from app.preparation.vendor import GSA, MANDATORY, MAX_NAME, PriceRow, disagreement_note, disagreements
+from app.preparation.vendor import (
+    GSA,
+    MANDATORY,
+    MAX_NAME,
+    PriceRow,
+    disagreement_note,
+    disagreements,
+)
 from app.text_clean import clean
 
 logger = logging.getLogger(__name__)

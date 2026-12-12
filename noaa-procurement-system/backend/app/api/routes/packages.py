@@ -1365,7 +1365,7 @@ def list_packages(
             except OSError:
                 pkg_data = None             # cannot be read just now: passed over as well
             if pkg_data is None:
-                raise KeyError("no record that can be read")  # noqa: TRY301 - skipped and logged as the others are
+                raise KeyError("no record that can be read")  # skipped and logged as the others are
             intake = _read_intake(pkg_data, base)
             vendor, total = _package_summary(pkg_data, intake, base)
             pkg_data["vendor_name"] = vendor

@@ -289,7 +289,7 @@ def forms_by_path() -> dict[str, Any]:
     such names are out is ignored like a faulty one, with that warning: used,
     it would ask for no document at all.
     """
-    global _checked  # noqa: PLW0603 - one remembered result, replaced when the settings are read again
+    global _checked  # one remembered result, replaced when the settings are read again
     configured = load_defaults().get("forms_by_path")
     if _checked is None or _checked[0] is not configured:
         _checked = (configured, _checked_forms(configured))
