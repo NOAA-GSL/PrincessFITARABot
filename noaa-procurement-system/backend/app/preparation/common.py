@@ -60,6 +60,37 @@ def _finite(token: str) -> float:
     return number
 
 
+# No reply a step asks for is nested more than a few levels. Deeper than this it is not read at
+# all: how deep Python's own reader goes before it gives up differs from one build to the next,
+# and what is built from such a reply would be walked by code that does give up.
+MAX_REPLY_DEPTH = 32
+
+
+def _too_deep(text: str) -> bool:
+    """Whether the JSON in ``text`` opens more than MAX_REPLY_DEPTH objects and lists inside one another.
+
+    Counted on the text, before anything is built from it; a bracket inside a string is text.
+    """
+    depth, in_string, escaped = 0, False, False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_REPLY_DEPTH:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
 def strict_object(text: object, keys: frozenset[str]) -> dict[str, Any] | None:
     """The reply as a JSON object with exactly ``keys``; None for anything else.
 
@@ -67,9 +98,10 @@ def strict_object(text: object, keys: frozenset[str]) -> dict[str, Any] | None:
     anything else is treated as no answer. So is a reply holding NaN or an
     infinity anywhere: Python reads them, but what a step keeps is stored as
     JSON (app.json_file), where they are not valid. A reply that is not text
-    (bytes or a number would be read by json.loads) is no answer either.
+    (bytes or a number would be read by json.loads) is no answer either, nor is
+    one nested deeper than MAX_REPLY_DEPTH.
     """
-    if not isinstance(text, str):
+    if not isinstance(text, str) or _too_deep(text):
         return None
     try:
         data = json.loads(text.strip(), parse_constant=_not_a_number, parse_float=_finite)

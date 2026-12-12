@@ -41,6 +41,18 @@ def test_strict_object_refuses_a_reply_nested_too_deep_to_read() -> None:
     assert common.strict_object('{"a": ' + "[" * 100_000 + "]" * 100_000 + "}", frozenset({"a"})) is None
 
 
+def test_strict_object_goes_by_a_depth_of_its_own_and_not_by_what_the_interpreter_can_read() -> None:
+    """How deep Python's reader goes before it gives up differs from one build to the next: the refusal does not."""
+    keys = frozenset({"a"})
+    deepest = common.MAX_REPLY_DEPTH - 1                    # the object itself is one level
+    assert common.strict_object('{"a": ' + "[" * deepest + "]" * deepest + "}", keys) is not None
+    assert common.strict_object('{"a": ' + "[" * (deepest + 1) + "]" * (deepest + 1) + "}", keys) is None
+    assert common.strict_object('{"a": ' + '{"b": ' * (deepest + 1) + "1" + "}" * (deepest + 1) + "}", keys) is None
+    # Brackets that are text are not depth, whatever is escaped around them.
+    typed = "[" * 500 + '\\"' + "{" * 500 + "\\\\"
+    assert common.strict_object('{"a": "' + typed + '"}', keys) == {"a": "[" * 500 + '"' + "{" * 500 + "\\"}
+
+
 def test_outcomes() -> None:
     assert common.error_outcome(RuntimeError("secret")) == "error:RuntimeError"
     assert common.is_error("error:TimeoutError")
