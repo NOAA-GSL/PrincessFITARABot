@@ -46,6 +46,10 @@ async def get_defaults() -> dict[str, Any]:
     # Return only the modeled subset — drop unknown top-level keys (deployment, etc.)
     modeled_keys = {"office", "contacts", "iaa_attachment_b", "itia"}
     out = {k: v for k, v in cleaned.items() if k in modeled_keys}
+    # Of the contacts, those that are read: a file may hold others (see ``CONTACT_ROLES``).
+    if isinstance(out.get("contacts"), dict):
+        out["contacts"] = {role: person for role, person in out["contacts"].items()
+                           if role in defaults_module.CONTACT_ROLES}
     # Backfill `itia` for older defaults.json files that predate this section,
     # so the Settings UI always has a value to render.
     if "itia" not in out:
@@ -68,7 +72,13 @@ async def update_defaults(payload: Defaults) -> Defaults:
 
     merged = dict(existing)
     merged["office"] = payload.office.model_dump()
-    merged["contacts"] = {k: v.model_dump() for k, v in payload.contacts.items()}
+    # The contacts that are read are replaced, each in its place; whatever else the file holds
+    # under ``contacts`` (a contact of an earlier version, a comment) stays exactly as stored.
+    saved = {k: v.model_dump() for k, v in payload.contacts.items()}
+    stored = existing.get("contacts")
+    kept = {k: v for k, v in stored.items() if k not in saved} if isinstance(stored, dict) else {}
+    order = [*(stored if isinstance(stored, dict) else ()), *saved]
+    merged["contacts"] = {k: saved[k] if k in saved else kept[k] for k in dict.fromkeys(order)}
     merged["iaa_attachment_b"] = payload.iaa_attachment_b.model_dump()
     merged["itia"] = payload.itia.model_dump()
 

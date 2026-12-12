@@ -85,15 +85,25 @@ def _migrate_legacy_keys(blob: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         office["abbreviation"] = derive_abbreviation(office.get("name", ""))
         changed = True
     contacts = blob.setdefault("contacts", {})
-    for contact in contacts.values():
+    # Only the contacts that are read: any other entry is left exactly as it is stored.
+    for role in CONTACT_ROLES:
+        contact = contacts.get(role)
         if isinstance(contact, dict) and "title" not in contact:
             contact["title"] = ""
             changed = True
     return blob, changed
 
 
+# The team's contacts the application reads, shows in Settings and saves: the Task Manager a
+# new intake starts with and the forms name, and the two officers who sign the IT Compliance
+# in Acquisition Checklist. A ``defaults.json`` may hold other entries under ``contacts``
+# (one written while the NOAALink Worksheet was made holds ``requisitioner`` and
+# ``other_poc``): nothing reads one, checks it or changes it, and a save keeps it as stored.
+CONTACT_ROLES: tuple[str, ...] = ("task_manager", "isso", "itso")
+
+
 def contacts() -> dict[str, dict[str, str]]:
-    """Return the contacts by role (task_manager, requisitioner, other_poc, isso, itso)."""
+    """Return the contacts by role (``CONTACT_ROLES``), with whatever else the file holds there."""
     return load_defaults().get("contacts", {})
 
 
@@ -130,8 +140,8 @@ def _texts(value: Any) -> Iterator[str]:
 def holds_example_placeholders() -> bool:
     """Whether the defaults in use hold what looks like a placeholder of the example.
 
-    Any text under the office, the contacts or the IAA Attachment B
-    settings that holds text between angle brackets or "XXX-XXX-XXXX", or
+    Any text under the office, the contacts that are read (``CONTACT_ROLES``)
+    or the IAA Attachment B settings that holds text between angle brackets or "XXX-XXX-XXXX", or
     that is the example's name for a contact. So with no ``defaults.json``
     at all (the example is then what is read), and with one that was copied
     from the example and not filled in throughout. A ``defaults.json`` that
@@ -139,8 +149,11 @@ def holds_example_placeholders() -> bool:
     that file, and nothing of the example stands in for what it lacks.
     """
     held = load_defaults()
+    people = held.get("contacts")
+    # A contact nothing reads is not looked into: nobody is asked to fill it in.
+    read = [people.get(role) for role in CONTACT_ROLES] if isinstance(people, dict) else people
     return any(text.strip() == EXAMPLE_CONTACT_NAME or _EXAMPLE_PLACEHOLDER.search(text)
-               for section in ("office", "contacts", "iaa_attachment_b") for text in _texts(held.get(section)))
+               for section in (held.get("office"), read, held.get("iaa_attachment_b")) for text in _texts(section))
 
 
 _ITIA_FALLBACK: dict[str, Any] = {"default_number": "ITIA-0-26-0001", "threshold_usd": 150000}
