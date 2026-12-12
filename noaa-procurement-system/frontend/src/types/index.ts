@@ -428,8 +428,6 @@ export interface Defaults {
   office: OfficeDefaults;
   contacts: {
     task_manager: ContactDefaults;
-    requisitioner: ContactDefaults;
-    other_poc: ContactDefaults;
     isso: ContactDefaults;
     itso: ContactDefaults;
   };

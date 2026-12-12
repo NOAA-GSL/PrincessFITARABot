@@ -10,8 +10,6 @@ const SAMPLE_DEFAULTS = {
   office: { name: 'NOAA Test', line_office: 'OAR/GSL', fisma_id: 'NOAA0001' },
   contacts: {
     task_manager: { name: 'TM', phone: '303-555-1212', email: 'tm@noaa.gov' },
-    requisitioner: { name: 'RQ', phone: '303-555-1213', email: 'rq@noaa.gov' },
-    other_poc: { name: 'OP', phone: '303-555-1214', email: 'op@noaa.gov' },
     isso: { name: 'IS', phone: '303-555-1215', email: 'isso@noaa.gov' },
     itso: { name: 'IT', phone: '303-555-1216', email: 'itso@noaa.gov' },
   },
