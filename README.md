@@ -292,7 +292,11 @@ on (see `.env.example`); with them unset the app behaves as a single-user tool.
 A purchase path set by the workflow app can limit which forms a package gets;
 see `forms_by_path` in `defaults.example.json`. A form set written earlier that
 still names a form the application no longer makes is used without that name,
-with a warning at startup that names the path.
+with a warning at startup that names the path. When nothing would then be
+left in its `always` list, the whole entry is ignored instead, with the
+warning a faulty entry gets, and the path keeps its built-in set
+(micropurchase) or gets the full package: used without the name, it would
+ask for no document at all.
 
 **The identity header is trusted as given.** The backend does not check that
 the sign-in proxy sent it, so anyone who can reach the backend port directly
@@ -902,7 +906,11 @@ must do so before relying on it.
   other registration SAM.gov sent has it as its "doing business as" name;
 - SAM.gov's own count (`totalRecords`) is, for both searches, exactly the
   number of records it sent, and every record it sent could be read;
-- no two records it sent carry the same identifier and differ in anything;
+- no two records it sent carry the same identifier and differ in anything
+  the agent reads (legal name, trading name, status, expiry date, the two
+  answers, the exclusion flag, the website; and the NAICS codes marked as
+  small business, should SAM.gov send them, which this lookup does not ask
+  for);
 - SAM.gov gives the registration's status as "Active" and its identifier is
   a well-formed UEI (12 capital letters or digits);
 - its exclusion flag was read and says it is not excluded;
@@ -1006,8 +1014,10 @@ first says nothing at all; each of the others has a note:
   for them (the list the `third_party` answer goes by: `amazon.com`,
   `paypal.com`, `squareup.com`, `square.site`, `groupon.com`, `ebay.com`,
   `walmart.com`, `etsy.com`, `newegg.com`, `aliexpress.com`, `alibaba.com`,
-  `temu.com`, `aliexpress.us`, `walmart.ca`, `walmart.com.mx`, `newegg.ca`
-  and their subdomains, and the listed sites of Amazon and eBay in other
+  `temu.com`, `aliexpress.us`, `walmart.ca`, `walmart.com.mx`, `newegg.ca`,
+  `bestbuy.com`, `target.com`, `rakuten.com`, `mercari.com`, `tiktok.com`,
+  `facebook.com`, `stripe.com`, `shopify.com`, `shop.app`, `wish.com`,
+  `dhgate.com`, `backmarket.com`, `reverb.com` and their subdomains, and the listed sites of Amazon and eBay in other
   countries, such as `amazon.co.uk`, `amazon.com.au`, `ebay.co.uk` and
   `ebay.ph`, told by the label the site is registered under:
   `amazon.com.evil.example` is not one): "The Section 889 representation was
