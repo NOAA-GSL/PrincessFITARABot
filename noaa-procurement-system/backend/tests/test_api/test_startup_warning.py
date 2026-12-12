@@ -286,6 +286,6 @@ def test_defaults_that_cannot_be_read_do_not_stop_the_application_and_are_said_b
     with caplog.at_level(logging.DEBUG), TestClient(app):
         pass
     [found] = _defaults_warnings(caplog)
-    assert found.getMessage() == "The defaults could not be checked for the example's placeholders (JSONDecodeError)"
+    assert found.getMessage() == "The defaults could not be checked at startup (JSONDecodeError)"
     assert "zqxj" not in caplog.text
 

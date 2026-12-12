@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
         team_defaults.forms_by_path()
     except Exception as e:
         # Nothing is changed by it: the defaults are read again, and fail as before, where they are used.
-        logger.warning("The defaults could not be checked for the example's placeholders (%s)", error_detail(e))
+        logger.warning("The defaults could not be checked at startup (%s)", error_detail(e))
 
     # Create required directories
     for dir_path in [settings.UPLOAD_DIR, settings.OUTPUT_DIR]:
