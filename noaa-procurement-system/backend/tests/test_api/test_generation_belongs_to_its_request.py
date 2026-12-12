@@ -117,7 +117,7 @@ class _Filler:
 @pytest.fixture(autouse=True)
 def out(monkeypatch: pytest.MonkeyPatch, example_defaults: Path, temp_output_dir: Path, tmp_path: Path) -> Path:
     """Sign-in and the service API on; the stand-in filler; the output directory, shown to be pytest's own."""
-    global PLAN  # noqa: PLW0603 - one plan per test
+    global PLAN  # one plan per test
     s = get_settings()
     base = Path(s.OUTPUT_DIR).resolve()
     assert base == temp_output_dir.resolve() and tmp_path.resolve() in base.parents, "not a pytest temp dir"
@@ -1141,7 +1141,7 @@ class _HeldFor:
     def _run(self, run_id: str) -> None:
         try:
             _start_for(run_id)
-        except BaseException as e:  # noqa: BLE001 - shown by the test
+        except BaseException as e:  # shown by the test
             self.error = e
 
     def let_go(self) -> None:

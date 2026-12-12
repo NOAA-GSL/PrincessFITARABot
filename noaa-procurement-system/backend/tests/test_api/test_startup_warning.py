@@ -1,7 +1,7 @@
 """What startup warns about: a trusted identity header, a service token too short to be used, a SAM.gov key
 about to expire."""
-import re
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 

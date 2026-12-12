@@ -525,8 +525,8 @@ def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_
     """Without LibreOffice, or when its conversion fails, the form filler hands on the .docx: the package says so."""
     import zipfile
 
-    import app.processors.form_filler as form_filler
     from app.api.routes.packages import word_in_place_of_pdf
+    from app.processors import form_filler
 
     class WordOnly(form_filler.NOAAFormFiller):
         def fill_statement_of_need(self) -> Path:
@@ -561,7 +561,7 @@ def test_each_word_based_document_handed_on_as_word_has_the_warning_under_its_ow
         client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
         method: str, name: str, filename: str) -> None:
     """The three documents that are filled in as Word files: each is said by its name, and only the one it is."""
-    import app.processors.form_filler as form_filler
+    from app.processors import form_filler
     fake = form_filler.NOAAFormFiller
 
     class OneInWord(fake):

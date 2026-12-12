@@ -38,8 +38,8 @@ import re
 import time
 import unicodedata
 import zipfile
-from datetime import date
 from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 

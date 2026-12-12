@@ -877,7 +877,7 @@ def test_a_request_that_cannot_be_used_is_422_and_nothing_is_stored(
 
 
 # Every control character but the three that are ordinary in typed text: tab, line feed, carriage return.
-STRAY = [chr(code) for code in (*range(0x00, 0x09), 0x0b, 0x0c, *range(0x0e, 0x20), *range(0x7f, 0xa0))]
+STRAY = [chr(code) for code in (*range(0x09), 0x0b, 0x0c, *range(0x0e, 0x20), *range(0x7f, 0xa0))]
 
 
 def test_a_stray_control_character_in_the_title_or_the_reason_is_taken_as_one_space() -> None:

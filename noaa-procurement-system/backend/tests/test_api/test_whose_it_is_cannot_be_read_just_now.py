@@ -208,7 +208,7 @@ def test_generating_is_not_written_over_a_ready_record_that_could_not_be_read(
 def test_the_workflow_app_is_told_of_an_error_not_that_its_intake_does_not_exist(
     client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    pkg, good = _a_ready_package(client, out)
+    _, good = _a_ready_package(client, out)
     stored = _intake_file(out).read_bytes()
     fault = faults.fail(monkeypatch, "open", lambda p: p == _intake_file(out))
     name = good["documents"][0]["filename"]

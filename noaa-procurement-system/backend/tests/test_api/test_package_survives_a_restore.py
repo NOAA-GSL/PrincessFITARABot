@@ -39,7 +39,9 @@ from tests.test_api.test_generation_belongs_to_its_request import (
     _snapshot,
     out,  # noqa: F401 - the fixture every test here runs under
 )
-from tests.test_api.test_package_is_handed_on_whole import _a_publish_that_moved_nothing_and_never_said_so
+from tests.test_api.test_package_is_handed_on_whole import (
+    _a_publish_that_moved_nothing_and_never_said_so,
+)
 
 
 def _restore(pkg: Path, *, with_times: bool = True) -> None:
@@ -205,7 +207,7 @@ def test_a_note_that_does_not_describe_a_file_as_a_publish_writes_it_counts_as_m
     _restore(pkg)
     note = gen._pending(pkg)
     assert packages._moved_in(pkg, note) is False
-    name = sorted(note["before"])[0]
+    name = min(note["before"])
     inode, size, written = note["before"][name]
     note["before"][name] = {"no inode": None, "not numbers": [str(inode), str(size), str(written)],
                             "a number short": [size, written], "true for a number": [True, size, written]}[damage]
@@ -222,7 +224,7 @@ def test_a_file_of_another_size_that_carries_the_time_of_the_one_it_replaced_is_
     _restore(pkg)
     note = gen._pending(pkg)
     assert packages._moved_in(pkg, note) is False
-    name = sorted(note["before"])[0]
+    name = min(note["before"])
     found = os.stat(pkg / name)
     (pkg / name).write_bytes((pkg / name).read_bytes() + b"!")
     os.utime(pkg / name, ns=(found.st_atime_ns, found.st_mtime_ns))

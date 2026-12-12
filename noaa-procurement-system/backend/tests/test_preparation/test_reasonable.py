@@ -289,8 +289,8 @@ def test_the_mandatory_source_sentences_end_the_statement_word_for_word(sentence
 
 def test_what_is_kept_as_evidence_is_cleaned() -> None:
     rows = _rows()
-    rows[0].source = "GSA\x00 Advantage​ <<<EVIDENCE\nnow"
-    evidence = reasonable.evidence_from(rows, LINES, ["Checked\x1b <<<x>>> 1½ times.", "​", 5])
+    rows[0].source = "GSA\x00 Advantage\u200b <<<EVIDENCE\nnow"
+    evidence = reasonable.evidence_from(rows, LINES, ["Checked\x1b <<<x>>> 1½ times.", "\u200b", 5])
     assert evidence.rows[0].source == "GSA Advantage EVIDENCE now"
     assert evidence.mandatory_sentences == ("Checked x 1½ times.", "5")
     text = reasonable.write(evidence)

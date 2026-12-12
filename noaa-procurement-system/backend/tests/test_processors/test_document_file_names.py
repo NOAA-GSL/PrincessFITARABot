@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-import app.processors.form_filler as form_filler
+from app.processors import form_filler
 
 pytestmark = pytest.mark.usefixtures("aoml_defaults")
 

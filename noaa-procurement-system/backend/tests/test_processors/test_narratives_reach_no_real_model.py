@@ -6,6 +6,7 @@ under test asks for one: the forms then carry their templated narratives, as
 they do where no provider is configured. Nothing here leaves the machine: the
 provider classes are stand-ins.
 """
+import asyncio
 import io
 import threading
 import time
@@ -171,7 +172,8 @@ def test_a_form_has_one_wait_for_all_its_narratives_however_each_call_ends(
     class StalledThenEndedByItsOwnLimit:
         async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
             calls.append(time.monotonic())
-            time.sleep(own_limit)                   # the blocking call of the SDK, on the worker thread
+            # The blocking call of the SDK, on the worker thread: a call that blocks is what the form must not wait out.
+            time.sleep(own_limit)  # noqa: ASYNC251
             raise TimeoutError("the provider's own time limit")
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: StalledThenEndedByItsOwnLimit())
@@ -200,7 +202,8 @@ def test_no_narrative_is_asked_for_once_the_form_s_wait_is_spent(
     class SpendsTheWait:
         async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
             calls.append(prompt)
-            time.sleep(0.4)
+            # As the SDK's call does, it blocks its worker thread: the second is left blocked when the wait is spent.
+            time.sleep(0.4)  # noqa: ASYNC251
             return "Narrative."
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: SpendsTheWait())
@@ -226,7 +229,7 @@ def test_a_narrative_is_not_asked_for_when_less_than_the_floor_is_left_of_the_fo
     class TakesAWhile:
         async def generate_content(self, prompt: str, context: dict, max_tokens: int = 1000) -> str:
             calls.append(prompt)
-            time.sleep(0.4)
+            await asyncio.sleep(0.4)
             return "Narrative."
 
     monkeypatch.setattr(factory, "get_llm_provider", lambda: TakesAWhile())

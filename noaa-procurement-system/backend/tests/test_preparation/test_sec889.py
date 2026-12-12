@@ -513,8 +513,8 @@ async def test_a_yes_is_a_warning_that_says_which_and_nothing_is_ticked(
     Sam(monkeypatch, [record("Acme LLC", UEI, far=answers(provides, uses))])
     prep = await run(ready_to_run)
     assert sec889_flags(prep) == [
-        f"SAM.gov: Acme LLC (UEI ACME00000001) represents that it {said} covered telecommunications equipment "
-        f"or services (FAR 52.204-26).{more}{ATTENTION}{BY_NAME}"]
+        (f"SAM.gov: Acme LLC (UEI ACME00000001) represents that it {said} covered telecommunications equipment "
+        f"or services (FAR 52.204-26).{more}{ATTENTION}{BY_NAME}")]
     assert said_of_sam(prep) == []
     assert "sec889" not in prep.result["answers"] and "sec889" not in prep.result["reasons"]
     assert SAM_SOURCE in prep.result["sources"]
@@ -826,8 +826,8 @@ async def test_without_a_key_nothing_is_looked_up_and_that_is_said(
 @pytest.mark.parametrize(("status", "fails", "why"), [
     (403, None, "SAM.gov refused the agent's API key"),
     (401, None, "SAM.gov refused the agent's API key"),
-    (404, None, "SAM.gov answered the agent's request with HTTP 404 (not found), which can mean an address it does "
-                "not know or an API key it does not accept, so nothing could be read"),
+    (404, None, ("SAM.gov answered the agent's request with HTTP 404 (not found), which can mean an address it does "
+                "not know or an API key it does not accept, so nothing could be read")),
     (429, None, "SAM.gov's limit of requests for the agent's API key was reached"),
     (500, None, "SAM.gov could not be reached, or what it answered could not be read"),
     (200, httpx.ConnectError(f"no route to api.sam.gov?api_key={KEY}"),
@@ -942,9 +942,9 @@ async def test_a_name_the_site_does_not_bear_is_not_sent_and_that_is_said(
     assert prep.result["answers"]["vendor_website"] == "https://best-deals.com/"
     assert looked.seen == []
     assert said_of_sam(prep) == [
-        "The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent has the "
+        ("The suggested vendor's Section 889 representation was not looked up in SAM.gov: the agent has the "
         "vendor's website (best-deals.com) but no company name for it that it relies on. The cardholder must "
-        "get it from the vendor."]
+        "get it from the vendor.")]
     assert "sec889" not in prep.result["answers"] and outcomes(prep)["sec889"] == "skipped"
 
 
@@ -1282,10 +1282,10 @@ def today() -> datetime:
 
 
 @pytest.mark.parametrize(("days", "said"), [
-    (10, "The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
-         "PrincessFITARABot that it needs renewing."),
-    (-3, "The agent's SAM.gov API key is recorded as having expired on {day}. Tell the administrator of "
-         "PrincessFITARABot that it needs renewing."),
+    (10, ("The agent's SAM.gov API key is recorded as expiring on {day}. Tell the administrator of "
+         "PrincessFITARABot that it needs renewing.")),
+    (-3, ("The agent's SAM.gov API key is recorded as having expired on {day}. Tell the administrator of "
+         "PrincessFITARABot that it needs renewing.")),
 ])
 async def test_a_key_near_its_expiry_date_or_past_it_is_a_note_on_the_preparation(
         ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
@@ -1425,10 +1425,10 @@ async def test_the_sentence_with_the_tick_names_the_site_at_five_hundred_charact
 
 @pytest.mark.parametrize(("website", "ending"), [
     ("dell.com", "its website in SAM.gov, dell.com, is the site of the suggested source."),
-    ("https://shop.dell.com/", "its website in SAM.gov, shop.dell.com, is part of the site of the suggested source "
-                               "(dell.com)."),
-    ("outlet.dell.com", "its website in SAM.gov, outlet.dell.com, is part of the site of the suggested source "
-                        "(dell.com)."),
+    ("https://shop.dell.com/", ("its website in SAM.gov, shop.dell.com, is part of the site of the suggested source "
+                               "(dell.com).")),
+    ("outlet.dell.com", ("its website in SAM.gov, outlet.dell.com, is part of the site of the suggested source "
+                        "(dell.com).")),
 ])
 async def test_a_row_whose_link_is_at_a_subdomain_of_its_site_is_compared_by_the_row_s_site(
         ready_to_run: Path, monkeypatch: pytest.MonkeyPatch, website: str, ending: str) -> None:

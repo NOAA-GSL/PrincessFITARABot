@@ -230,7 +230,7 @@ def test_a_title_typed_with_a_placeholder_of_the_template_in_it_stays_as_typed(
 def test_a_fraction_and_a_superscript_in_a_narrative_are_in_the_document_as_the_model_wrote_them(
         tmp_path: Path, model: Recorder) -> None:
     """Kept without what cannot be seen, and not rewritten: "½" is not made "1/2", nor "m²" "m2"."""
-    model.narrative = "It cuts 1½ inch labels for 40 m² of shelving​.\x07"
+    model.narrative = "It cuts 1½ inch labels for 40 m² of shelving\u200b.\x07"
     made = filler(tmp_path).fill_iaa_attachment_b()
     assert made is not None
     assert words(made).count("It cuts 1½ inch labels for 40 m² of shelving.") == 3

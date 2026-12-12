@@ -588,10 +588,10 @@ def test_a_price_that_cannot_be_kept_is_dropped_with_a_word_in_the_log_that_hold
     assert [(s.name, s.unit_price) for s in sources] == [("CDW", 310.0)]
     dropped = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Dropped")]
     assert dropped == [
-        "Dropped a price from a site named in 1 characters: it could not be kept as a source "
-        "(ValidationError [(('unit_price',), 'greater_than_equal')])",
-        "Dropped a price from a site named in 19 characters: it could not be kept as a source "
-        "(ValidationError [(('unit_price',), 'greater_than_equal')])",
+        ("Dropped a price from a site named in 1 characters: it could not be kept as a source "
+        "(ValidationError [(('unit_price',), 'greater_than_equal')])"),
+        ("Dropped a price from a site named in 19 characters: it could not be kept as a source "
+        "(ValidationError [(('unit_price',), 'greater_than_equal')])"),
     ]
     assert "zebrafinch" not in caplog.text.lower() and "acme" not in caplog.text.lower()
 
@@ -605,8 +605,8 @@ def test_a_price_with_no_name_and_no_site_to_know_it_by_is_dropped_and_logged_by
     with caplog.at_level(logging.DEBUG):
         assert build_sources(_result(("\ufe0f\ufe0f", "$300.00", "acme.com")), ResearchContext(), line=LINE, today=TODAY) == []
     assert [record.getMessage() for record in caplog.records if record.getMessage().startswith("Dropped")] == [
-        "Dropped a price from a site named in 2 characters: it could not be kept as a source "
-        "(ValidationError [(('name',), 'string_too_short')])"]
+        ("Dropped a price from a site named in 2 characters: it could not be kept as a source "
+        "(ValidationError [(('name',), 'string_too_short')])")]
 
 
 def test_a_fraction_and_a_superscript_in_a_site_name_stay_as_the_model_wrote_them() -> None:

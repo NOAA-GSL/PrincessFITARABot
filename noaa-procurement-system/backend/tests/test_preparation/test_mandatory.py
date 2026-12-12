@@ -14,9 +14,10 @@ from app.preparation import mandatory
 from app.preparation.common import NO_ANSWER, OK, SKIPPED
 from app.preparation.reading import Reading
 from app.research import findings
-from app.research.findings import ResearchContext, build_sources
 from app.research import prompt as research_prompt
+from app.research.findings import ResearchContext, build_sources
 from tests.conftest import FakeAgentProvider, grounded_reply
+
 
 @pytest.fixture(autouse=True)
 def default_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,9 +37,9 @@ FAILED = "{name} could not be checked: the web search failed."
 
 
 def _reading(**flags: bool) -> Reading:
-    base = dict(kind="Supplies", kind_reason="r", is_it=False, is_it_reason="r", is_property=False,
-                is_property_reason="r", is_office_supplies=False, is_it_hardware=False,
-                prohibited=[], extra_approvals=[])
+    base = {"kind": "Supplies", "kind_reason": "r", "is_it": False, "is_it_reason": "r", "is_property": False,
+            "is_property_reason": "r", "is_office_supplies": False, "is_it_hardware": False,
+            "prohibited": [], "extra_approvals": []}
     return Reading(**{**base, **flags})
 
 
@@ -1032,8 +1033,8 @@ async def test_found_and_failed_together_say_both(agent_provider) -> None:
     assert result.outcome == OK
     assert result.sentences == [
         "AbilityOne could not be checked: the web search failed.",
-        "Of the 2 items, UNICOR lists 1 with a price (checked by web search); "
-        "the web search failed for 1: check UNICOR directly for that one.",
+        ("Of the 2 items, UNICOR lists 1 with a price (checked by web search); "
+        "the web search failed for 1: check UNICOR directly for that one."),
     ]
 
 
@@ -1387,10 +1388,10 @@ async def test_a_rule_cut_short_for_some_items_counts_them() -> None:
     late = "1 was not checked because the check ran out of time"
     assert [(f.rule_key, f.line_id) for f in result.findings] == [("unicor", "l1")]
     assert result.sentences == [
-        f"Of the 2 items, a web search that named AbilityOne found no price for 1 {NOT_SEEN}; {late}: "
-        "check AbilityOne directly.",
-        f"Of the 2 items, UNICOR lists 1 with a price (checked by web search); {late}: "
-        "check UNICOR directly for that one.",
+        (f"Of the 2 items, a web search that named AbilityOne found no price for 1 {NOT_SEEN}; {late}: "
+        "check AbilityOne directly."),
+        (f"Of the 2 items, UNICOR lists 1 with a price (checked by web search); {late}: "
+        "check UNICOR directly for that one."),
     ]
     assert result.notes == result.sentences
     assert (result.outcome, result.cut, result.answered) == (OK, True, {"abilityone": 1, "unicor": 1})

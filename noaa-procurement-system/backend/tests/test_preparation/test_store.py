@@ -1,12 +1,12 @@
 """Settings, the preparation store and its status model."""
 import json
+import math
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
@@ -44,7 +44,7 @@ def test_any_other_time_limit_stops_the_application_at_startup_with_a_sentence(
     with pytest.raises(ValidationError) as refused:
         Settings(_env_file=None, PREPARATION_TIMEOUT_SECONDS=seconds)
     assert "PREPARATION_TIMEOUT_SECONDS" in str(refused.value)
-    if isinstance(seconds, int | float) and seconds == seconds:
+    if isinstance(seconds, int | float) and not math.isnan(seconds):
         assert ("must be a number of seconds from 30 to 540: a shorter run can do nothing, and the workflow app "
                 "takes a preparation as lost after 600 seconds") in str(refused.value)
 
@@ -183,7 +183,7 @@ def test_a_file_that_is_not_utf8_reads_as_none(tmp_path: Path) -> None:
     float("nan"), float("inf"), float("-inf"), "NaN", "Infinity", "-Infinity", "sNaN", "1e400", "x", "",
 ])
 def test_money_refuses_what_is_not_an_amount(amount: float | str) -> None:
-    with pytest.raises(ValueError) as refused:  # noqa: PT011 - the type is the point
+    with pytest.raises(ValueError) as refused:  # the type is the point
         money(amount)
     assert type(refused.value) is ValueError
 

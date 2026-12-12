@@ -134,7 +134,7 @@ def test_a_document_that_cannot_be_looked_at_while_the_package_is_built_fails_th
     client: TestClient, out: Path, monkeypatch: pytest.MonkeyPatch, stage: str  # noqa: F811
 ) -> None:
     """Taken for a file that is not there, it was recorded with no size and left out of the ZIP of a ready package."""
-    pkg, good = _a_ready_package(client, out)
+    pkg, _ = _a_ready_package(client, out)
     fault = faults.fail(monkeypatch, "stat", lambda p: p.name == "IGCE-PROC-1.xlsx" and ".building" in p.parts,
                         armed=stage == "recording the document")
     real = zipfile.ZipFile

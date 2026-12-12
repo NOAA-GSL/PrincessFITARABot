@@ -4,10 +4,9 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +21,6 @@ from app.main import app
 from app.models.estimate import Estimate, EstimateLine, PriceSource
 from app.models.package import PackageGenerateRequest
 from app.preparation import itemise, mandatory, reading, reasonable, runner, store, vendor
-from app.research import runner as research_runner
 from app.preparation.models import (
     NO_SEARCH,
     PARTLY_TIMED_OUT,
@@ -34,6 +32,7 @@ from app.preparation.models import (
     StepRecord,
     now_iso,
 )
+from app.research import runner as research_runner
 from tests import faults
 from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
 
@@ -2377,8 +2376,8 @@ def test_many_items_without_a_price_are_one_note_that_says_which(tmp_path: Path)
     state = _hand_run(tmp_path)
     runner._note_items(state, lines)
     assert [flag["text"] for flag in state.flags] == [
-        "No price was found for 5 of the 7 items: items 2, 3, 4, 5 and 7, counted from the top of the agent's "
-        "item list. Add prices in the workflow app."]
+        ("No price was found for 5 of the 7 items: items 2, 3, 4, 5 and 7, counted from the top of the agent's "
+        "item list. Add prices in the workflow app.")]
 
 
 def test_many_items_are_counted_in_the_agent_s_item_list_not_the_requestor_s() -> None:
@@ -2399,13 +2398,13 @@ def test_an_item_whose_research_is_not_stored_as_ended_is_said_only_to_be_not_co
     state = _hand_run(tmp_path)
     runner._note_items(state, _unpriced(1, status))
     assert [flag["text"] for flag in state.flags] == [
-        'The price research for "Item 1" was not completed. The item has no price here; check it in the '
-        "workflow app."]
+        ('The price research for "Item 1" was not completed. The item has no price here; check it in the '
+        "workflow app.")]
     state = _hand_run(tmp_path)
     runner._note_items(state, _unpriced(4, status))
     assert [flag["text"] for flag in state.flags] == [
-        "The price research was not completed for 4 of the 4 items, so they have no price here: items 1, 2, 3 "
-        "and 4, counted from the top of the agent's item list. Check them in the workflow app."]
+        ("The price research was not completed for 4 of the 4 items, so they have no price here: items 1, 2, 3 "
+        "and 4, counted from the top of the agent's item list. Check them in the workflow app.")]
 
 
 def test_items_whose_research_failed_and_items_whose_research_is_not_stored_as_ended_are_counted_apart(
@@ -2440,14 +2439,14 @@ def test_an_item_whose_research_failed_is_said_to_have_failed_or_run_out_of_time
     state = _hand_run(tmp_path)
     runner._note_items(state, _unpriced(1, status))
     assert [flag["text"] for flag in state.flags] == [
-        'The price research for "Item 1" was not completed: it failed, or the time ran out before it was done. '
-        "The item has no price. Add one in the workflow app."]
+        ('The price research for "Item 1" was not completed: it failed, or the time ran out before it was done. '
+        "The item has no price. Add one in the workflow app.")]
     state = _hand_run(tmp_path)
     runner._note_items(state, _unpriced(4, status))
     assert [flag["text"] for flag in state.flags] == [
-        "The price research was not completed for 4 of the 4 items (it failed, or the time ran out before it was "
+        ("The price research was not completed for 4 of the 4 items (it failed, or the time ran out before it was "
         "done), so they have no price: items 1, 2, 3 and 4, counted from the top of the agent's item list. "
-        "Add prices in the workflow app."]
+        "Add prices in the workflow app.")]
 
 
 def test_each_kind_of_note_on_the_items_is_counted_by_itself_and_stands_where_its_first_would(tmp_path: Path) -> None:
