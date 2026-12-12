@@ -175,13 +175,24 @@ docker compose --env-file ../.env up
 their team's POCs, FISMA ID, and IAA Attachment B boilerplate. The intake
 wizard, the form fillers, and the web backend all read from it.
 
+The team's contacts are the Task Manager (`task_manager`: the contact a new
+intake starts with and the one the forms name), the ISSO and the ITSO
+(`isso`, `itso`: see the IT Compliance in Acquisition Checklist below). These
+are the entries the application reads under `contacts`, shows on the
+Settings page and requires when the settings are saved. A `defaults.json`
+written earlier may hold others there (`requisitioner` and `other_poc` were
+asked for while the NOAALink Worksheet was made, which alone printed them):
+such an entry is not read, not checked and not shown, whatever is written in
+it, and saving from the Settings page leaves it in the file exactly as it is.
+It can be deleted from the file by hand, or left.
+
 **A deployment, a demo included, needs a real `defaults.json` before its
 first intake is made.** Without the file, or with one copied from the example
 and not filled in, the example's placeholders are what the forms carry
 ("NOAA <YOUR-LAB-NAME>", "First Last", "XXX-XXX-XXXX"). The backend says so
 once at startup, with a warning in the log that names no value, whenever any
-text under `office`, `contacts` or `iaa_attachment_b` (comments, the keys
-that begin with `_`, aside) holds text in angle brackets such as `<XXX>`,
+text under `office`, the contacts that are read or `iaa_attachment_b`
+(comments, the keys that begin with `_`, aside) holds text in angle brackets such as `<XXX>`,
 holds `XXX-XXX-XXXX`, or is the example's name "First Last". The warning
 goes by what the text looks like: an office that writes angle brackets of
 its own in one of those places gets it too. A `defaults.json` that holds
