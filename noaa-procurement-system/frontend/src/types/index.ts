@@ -82,9 +82,6 @@ export interface IntakeData {
   itia_number?: string | null;
   fisma_id?: string | null;
 
-  // Time
-  time_constraint?: string | null;
-
   // Renewal/Sole source
   is_renewal?: boolean | null;
   is_sole_source?: boolean | null;
@@ -95,7 +92,6 @@ export interface IntakeData {
   purpose?: string | null;
   background?: string | null;
   technical_specifications?: string | null;
-  special_requirements?: string | null;
   basis_of_estimate?: string | null;
 
   // FITARA-specific

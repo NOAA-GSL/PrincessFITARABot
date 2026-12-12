@@ -27,7 +27,6 @@ export interface IntakeFormValues {
   no_period_of_performance?: boolean;
   option_years?: number;
   delivery_schedule?: string;
-  time_constraint?: string;
   purpose?: string;
   background?: string;
 }
@@ -75,7 +74,6 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
       no_period_of_performance: initial?.no_period_of_performance ?? false,
       option_years: initial?.option_years ?? 0,
       delivery_schedule: strictIsoDate(initial?.delivery_schedule) ?? '',
-      time_constraint: initial?.time_constraint ?? '',
       purpose: initial?.purpose ?? '',
       background: initial?.background ?? '',
     },
@@ -232,7 +230,6 @@ export function IntakeForm({ onSubmit, initial, isSubmitting }: IntakeFormProps)
             <Input id="delivery_schedule" type="date" hasError={!!errors.delivery_schedule}
               {...register('delivery_schedule', { validate: (v) => isService || !!v || 'Delivery date is required for a supply' })} />
           </FormField>
-          <FormField label="Time constraint" htmlFor="time_constraint"><Input id="time_constraint" {...register('time_constraint')} /></FormField>
         </CardBody>
       </Card>
 

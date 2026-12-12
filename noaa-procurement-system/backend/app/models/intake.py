@@ -164,9 +164,6 @@ class IntakeUpdate(TextBody):
     itia_number: str | None = None
     fisma_id: str | None = None
 
-    # Time constraint
-    time_constraint: str | None = None
-
     # Renewal/Sole source
     is_renewal: bool | None = False
     is_sole_source: bool | None = False
@@ -176,7 +173,6 @@ class IntakeUpdate(TextBody):
     purpose: str | None = None
     background: str | None = None
     technical_specifications: str | None = None
-    special_requirements: str | None = None
     basis_of_estimate: str | None = None
     sole_source_rationale: str | None = None
 

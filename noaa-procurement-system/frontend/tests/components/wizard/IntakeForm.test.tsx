@@ -45,6 +45,27 @@ describe('IntakeForm', () => {
     });
   });
 
+  it('asks for no time constraint, and an intake stored with one neither shows nor sends it', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    // The NOAALink Worksheet alone printed it. A record saved while it was made carries the key.
+    const stored = {
+      requisition_number: 'PR-9',
+      procurement_name: 'Existing',
+      delivery_schedule: '2026-07-01',
+      time_constraint: '2026-06-15',
+    };
+    renderForm(<IntakeForm onSubmit={submit} initial={stored} />);
+    expect(screen.queryByLabelText(/Time constraint/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Time constraint/i)).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('2026-06-15')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Delivery date/i)).toHaveValue('2026-07-01');
+    await user.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ requisition_number: 'PR-9', delivery_schedule: '2026-07-01' });
+    expect(submit.mock.calls[0][0]).not.toHaveProperty('time_constraint');
+  });
+
   it('asks for no NOAALink category, and an intake stored with some neither shows nor sends them', async () => {
     const user = userEvent.setup();
     const submit = vi.fn();
