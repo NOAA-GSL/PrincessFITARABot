@@ -185,7 +185,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.17.6
+ruff==0.17.7
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.3
     # via boto3
