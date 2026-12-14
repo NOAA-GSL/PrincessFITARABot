@@ -111,12 +111,12 @@ def extract_quote_data(quote_file):
 
         # Extract quote number - enhanced patterns
         quote_num_patterns = [
-            r'Quote\s*Number[:\s]*([A-Z0-9\-]+)',           # "Quote Number: B-527288"
+            r'Quote\s*Number[:\s]*([A-Z0-9\-]+)',           # "Quote Number: Q-000123"
             r'Quote\s*#[:\s]*([A-Z0-9\-]+)',               # "Quote #: 123"
             r'Quote\s*No\.?[:\s]*([A-Z0-9\-]+)',           # "Quote No: 123"
             r'Reference[:\s]*([A-Z0-9\-]+)',               # "Reference: 123"
             r'([A-Z]-[A-Z]{2}\d{6})',                      # "C-GM004972" format
-            r'([A-Z]-\d{6})',                              # "B-527288" format
+            r'([A-Z]-\d{6})',                              # "Q-000123" format
             r'(\d{4}-[A-Z]{2}-\d{2}-\d{2})',               # "2026-MB-01-09" format
         ]
         for pattern in quote_num_patterns:
@@ -496,7 +496,7 @@ def main():
 
     # Basic Information
     print_section("1. Basic Procurement Information")
-    data['requisition_number'] = get_input("Requisition/PR Number (e.g., 1305M325F0073)")
+    data['requisition_number'] = get_input("Requisition/PR Number (e.g., PR-2026-001)")
     data['procurement_name'] = get_input("Procurement Name/Title")
     data['contract_type'] = get_input("Contract Type", default="FFP")
 

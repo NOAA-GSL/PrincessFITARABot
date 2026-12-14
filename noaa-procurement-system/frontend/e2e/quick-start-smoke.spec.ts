@@ -20,7 +20,7 @@ const INTAKE_RESP = {
     base_year_start: '2026-06-01',
     base_year_end: '2027-05-31',
     fisma_id: 'NOAA3500',
-    contact_name: 'Jenny Fox',
+    contact_name: 'Jane Doe',
     is_sole_source: false,
   },
   created_at: '2026-05-03T00:00:00',

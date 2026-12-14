@@ -53,7 +53,7 @@ export function QuickStartForm({ onStart, isSubmitting }: QuickStartFormProps) {
       <FormField label="Requisition / PR number" htmlFor="qs-pr" error={errors.pr?.message}>
         <Input
           id="qs-pr"
-          placeholder="e.g. 1305M325F0073"
+          placeholder="e.g. PR-2026-001"
           {...register('pr', {
             required: 'Required',
             validate: (v) =>

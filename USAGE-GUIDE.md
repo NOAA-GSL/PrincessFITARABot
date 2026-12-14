@@ -24,7 +24,7 @@ python3 gov-purchase-packager/scripts/fill-noaa-forms.py {PR-NUMBER}
 
 Example:
 ```bash
-python3 gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325F0073
+python3 gov-purchase-packager/scripts/fill-noaa-forms.py PR-2026-001
 ```
 
 This will generate:

@@ -20,7 +20,7 @@ from pathlib import Path
 from pypdf import PdfReader
 import re
 
-quote_file = Path('input/quotes/IV_B-527288 NetWrix Renewal 9.1.pdf')
+quote_file = Path('input/quotes/SAMPLE-CFS-26-1018-285k.pdf')
 reader = PdfReader(quote_file)
 text = ""
 for page in reader.pages:
@@ -75,7 +75,7 @@ cat > sessions/noaa-procurement/intake-${REQ_NUM}.json << 'EOF'
   "ict_categories": ["Software"],
   "is_sole_source": true,
   "is_renewal": true,
-  "previous_contractor": "CounterTrade Products, Inc"
+  "previous_contractor": "Example Reseller, Inc"
 }
 EOF
 

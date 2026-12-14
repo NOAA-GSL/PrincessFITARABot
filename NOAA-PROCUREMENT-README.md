@@ -60,7 +60,7 @@ The wizard will guide you through:
 - **AI-generated narrative content** (or manual entry as fallback) ✨ NEW!
 
 **Pre-filled Default Values (Intake Wizard):**
-- Primary Contact: Jenny Fox (720-582-3707, jenny.fox@noaa.gov)
+- Primary Contact: Jane Doe (303-555-0100, jane.doe@noaa.gov)
 - Office: NOAA Global Systems Laboratory
 - FISMA ID: NOAA3500
 - Contract Type: FFP
@@ -88,7 +88,7 @@ python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py {PR-NUMB
 
 Example:
 ```bash
-python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325F0073
+python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py PR-2026-001
 ```
 
 **Output:** `output/procurement/noaa-{PR-NUMBER}/`
@@ -169,7 +169,7 @@ python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325
 1. **Place quote in input/quotes/**
    ```bash
    ls input/quotes/
-   # Shows: IV_B-532605 Commvault Renewal Quote for 1305M325F0073.pdf
+   # Shows: Commvault-Renewal-Quote.pdf
    ```
 
 2. **Run intake wizard**
@@ -178,24 +178,24 @@ python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325
    ```
 
    Answer the prompts (defaults shown in brackets):
-   - Requisition Number: `1305M325F0073`
+   - Requisition Number: `PR-2026-001`
    - Procurement Name: `Commvault Premier Support Renewal`
    - Contract Type: [FFP] ← Press Enter to accept default
-   - Primary Contact Name: [Jenny Fox] ← Press Enter to accept default
-   - Contact Phone: [720-582-3707] ← Press Enter to accept default
-   - Contact Email: [jenny.fox@noaa.gov] ← Press Enter to accept default
+   - Primary Contact Name: [Jane Doe] ← Press Enter to accept default
+   - Contact Phone: [303-555-0100] ← Press Enter to accept default
+   - Contact Email: [jane.doe@noaa.gov] ← Press Enter to accept default
    - ... (continue with remaining fields)
    - Is this a brand name or sole source procurement? (y/n) [n]: `y`
    - Select rationale type (1, 2, or 3) [2]: `2` ← Compatibility to existing systems
 
 3. **Generate forms**
    ```bash
-   python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325F0073
+   python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py PR-2026-001
    ```
 
 4. **Review output**
    ```bash
-   cd output/procurement/noaa-1305M325F0073
+   cd output/procurement/noaa-PR-2026-001
    cat PACKAGE_SUMMARY.md
    ```
 
@@ -324,7 +324,7 @@ Compile all documents and submit through your procurement system.
 
 **Quote Data Extraction:**
 - Automatically extracts total cost, quote date, period of performance, and vendor name
-- Supports various quote formats (tested with CounterTrade Products quotes)
+- Supports various quote formats (tested with reseller renewal quotes)
 - Handles multiple date formats and layouts
 
 **AI Content Generation:**
@@ -345,12 +345,12 @@ Compile all documents and submit through your procurement system.
 
 A complete test dataset is provided:
 
-**Test Intake Data:** `sessions/noaa-procurement/intake-1305M325F0073.json`
-**Test Quote:** `input/quotes/IV_B-532605 Commvault Renewal Quote for 1305M325F0073.pdf`
+**Test Intake Data:** `sessions/noaa-procurement/intake-PR-2026-001.json`
+**Test Quote:** `input/quotes/Commvault-Renewal-Quote.pdf`
 
 Generate test package:
 ```bash
-python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py 1305M325F0073
+python3 .claude/skills/gov-purchase-packager/scripts/fill-noaa-forms.py PR-2026-001
 ```
 
 ---
@@ -559,7 +559,7 @@ Save to: `sessions/noaa-procurement/intake-{PR-NUMBER}.json`
 **Enhanced Quote Parsing:**
 - Improved extraction of estimated total value from various quote formats
 - Better handling of quote date formats (MM/DD/YYYY, YYYY-MM-DD, etc.)
-- Support for additional vendor quote layouts (StorageHawk, CounterTrade, etc.)
+- Support for additional vendor quote layouts
 
 **Statement of Need Fixes:**
 - "Insert date here" header placeholder now replaced with actual date

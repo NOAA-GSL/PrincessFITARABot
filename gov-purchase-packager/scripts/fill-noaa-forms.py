@@ -1077,9 +1077,9 @@ Please use the template PDF and fill in the above information.
             # Field mapping based on template analysis
             # CONFIRMED mappings:
             #   Text2-3: Customer (Line Office, Division)
-            #   Text4-6: Task Manager (Name, Phone, Email) - ALWAYS Jenny Fox
-            #   Text7-9: Requisitioner (Name, Phone, Email) - ALWAYS Simon Lile
-            #   Text10-12: Other POC (Name, Phone, Email) - ALWAYS Greg Pratt
+            #   Text4-6: Task Manager (Name, Phone, Email) - from the office defaults
+            #   Text7-9: Requisitioner (Name, Phone, Email) - from the office defaults
+            #   Text10-12: Other POC (Name, Phone, Email) - from the office defaults
             #   Text13-14: Requirement (Title, Description)
             #   Text19-23: Financial fields
             #   Text34/59: Requisition number
@@ -1206,7 +1206,7 @@ Please use the template PDF and fill in the above information.
             fillpdfs.write_fillable_pdf(str(template), str(output), form_data)
 
             print(f"  ✅ Created: {output}")
-            print(f"  ℹ️  Standardized contacts: Jenny Fox (Task Mgr), Simon Lile (Requisitioner), Greg Pratt (POC)")
+            print(f"  ℹ️  Standardized contacts come from the office defaults")
             print(f"  ℹ️  Requirement type: {requirement_type}")
             print(f"  ℹ️  ITIA Number: {self.data.get('itia_number', 'Not set')}")
             print(f"  ℹ️  FISMA ID: {self.data.get('fisma_id', 'Not set')}")
@@ -1841,7 +1841,7 @@ Template: input/NOAALink_Worksheet_Form_Template.pdf
 def main():
     if len(sys.argv) < 2:
         print("Usage: python3 fill-noaa-forms.py <REQUISITION_NUMBER>")
-        print("Example: python3 fill-noaa-forms.py 1305M325F0073")
+        print("Example: python3 fill-noaa-forms.py PR-2026-001")
         sys.exit(1)
 
     req_num = sys.argv[1]
