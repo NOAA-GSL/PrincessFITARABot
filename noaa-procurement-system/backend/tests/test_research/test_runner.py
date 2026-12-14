@@ -133,7 +133,7 @@ async def test_nothing_found_is_done_with_a_note(tmp_path: Path, fake_provider) 
     assert line.research_note == "No independent pricing found"
     assert line.sources == []
     assert line.research_search_suggestions is None
-    assert len(fake_provider.prompts) == 2
+    assert len(fake_provider.prompts) == 3
 
 
 async def test_nothing_found_logs_the_length_of_the_reply_and_not_its_text(
@@ -418,8 +418,8 @@ async def test_a_failure_for_an_item_edited_mid_run_is_not_reported(
 
     line = _line(tmp_path, "l1")
     # The old item was searched once and failed; the new item failed once,
-    # was tried again and found nothing.
-    assert [("Tower server" in p) for p in prompts] == [False, True, True]
+    # and was tried twice more and found nothing.
+    assert [("Tower server" in p) for p in prompts] == [False, True, True, True]
     assert (line.research_status, line.research_note) == ("done", "No independent pricing found")
 
 
@@ -598,8 +598,8 @@ async def test_queued_lines_do_not_go_stale_while_they_wait(
 
     async def search(prompt: str) -> SearchResult:
         # Every search takes a minute and a half and each line is searched
-        # twice, so ten lines take far longer than the five minutes after which
-        # a silent run is given up for lost.
+        # three times, so ten lines take far longer than the five minutes after
+        # which a silent run is given up for lost.
         clock[0] += timedelta(seconds=90)
         estimate = store.load(tmp_path, "PR-1")
         assert estimate is not None
@@ -612,7 +612,7 @@ async def test_queued_lines_do_not_go_stale_while_they_wait(
 
     await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
-    assert clock[0] - datetime(2026, 10, 2, 12, 0, tzinfo=UTC) == timedelta(minutes=30)
+    assert clock[0] - datetime(2026, 10, 2, 12, 0, tzinfo=UTC) == timedelta(minutes=45)
     assert stale == []
     estimate = store.load(tmp_path, "PR-1")
     assert estimate is not None
@@ -668,7 +668,7 @@ async def test_the_store_is_never_used_on_the_event_loop(
 
     assert on_the_loop == []
     assert _line(tmp_path, "l1").research_status == "done"
-    assert len(fake_provider.prompts) == (1 if found else 2)
+    assert len(fake_provider.prompts) == (1 if found else 3)
 
 
 async def test_a_run_cannot_finish_a_line_that_was_reset_meanwhile(
@@ -751,11 +751,11 @@ async def test_a_failure_is_searched_once_more(
     assert [s.unit_price for s in _line(tmp_path, "l1").sources] == [100.0]
 
 
-async def test_two_misses_are_reported_as_nothing_found(
+async def test_three_misses_are_reported_as_nothing_found(
     tmp_path: Path, fake_provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prompts = _replies_in_turn(
-        fake_provider, monkeypatch, [SearchResult(text=NOTHING), SearchResult(text=NOTHING)]
+        fake_provider, monkeypatch, [SearchResult(text=NOTHING)] * 3
     )
     _save(tmp_path, [EstimateLine(id="l1", description="Rack server")])
     started = _start(tmp_path)
@@ -763,7 +763,7 @@ async def test_two_misses_are_reported_as_nothing_found(
     await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
-    assert len(prompts) == 2
+    assert len(prompts) == 3
     assert (line.research_status, line.research_note) == ("done", "No independent pricing found")
 
 
@@ -797,9 +797,9 @@ async def test_the_run_shows_it_is_alive_between_attempts(
 
     await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
-    # The second attempt starts from a fresh mark: 200 s after the first.
-    first, second = (datetime.fromisoformat(s) for s in seen if s)
-    assert second - first == timedelta(seconds=200)
+    # Each later attempt starts from a fresh mark: 200 s after the one before.
+    first, second, third = (datetime.fromisoformat(s) for s in seen if s)
+    assert (second - first, third - second) == (timedelta(seconds=200), timedelta(seconds=200))
 
 
 async def test_a_line_taken_by_a_newer_run_between_attempts_is_left_to_it(
@@ -868,8 +868,8 @@ async def test_an_item_edited_during_the_first_attempt_is_not_searched_again_as_
     await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
 
     line = _line(tmp_path, "l1")
-    # The old item once; then the new item, twice because nothing was found.
-    assert [("Tower server" in p) for p in prompts] == [False, True, True]
+    # The old item once; then the new item, three times because nothing was found.
+    assert [("Tower server" in p) for p in prompts] == [False, True, True, True]
     assert (line.research_status, line.research_note) == ("done", "No independent pricing found")
 
 
@@ -984,3 +984,44 @@ def test_a_quote_priced_line_is_researched_only_when_forced(tmp_path: Path) -> N
     )])
     assert _start(tmp_path) == []
     assert _start(tmp_path, force=True) == ["l1"]
+
+
+# --- an item that is only described -----------------------------------------
+
+def _naming_reply(product: str, domain: str = "cleartub.com", price: float = 478.0) -> SearchResult:
+    """One sentence that names the product it prices, attributed by the search to a page on ``domain``."""
+    sentence = f"{domain} lists {product} at ${price:.2f} per unit."
+    return SearchResult(text=sentence, citations=[SearchCitation(domain=domain, uri=None)],
+                        supports=[SearchSupport(text=sentence, citation_indices=[0])])
+
+
+async def test_a_described_item_is_priced_by_a_named_product_which_is_kept(tmp_path: Path, fake_provider) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Hot tub hammock")])
+    fake_provider.replies["Hot tub hammock"] = _naming_reply("the Zero Gravity Spa Hammock")
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert line.research_status == "done"
+    assert [(s.name, s.unit_price, s.priced_product) for s in line.sources] == [
+        ("cleartub.com", 478.0, "Zero Gravity Spa Hammock")]
+    # The form that names the product is the one asked for.
+    assert "lists <product name> at" in fake_provider.prompts[0]
+
+
+@pytest.mark.parametrize("given", [{"part_number": "ZG-150"}, {"manufacturer": "Cleartub"}])
+async def test_a_named_product_is_not_a_price_of_an_item_with_a_make_or_part_number(
+    tmp_path: Path, fake_provider, given: dict[str, str]
+) -> None:
+    _save(tmp_path, [EstimateLine(id="l1", description="Hot tub hammock", **given)])
+    fake_provider.replies["Hot tub hammock"] = _naming_reply("Another Hammock")
+    started = _start(tmp_path)
+
+    await runner.run(tmp_path, "PR-1", started, RUN, fake_provider, CONTEXT)
+
+    line = _line(tmp_path, "l1")
+    assert line.sources == []
+    assert (line.research_status, line.research_note) == ("failed", "The research reply could not be read")
+    assert "lists it at" in fake_provider.prompts[0]
+    assert len(fake_provider.prompts) == runner.SEARCH_ATTEMPTS == 3

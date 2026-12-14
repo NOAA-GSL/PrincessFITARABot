@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from app.api.routes import packages as packages_route
 from app.config import get_settings
 from app.estimates import store as estimate_store
-from app.llm.base import SearchResult
+from app.llm.base import SearchCitation, SearchResult, SearchSupport
 from app.main import app
 from app.models.estimate import Estimate, EstimateLine, PriceSource
 from app.models.package import PackageGenerateRequest
@@ -685,6 +685,29 @@ async def test_no_source_priced_every_item(ready_to_run: Path, preparing: FakeAg
     assert outcomes(prep)["vendor"] == "no_answer"
     # Every item has a price, so the forms are made all the same.
     assert outcomes(prep)["forms"] == "ok"
+
+
+async def test_a_described_item_priced_by_a_chosen_product_says_so_in_a_note_and_the_statement(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    preparing.json_replies[itemise.ITEMISE_TASK] = json.dumps({"items": [{"description": "Hot tub hammock"}]})
+    preparing.json_replies[reading.READ_TASK] = json.dumps(NOT_IT)
+    mandatory_replies(preparing)
+    sentence = "Cleartub lists the Zero Gravity Spa Hammock at $478.00 per unit."
+    preparing.replies["Hot tub hammock"] = SearchResult(
+        text=sentence, citations=[SearchCitation(domain="cleartub.com", uri=None)],
+        supports=[SearchSupport(text=sentence, citation_indices=[0])])
+    prep = await run(ready_to_run)
+    answers = prep.result["answers"]
+    assert answers["price_sources"] == [
+        {"source": "Cleartub (cleartub.com)", "type": "Open market", "price": "478.00",
+         "link": "https://cleartub.com/", "chosen": "Yes"}]
+    assert estimate_store.load(ready_to_run, REF).lines[0].sources[0].priced_product == "Zero Gravity Spa Hammock"
+    note = vendor.fitted_note(*_rows(ready_to_run))
+    assert note is not None and 'Cleartub (cleartub.com): "Zero Gravity Spa Hammock"' in note
+    assert note in notes(prep)
+    assert ("The price at Cleartub (cleartub.com) is of a product the price research chose to fit the item's "
+            "description, which gives no manufacturer or part number; check that it is the item wanted."
+            ) in answers["price_reasonable"]
 
 
 def _rows(output_dir: Path) -> tuple[list[vendor.PriceRow], list[EstimateLine]]:

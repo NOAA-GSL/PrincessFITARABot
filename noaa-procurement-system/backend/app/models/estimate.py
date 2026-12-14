@@ -86,6 +86,11 @@ class PriceSource(PriceSourceInput):
     refuse_unstorable_text: ClassVar[bool] = False
     id: str
     found_by: Literal["user", "agent"] = "user"
+    # The product the price is of, as the research named it, when the item was described
+    # without a manufacturer or a part number and the research chose a product to fit the
+    # description. Nothing confirms that it is the item wanted. None for a price of the item
+    # itself, and for a source a person entered.
+    priced_product: str | None = None
 
 
 class EstimateLineCreate(TextBody):

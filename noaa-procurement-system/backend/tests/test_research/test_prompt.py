@@ -1,8 +1,16 @@
 """Tests for the per-line research prompt."""
+import pytest
+
 from app.llm.base import SearchCitation, SearchResult, SearchSupport
 from app.models.estimate import EstimateLine
 from app.research.findings import ResearchContext, build_sources
-from app.research.prompt import ITEM_END, ITEM_START, SENTENCE_FORM, build_prompt
+from app.research.prompt import (
+    ITEM_END,
+    ITEM_START,
+    NAMING_SENTENCE_FORM,
+    SENTENCE_FORM,
+    build_prompt,
+)
 
 
 def test_prompt_names_the_item_and_the_rules() -> None:
@@ -92,6 +100,11 @@ def test_a_vendor_name_cannot_add_lines_to_the_prompt() -> None:
 
 
 def _prompt() -> str:
+    return build_prompt(EstimateLine(id="l1", description="Rack server", part_number="RS-900"), ResearchContext())
+
+
+def _described_prompt() -> str:
+    """The prompt for an item that is only described: no manufacturer, no part number."""
     return build_prompt(EstimateLine(id="l1", description="Rack server"), ResearchContext())
 
 
@@ -163,3 +176,37 @@ def test_item_text_cannot_hide_a_marker_or_carry_what_cannot_be_seen() -> None:
     assert "Part number: RS-900 ITEM\n" in prompt
     assert "Manufacturer: ITEM Acme\n" in prompt
     assert "The quoting vendor is ITEM Reseller." in prompt
+
+
+# --- an item that is only described -----------------------------------------
+
+def test_a_described_item_is_asked_for_by_products_that_fit_and_their_names() -> None:
+    prompt = _described_prompt()
+    assert NAMING_SENTENCE_FORM == "<Site name> lists <product name> at $<unit price in US dollars> per unit."
+    assert NAMING_SENTENCE_FORM in prompt
+    assert SENTENCE_FORM not in prompt
+    # "This exact item" names no one product when there is no make and no part number.
+    assert "exact item" not in prompt.lower()
+    assert "fit the whole\ndescription" in prompt
+    assert "Name the product as the page names it" in prompt
+    assert "No reliable price found." in prompt
+    assert "At most 3 sources, each from a different website" in prompt
+    for text in ("new", "refurbished", "used", "open-box", "accessory", "replacement part", "bundle"):
+        assert text in prompt.lower()
+    order = [prompt.index(text) for text in ("GSA Advantage", "manufacturer's", "commercial catalogs")]
+    assert order == sorted(order)
+    # The item is fenced off as data all the same.
+    assert ITEM_START + "\nDescription: Rack server\n" + ITEM_END in prompt
+
+
+@pytest.mark.parametrize("given", [{"part_number": "RS-900"}, {"manufacturer": "Acme Systems"}])
+def test_an_item_with_a_make_or_a_part_number_is_asked_for_exactly(given: dict[str, str]) -> None:
+    prompt = build_prompt(EstimateLine(id="l1", description="Rack server", **given), ResearchContext())
+    assert SENTENCE_FORM in prompt
+    assert NAMING_SENTENCE_FORM not in prompt
+    assert "exact item" in prompt
+
+
+def test_blank_make_and_part_number_are_none() -> None:
+    line = EstimateLine(id="l1", description="Rack server", part_number="  ", manufacturer="")
+    assert NAMING_SENTENCE_FORM in build_prompt(line, ResearchContext())
