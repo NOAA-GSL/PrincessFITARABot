@@ -21,7 +21,7 @@ from app.estimates import store
 from app.estimates.quote_data import load_quote_extracted
 from app.llm.base import LLMProvider
 from app.models.estimate import Estimate, EstimateLine, PriceSource, ResearchStatus
-from app.research.findings import ResearchContext, UnreadableReply, build_sources
+from app.research.findings import ResearchContext, UnreadableReply, build_sources, described_only
 from app.research.prompt import build_prompt
 
 logger = logging.getLogger(__name__)
@@ -34,9 +34,11 @@ NOTHING_FOUND = "No independent pricing found"
 NOTHING_NEW = "Searched again and found nothing new"
 TIMED_OUT = "Research timed out"
 # A miss is often the model's variance, not the market's, so a line is
-# searched this many times before the miss is reported. A timeout is not: it
-# is the provider's problem, and another wait would only double it.
-SEARCH_ATTEMPTS = 2
+# searched this many times before the miss is reported: the same search of
+# one item has found a price on one try and nothing, or a reply that could
+# not be read, on the next. A timeout is not searched again: it is the
+# provider's problem, and another wait would only double it.
+SEARCH_ATTEMPTS = 3
 
 
 class _Skip(Exception):
@@ -268,7 +270,7 @@ async def _search(line: EstimateLine, provider: LLMProvider, context: ResearchCo
             provider.search(build_prompt(line, context)), LINE_TIMEOUT_SECONDS
         )
         # build_sources may look up a redirect over HTTP; keep it off the loop.
-        sources = await asyncio.to_thread(build_sources, result, context, line=line)
+        sources = await asyncio.to_thread(build_sources, result, context, line=line, naming=described_only(line))
         if not sources:
             # Its length only: the reply is a model's text, and can echo the
             # item or a page it read. A reply of some length that gave no

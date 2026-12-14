@@ -213,6 +213,9 @@ export interface PriceSourceInput {
 export interface PriceSource extends PriceSourceInput {
   id: string;
   found_by: 'user' | 'agent';
+  // The product the price is of, when the item gives no manufacturer or part
+  // number and the research chose a product to fit its description.
+  priced_product?: string | null;
 }
 
 export interface EstimateLineInput {

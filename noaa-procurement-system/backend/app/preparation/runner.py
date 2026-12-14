@@ -898,6 +898,7 @@ def _apply_prices(run: _Run, lines: list[EstimateLine], rows: list[vendor.PriceR
     run.answers["items"] = [vendor.item_answer(line) for line in lines]
     partial = sum(1 for row in rows if row.partial(lines))
     run.note(_fits(vendor.partial_note(rows, lines), MANY_PARTIAL.format(count=partial)))
+    run.note(_fits(vendor.fitted_note(rows, lines), vendor.fitted_note(rows, lines, named=False)))
     disagree = vendor.disagreements(rows)
     run.note(_fits(vendor.disagreement_note(disagree), vendor.disagreement_note(disagree, named=False)))
     shown = rows[:MAX_ROWS]

@@ -71,6 +71,9 @@ class EvidenceRow:
     rule_key: str | None = None
     # How many of the items that check itself priced here.
     check_priced: int = 0
+    # How many of the items are priced here by a product the research chose to fit a
+    # description that gives no manufacturer or part number (PriceRow.fitted).
+    fitted: int = 0
 
     @property
     def by_check(self) -> bool:
@@ -139,6 +142,7 @@ def evidence_from(rows: list[PriceRow], lines: list[EstimateLine], mandatory_sen
             len(lines),
             row.rule_key,
             row.check_priced(lines),
+            row.fitted(lines),
         ))
     sentences = (clean(sentence, MAX_STATEMENT, normalise=False) for sentence in mandatory_sentences)
     return Evidence(
@@ -316,6 +320,26 @@ def _lower_elsewhere(compared: list[EvidenceRow], no_website: list[EvidenceRow])
     return f"A lower price, {_dollars(min(lower))}, came from a source with no website; check it."
 
 
+def _fitted(evidence: Evidence, named: bool) -> str | None:
+    """What is said of prices that are of products the research chose to fit a description, or None.
+
+    Such a price is not known to be the item's: the statement says so
+    beside the count of sources and the suggestion, which count it.
+    """
+    rows = [row for row in evidence.rows if row.fitted]
+    if not rows:
+        return None
+    why = "which gives no manufacturer or part number"
+    if len(rows) == 1 and evidence.items == 1:
+        where = f"The price at {rows[0].source}" if named else "One price"
+        return (f"{where} is of a product the price research chose to fit the item's description, {why}; "
+                "check that it is the item wanted.")
+    count = sum(row.fitted for row in rows)
+    at = "one source" if len(rows) == 1 else f"{len(rows)} sources"
+    return (f"{count} of the prices, at {at}, are of products the price research chose to fit a description "
+            f"{why}; they may be of different products, and each should be checked against the item wanted.")
+
+
 def write(evidence: Evidence, *, named: bool = True) -> str | None:
     """The statement, or None with no price. Not limited in length: see ``statement``.
 
@@ -372,6 +396,9 @@ def write(evidence: Evidence, *, named: bool = True) -> str | None:
         lower = _lower_elsewhere(compared, no_website)
         if lower:
             parts.append(lower)
+    fitted = _fitted(evidence, named)
+    if fitted:
+        parts.append(fitted)
     parts.extend(_reconciled(evidence, named))
     disagreement = disagreement_note(list(evidence.disagreements), named=named)
     if disagreement:

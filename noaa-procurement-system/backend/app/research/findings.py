@@ -49,6 +49,15 @@ _SENTENCE = re.compile(
     r"(?P<site>[^$]+?)\s+lists it at\s+(?P<price>\$\s?[0-9][0-9,]*(?:\.[0-9]+)?)\s+per unit\.?",
     re.IGNORECASE,
 )
+# "<Site name> lists <product name> at $<price> per unit.": the form asked for when the item is
+# only described (described_only). The product is what the price is of; "it" is the item.
+_NAMING_SENTENCE = re.compile(
+    r"(?P<site>[^$]+?)\s+lists\s+(?P<product>[^$]+?)\s+at\s+(?P<price>\$\s?[0-9][0-9,]*(?:\.[0-9]+)?)\s+per unit\.?",
+    re.IGNORECASE,
+)
+# What a model puts around a product's name that is no part of it.
+_ARTICLE = re.compile(r"^the\s+", re.IGNORECASE)
+_QUOTES = "\"'\u201c\u201d\u2018\u2019"
 _LIST_MARKER = re.compile(r"^(?:[-*\u2022]|[0-9]+[.)])\s+")
 
 
@@ -64,6 +73,17 @@ class ResearchContext:
     vendor_names: list[str] = field(default_factory=list)
 
 
+def described_only(line: EstimateLine) -> bool:
+    """Whether the item is only described: it names no manufacturer and no part number.
+
+    There is then no one product that is "the exact item", and a search held
+    to that finds nothing more often than not. The research is asked for a
+    product that fits the description instead, and each price says which
+    product it is of (PriceSource.priced_product).
+    """
+    return not (line.part_number or "").strip() and not (line.manufacturer or "").strip()
+
+
 @dataclass
 class _Sentence:
     """One price the model reported."""
@@ -72,6 +92,8 @@ class _Sentence:
     site: str
     # The price as written, "$" included: "$1,095.00".
     price: str
+    # The product the sentence names as priced, or "" when it says "it".
+    product: str = ""
 
 
 @dataclass
@@ -189,11 +211,13 @@ def _is_vendor(vendor_name: str, source_name: str, domain: str) -> bool:
     return bool(first) and first[0] in [*_site_labels(domain), *_words(source_name)[:1]]
 
 
-def _price_sentences(text: str) -> list[_Sentence]:
+def _price_sentences(text: str, naming: bool = False) -> list[_Sentence]:
     """The price sentences in a reply, one per line, in order.
 
     Other lines are ignored. A reply with none is unreadable unless it is
-    empty or says that nothing was found.
+    empty or says that nothing was found. With ``naming`` a sentence that
+    names the product it prices is one too; without it such a sentence is
+    not, since the price it gives is of something other than the item.
     """
     sentences: list[_Sentence] = []
     for raw in text.splitlines():
@@ -201,9 +225,22 @@ def _price_sentences(text: str) -> list[_Sentence]:
         match = _SENTENCE.fullmatch(line)
         if match:
             sentences.append(_Sentence(line, match["site"].strip(), match["price"]))
+        elif naming and (match := _NAMING_SENTENCE.fullmatch(line)):
+            sentences.append(_Sentence(line, match["site"].strip(), match["price"], match["product"].strip()))
     if not sentences and text.strip() and _NOTHING_FOUND not in text.lower():
         raise UnreadableReply("no price sentence in the reply")
     return sentences
+
+
+def _product(named: str) -> str | None:
+    """The product a sentence names as priced, as it is kept: no leading "the", no quotation marks around it.
+
+    None when the sentence names none, or says "it": the price is then the item's.
+    """
+    name = _ARTICLE.sub("", named.strip()).strip(_QUOTES + " ")
+    if name.lower() in ("", "it"):
+        return None
+    return clean(name, MAX_NAME_LENGTH, normalise=False) or None
 
 
 def _amount(price: str) -> float:
@@ -297,6 +334,7 @@ def build_sources(
     today: date | None = None,
     single_site: bool = False,
     named_only: bool = False,
+    naming: bool = False,
 ) -> list[PriceSource]:
     """Validated agent-found sources for ``line`` from one search reply, in reply order.
 
@@ -307,11 +345,15 @@ def build_sources(
     ``named_only`` leaves out a price whose sentence names nobody that can be
     seen, instead of keeping it under its site: for a caller that goes by
     whose price the model says it is, to whom the site is not a name.
+
+    ``naming`` reads a sentence that names the product it prices, and keeps
+    the product on the source (PriceSource.priced_product): for an item that
+    is only described (described_only), whose prompt asks for that form.
     """
     as_of_date = (today or datetime.now().astimezone().date()).isoformat()
     sources: list[PriceSource] = []
     seen: list[str] = []
-    for sentence in _price_sentences(result.text)[:MAX_SENTENCES]:
+    for sentence in _price_sentences(result.text, naming)[:MAX_SENTENCES]:
         if len(sources) == MAX_SOURCES:
             break
         site = _cited_site(sentence, result, single_site)
@@ -335,6 +377,8 @@ def build_sources(
                 reference=_front_page(site.citation),
                 unit_price=_amount(sentence.price),
                 as_of_date=as_of_date,
+                # The model's text, stored and shown: cleaned as the name is.
+                priced_product=_product(sentence.product),
             )
         except ValidationError as e:
             # A price that is none, or no name and no site to know the source by. By the

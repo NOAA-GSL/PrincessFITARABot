@@ -713,3 +713,57 @@ async def test_a_statement_exactly_as_long_as_the_field_is_given_and_one_charact
     assert len(reasonable.write(evidence)) == reasonable.MAX_STATEMENT + 1
     # Nothing in it can be counted instead of named, and it is not cut.
     assert await reasonable.statement(None, evidence) == (None, NO_ANSWER)
+
+
+# --- prices of products the research chose to fit a description -------------
+
+def _fitted(name: str, url: str, price: float, product: str) -> PriceSource:
+    source = _src(name, url, price)
+    source.priced_product = product
+    return source
+
+
+FITS = "is of a product the price research chose to fit the item's description, which gives no manufacturer or part number"
+
+
+def test_a_price_of_a_chosen_product_is_said_to_be_one() -> None:
+    lines = [EstimateLine(id="l1", description="Hot tub hammock", sources=[
+        _fitted("Cleartub", "https://cleartub.com/p/1", 478.0, "Zero Gravity Spa Hammock"),
+        _src("eBay", "https://ebay.com/itm/1", 299.0)])]
+    assert _written(lines) == (
+        "2 sources with a website priced the item, from $299.00 to $478.00. "
+        "eBay (ebay.com) at $299.00 is suggested because it is the lowest price among the sources with a website "
+        "that priced the item. "
+        f"The price at Cleartub (cleartub.com) {FITS}; check that it is the item wanted.")
+
+
+def test_the_only_source_being_of_a_chosen_product_is_said_beside_its_suggestion() -> None:
+    lines = [EstimateLine(id="l1", description="Hot tub hammock", sources=[
+        _fitted("Cleartub", "https://cleartub.com/p/1", 478.0, "Zero Gravity Spa Hammock")])]
+    rows = vendor.build_rows(lines, [])
+    vendor.choose(rows, lines)
+    evidence = reasonable.evidence_from(rows, lines, [])
+    assert reasonable.write(evidence) == (
+        "One source with a website priced the item: Cleartub (cleartub.com), $478.00. "
+        "Cleartub (cleartub.com) is suggested because it is the only source with a website that priced the item. "
+        f"The price at Cleartub (cleartub.com) {FITS}; check that it is the item wanted.")
+    # Counted, not named, when the statement must be short.
+    assert reasonable.write(evidence, named=False).endswith(f"One price {FITS}; check that it is the item wanted.")
+
+
+def test_several_prices_of_chosen_products_are_counted() -> None:
+    lines = _two_items(
+        [_fitted("Cleartub", "https://cleartub.com/p/1", 478.0, "Zero Gravity Spa Hammock"),
+         _fitted("eBay", "https://ebay.com/itm/1", 299.0, "Hydro Hammock")],
+        [_fitted("Cleartub", "https://cleartub.com/p/2", 2.5, "Label Rolls 12 Pack")])
+    text = _written(lines)
+    assert text is not None and (
+        "3 of the prices, at 2 sources, are of products the price research chose to fit a description which gives "
+        "no manufacturer or part number; they may be of different products, and each should be checked against "
+        "the item wanted.") in text
+
+
+def test_nothing_is_said_of_chosen_products_when_there_are_none() -> None:
+    text = _written([EstimateLine(id="l1", description="Thermal label printer", sources=[
+        _src("CDW-G", "https://cdwg.com/", 412.5)])])
+    assert text is not None and "chose to fit" not in text

@@ -335,6 +335,10 @@ class PriceRow:
     conflicts: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
     # What each of ``other_pages`` showed: (line id, the price, the page).
     noted: list[tuple[str, Decimal, str]] = field(default_factory=list, repr=False)
+    # Line id -> the product the price used for the item is of, where the research chose a
+    # product to fit an item described without a manufacturer or part number
+    # (PriceSource.priced_product). An item whose price here is its own is not in it.
+    products: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.site is None:
@@ -350,10 +354,16 @@ class PriceRow:
         self.noted.append((line_id, price, page))
         self.other_pages.append(page)
 
-    def add(self, line_id: str, unit_price: float, page: str = "") -> None:
-        """Take a price for an item, found on ``page``: the first one is kept, a different later one is noted."""
+    def add(self, line_id: str, unit_price: float, page: str = "", product: str = "") -> None:
+        """Take a price for an item, found on ``page``: the first one is kept, a different later one is noted.
+
+        ``product`` is the product the price is of, when the research chose
+        one to fit the item's description; it is kept with the price used.
+        """
         if line_id not in self.unit_prices:
             self.pages[line_id] = page
+            if product:
+                self.products[line_id] = product
         kept = _amount(self.unit_prices.setdefault(line_id, unit_price))
         other = _amount(unit_price)
         if kept is not None and other is not None and kept != other:
@@ -367,7 +377,7 @@ class PriceRow:
         other price, and its page is not another price's.
         """
         for line_id, unit_price in other.unit_prices.items():
-            self.add(line_id, unit_price, other.pages.get(line_id, ""))
+            self.add(line_id, unit_price, other.pages.get(line_id, ""), other.products.get(line_id, ""))
         for line_id, _, price in other.conflicts:
             used = _amount(self.unit_prices.get(line_id))
             if used is not None and price != used:
@@ -407,6 +417,8 @@ class PriceRow:
         self.noted = [(line, price, page) for line, price, page in self.noted if line != line_id or price != found]
         self.other_pages = [page for _, _, page in self.noted]
         self.checked[line_id] = self.unit_prices[line_id] = unit_price
+        # The check's price is of the item on the mandatory source, not of a product the research chose.
+        self.products.pop(line_id, None)
 
     def check_priced(self, lines: list[EstimateLine]) -> int:
         """How many of the items the mandatory-source check itself priced here."""
@@ -439,6 +451,10 @@ class PriceRow:
     def complete(self, lines: list[EstimateLine]) -> bool:
         """Whether this source gave a price for every item."""
         return bool(lines) and self.priced(lines) == len(lines)
+
+    def fitted(self, lines: list[EstimateLine]) -> int:
+        """How many of the items are priced here by a product the research chose to fit their description."""
+        return sum(line.id in self.products and _amount(self.unit_prices.get(line.id)) is not None for line in lines)
 
     def partial(self, lines: list[EstimateLine]) -> bool:
         """Whether this source priced some of the items and not all: its price is not the purchase's."""
@@ -568,7 +584,7 @@ def build_rows(lines: list[EstimateLine], findings: list[MandatoryFinding]) -> l
             row = by_key[key] = PriceRow(key, "", type_label(source.source_type), link,
                                          name=plain_name(source.name), site=home)
             rows.append(row)
-        row.add(line.id, source.unit_price, link)
+        row.add(line.id, source.unit_price, link, plain_name(source.priced_product or ""))
     by_rule: dict[str, list[tuple[MandatoryRule, MandatoryFinding, str]]] = {}
     for kept in _kept_findings(lines, findings):
         by_rule.setdefault(kept[0].key, []).append(kept)
@@ -689,6 +705,34 @@ def partial_note(rows: list[PriceRow], lines: list[EstimateLine]) -> str | None:
         start = (f"{len(partial)} sources priced only some of the items, so their prices cover part of the "
                  "purchase and were")
     return f"{start} not compared with the others: {'; '.join(said)}."
+
+
+FITTED_START = ("The price research priced products chosen to fit the description, which gives no manufacturer "
+                "or part number")
+FITTED_END = "Check that each is the item wanted before using its price."
+
+
+def fitted_note(rows: list[PriceRow], lines: list[EstimateLine], *, named: bool = True) -> str | None:
+    """One sentence for a note flag saying which prices are of products the research chose, or None.
+
+    ``named=False`` counts them instead of naming the sources and products.
+    With more than one item each is said with its number, counted from the
+    top of the list of items.
+    """
+    numbers = {line.id: number for number, line in enumerate(lines, start=1)}
+    found = [(row, line_id, product) for row in rows for line_id, product in row.products.items()
+             if line_id in numbers and _amount(row.unit_prices.get(line_id)) is not None]
+    if not found:
+        return None
+    if not named:
+        return f"{FITTED_START}: {len(found)} of the prices found. {FITTED_END}"
+    said = []
+    for row, line_id, product in found[:_MAX_LISTED]:
+        item = f"item {numbers[line_id]}, " if len(lines) > 1 else ""
+        said.append(f'{item}{row.source}: "{product}"')
+    if len(found) > _MAX_LISTED:
+        said.append(f"and {len(found) - _MAX_LISTED} more")
+    return f"{FITTED_START}: {'; '.join(said)}. {FITTED_END}"
 
 
 def website(link: object) -> str | None:

@@ -992,3 +992,71 @@ def test_a_site_on_both_lists_and_shopify_s_sites_are_each_handled_one_way() -> 
     for link in ("https://workshop.app/", "https://notstripe.com/", "https://target.com.example/",
                  "https://web.app/", "https://acme.web.app/"):
         assert vendor.third_party(link) is None, link
+
+
+# --- prices of products the research chose to fit a description -------------
+
+def _fitted(name: str, url: str, price: float, product: str) -> PriceSource:
+    source = _src(name, url, price)
+    source.priced_product = product
+    return source
+
+
+HAMMOCK = EstimateLine(id="l1", description="Hot tub hammock", sources=[
+    _fitted("Cleartub", "https://cleartub.com/p/1", 478.0, "Zero Gravity Spa Hammock, SWIM Series"),
+    _src("eBay", "https://ebay.com/itm/1", 299.0)])
+
+
+def test_a_row_knows_which_of_its_prices_are_of_a_chosen_product() -> None:
+    rows = vendor.build_rows([HAMMOCK], [])
+    # Kept plain, as a name is: it goes into a sentence.
+    assert [(r.source, r.products, r.fitted([HAMMOCK])) for r in rows] == [
+        ("Cleartub (cleartub.com)", {"l1": "Zero Gravity Spa Hammock SWIM Series"}, 1),
+        ("eBay (ebay.com)", {}, 0)]
+    # The row sent to the workflow app is as it was: it refuses a column it does not know.
+    assert vendor.answer_row(rows[0], [HAMMOCK]) == {
+        "source": "Cleartub (cleartub.com)", "type": "Open market", "price": "478.00",
+        "link": "https://cleartub.com/p/1", "chosen": ""}
+
+
+def test_the_note_names_the_source_and_the_product() -> None:
+    rows = vendor.build_rows([HAMMOCK], [])
+    assert vendor.fitted_note(rows, [HAMMOCK]) == (
+        "The price research priced products chosen to fit the description, which gives no manufacturer or part "
+        'number: Cleartub (cleartub.com): "Zero Gravity Spa Hammock SWIM Series". '
+        "Check that each is the item wanted before using its price.")
+    assert vendor.fitted_note(rows, [HAMMOCK], named=False) == (
+        "The price research priced products chosen to fit the description, which gives no manufacturer or part "
+        "number: 1 of the prices found. Check that each is the item wanted before using its price.")
+
+
+def test_the_note_says_which_item_when_there_are_several() -> None:
+    cable = EstimateLine(id="l2", description="USB-C cable", sources=[
+        _fitted("Cleartub", "https://cleartub.com/p/2", 9.0, "Braided USB-C Cable 6 ft")])
+    lines = [PRINTER, cable]
+    note = vendor.fitted_note(vendor.build_rows(lines, []), lines)
+    assert note is not None and 'item 2, Cleartub (cleartub.com): "Braided USB-C Cable 6 ft"' in note
+    assert "item 1" not in note
+
+
+def test_no_note_when_every_price_is_the_items_own() -> None:
+    assert vendor.fitted_note(vendor.build_rows([PRINTER, ROLLS], []), [PRINTER, ROLLS]) is None
+
+
+def test_the_first_price_kept_for_an_item_decides_whether_the_row_is_of_a_chosen_product() -> None:
+    row = vendor.PriceRow("site:cleartub.com", "Cleartub (cleartub.com)", vendor.OPEN_MARKET, "https://cleartub.com/")
+    row.add("l1", 478.0, "https://cleartub.com/p/1")
+    row.add("l1", 500.0, "https://cleartub.com/p/2", "Another Hammock")
+    assert row.products == {}
+    other = vendor.PriceRow("site:shop.cleartub.com", "", vendor.OPEN_MARKET, "https://shop.cleartub.com/")
+    other.add("l2", 9.0, "https://shop.cleartub.com/c", "Braided Cable")
+    row.take(other)
+    assert row.products == {"l2": "Braided Cable"}
+
+
+def test_a_price_of_the_mandatory_source_check_is_not_of_a_chosen_product() -> None:
+    line = EstimateLine(id="l1", description="Label printer", sources=[
+        _fitted("AbilityOne", "https://abilityone.gov/p/9", 400.0, "Some Label Printer")])
+    [row] = vendor.build_rows([line], [ABILITYONE])
+    assert (row.unit_prices, row.products, row.fitted([line])) == ({"l1": 395.0}, {}, 0)
+    assert vendor.fitted_note([row], [line]) is None

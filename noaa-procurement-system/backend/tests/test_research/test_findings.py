@@ -614,3 +614,89 @@ def test_a_fraction_and_a_superscript_in_a_site_name_stay_as_the_model_wrote_the
     [source] = build_sources(_result(("Half\u200b ½ Price m² Store", "$300.00", "halfprice.com")),
                              ResearchContext(), line=LINE, today=TODAY)
     assert source.name == "Half ½ Price m² Store"
+
+
+# --- a sentence that names the product it prices ----------------------------
+
+DESCRIBED = EstimateLine(id="l1", description="Hot tub hammock")
+
+
+def _naming(*found: tuple[str, str, str, str]) -> SearchResult:
+    """A reply of one fully attributed sentence per (site name, product, price, domain)."""
+    sentences = [f"{site} lists {product} at {price} per unit." for site, product, price, _ in found]
+    return SearchResult(
+        text="\n".join(sentences),
+        citations=[_cite(domain, n) for n, (*_, domain) in enumerate(found)],
+        supports=[SearchSupport(text, [n]) for n, text in enumerate(sentences)],
+    )
+
+
+def _build_naming(result: SearchResult) -> list:
+    return build_sources(result, ResearchContext(), line=DESCRIBED, today=TODAY, naming=True)
+
+
+def test_a_sentence_that_names_its_product_is_read_and_the_product_kept() -> None:
+    sources = _build_naming(_naming(
+        ("Cleartub.com", "Zero Gravity Spa Hammock, SWIM Series", "$478.00", "cleartub.com"),
+        ("eBay", "Portable Outdoor Camping Hiking Water Hydro HOT TUB Hammock", "$1,299", "ebay.com"),
+    ))
+    assert [(s.name, s.unit_price, s.priced_product, s.reference) for s in sources] == [
+        ("Cleartub.com", 478.0, "Zero Gravity Spa Hammock, SWIM Series", "https://cleartub.com/"),
+        ("eBay", 1299.0, "Portable Outdoor Camping Hiking Water Hydro HOT TUB Hammock", "https://ebay.com/"),
+    ]
+
+
+@pytest.mark.parametrize(("written", "kept"), [
+    ("the Hydro Hammock Watui", "Hydro Hammock Watui"),
+    ("The Watui", "Watui"),
+    ('the "Dell 27 4K UHD Monitor - S2721QS"', "Dell 27 4K UHD Monitor - S2721QS"),
+    ("\u201cHydro Hammock\u201d", "Hydro Hammock"),
+    ("Theragun Mini", "Theragun Mini"),
+])
+def test_the_product_is_kept_without_an_article_or_quotation_marks(written: str, kept: str) -> None:
+    [source] = _build_naming(_naming(("Fatherly.com", written, "$449", "fatherly.com")))
+    assert source.priced_product == kept
+
+
+def test_a_sentence_that_says_it_names_no_product() -> None:
+    [source] = _build_naming(_result(("eBay", "$299.00", "ebay.com")))
+    assert (source.name, source.unit_price, source.priced_product) == ("eBay", 299.0, None)
+
+
+def test_a_naming_sentence_is_no_price_sentence_unless_asked_for() -> None:
+    result = _naming(("Cleartub.com", "Zero Gravity Spa Hammock", "$478.00", "cleartub.com"))
+    # It prices something other than the item: for an item with a part number that is no price.
+    with pytest.raises(UnreadableReply):
+        _build(result)
+    assert [s.priced_product for s in _build_naming(result)] == ["Zero Gravity Spa Hammock"]
+
+
+def test_a_named_product_not_attributed_by_the_search_is_dropped_like_any_other() -> None:
+    result = _naming(("Cleartub.com", "Zero Gravity Spa Hammock", "$478.00", "cleartub.com"))
+    result.supports.clear()
+    assert _build_naming(result) == []
+
+
+def test_two_products_on_one_site_are_one_source_the_first() -> None:
+    sources = _build_naming(_naming(
+        ("Fatherly.com", "Hydro Hammock Watui", "$449", "fatherly.com"),
+        ("Fatherly.com", "Hydro Hammock Bula", "$619", "fatherly.com"),
+    ))
+    assert [(s.unit_price, s.priced_product) for s in sources] == [(449.0, "Hydro Hammock Watui")]
+
+
+def test_a_long_product_name_is_cut_and_an_unseen_one_is_none() -> None:
+    [long] = _build_naming(_naming(("eBay", "Hammock " * 40, "$299", "ebay.com")))
+    assert long.priced_product is not None and len(long.priced_product) <= findings.MAX_NAME_LENGTH
+    [unseen] = _build_naming(_naming(("eBay", "\u200b\u200b", "$299", "ebay.com")))
+    assert unseen.priced_product is None
+
+
+@pytest.mark.parametrize(("line", "only"), [
+    (EstimateLine(id="l1", description="Hot tub hammock"), True),
+    (EstimateLine(id="l1", description="Hot tub hammock", part_number=" ", manufacturer=""), True),
+    (EstimateLine(id="l1", description="Hot tub hammock", part_number="ZG-150"), False),
+    (EstimateLine(id="l1", description="Hot tub hammock", manufacturer="Cleartub"), False),
+])
+def test_an_item_is_only_described_when_it_gives_no_make_and_no_part_number(line: EstimateLine, only: bool) -> None:
+    assert findings.described_only(line) is only
