@@ -7,6 +7,12 @@ search did not tie to a page is dropped. The model's own web addresses are
 never used; it is not asked for any.
 
 This is a site-level check. Nothing opens the page to confirm the price on it.
+
+A price is kept only from a site that can sell the item: not from a school's
+site, not from a page whose address marks it as an article, a guide or a
+forum, and not when the sentence names one site and the search cites
+another. These are told by the address alone, so a page that writes about
+prices under a plain address is still kept.
 """
 import logging
 import re
@@ -59,6 +65,30 @@ _NAMING_SENTENCE = re.compile(
 _ARTICLE = re.compile(r"^the\s+", re.IGNORECASE)
 _QUOTES = "\"'\u201c\u201d\u2018\u2019"
 _LIST_MARKER = re.compile(r"^(?:[-*\u2022]|[0-9]+[.)])\s+")
+# Where a sentence of the model's own runs into the site's name ("I will use these two
+# sources.Tropicapp.io", "GSA Advantage: ABM Federal"): the end of a word of four letters or
+# more, then a capital. Not the full stop in "U.S. Plastic", "St. Louis" or "cdw.com".
+_RUN_IN = re.compile(r"(?<=[a-z]{4})[.!?:]\s*(?=[A-Z])")
+# Marks of emphasis a model puts around a name.
+_EMPHASIS = re.compile(r"[*_`]+")
+# Sites that sell nothing to the Government: a school's page says what its own people pay.
+_NOT_SELLERS = (".edu",)
+# A page that writes about what something costs is not where it is sold at that price. Such a
+# page is known by a part of its address: a folder of the site, or the label its host begins
+# with ("blog.example.com"). Whole parts only: "/blog/" is one, "/blogger-kit" is not.
+_ARTICLE_FOLDERS = frozenset({
+    "blog", "blogs", "glossary", "news", "article", "articles", "insights", "press", "review", "reviews",
+    "guide", "guides", "learn", "forum", "forums", "community", "wiki",
+})
+# Words in a page's own name that mark it as writing about a product's price ("slack-pricing-explained",
+# "slack-vs-teams"). Not on the maker's own site or a GSA one, whose "pricing" page is where the price is published.
+_ARTICLE_WORDS = frozenset({"pricing", "explained", "review", "reviews", "vs", "versus", "alternatives", "comparison"})
+_ARTICLE_HOSTS = frozenset({"blog", "blogs", "news", "forum", "forums", "community", "wiki", "help", "support", "docs"})
+# A name written as a web address ("Dell.com", "www.cdw.com"): it says which site the price is on.
+_WRITTEN_HOST = re.compile(
+    r"(?:https?://)?(?:www\.)?(?P<host>[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,})/?",
+    re.IGNORECASE,
+)
 
 
 class UnreadableReply(ValueError):
@@ -224,12 +254,57 @@ def _price_sentences(text: str, naming: bool = False) -> list[_Sentence]:
         line = _LIST_MARKER.sub("", raw.strip())
         match = _SENTENCE.fullmatch(line)
         if match:
-            sentences.append(_Sentence(line, match["site"].strip(), match["price"]))
+            sentences.append(_Sentence(line, _site_name(match["site"]), match["price"]))
         elif naming and (match := _NAMING_SENTENCE.fullmatch(line)):
-            sentences.append(_Sentence(line, match["site"].strip(), match["price"], match["product"].strip()))
+            sentences.append(_Sentence(line, _site_name(match["site"]), match["price"], match["product"].strip()))
     if not sentences and text.strip() and _NOTHING_FOUND not in text.lower():
         raise UnreadableReply("no price sentence in the reply")
     return sentences
+
+
+def _site_name(written: str) -> str:
+    """The site's name as a sentence gives it, without what the model wrote before it.
+
+    A model that prefaces its reply can run the preface into the first
+    sentence, or head a sentence with a label. What follows the last such
+    break is the name, when what stands before the break is more than one
+    word: a name is not cut at a full stop of its own ("Lenovo.Com").
+    """
+    name = _EMPHASIS.sub("", written).strip()
+    for found in reversed(list(_RUN_IN.finditer(name))):
+        if " " in name[:found.start()].strip() and name[found.end():].strip():
+            return name[found.end():].strip()
+    return name
+
+
+def sells(domain: str) -> bool:
+    """Whether a price on the site at ``domain`` can be a price the item is sold at to the Government."""
+    return not domain.endswith(_NOT_SELLERS)
+
+
+def is_article(url: object, *, own: bool = False) -> bool:
+    """Whether a page's address marks it as writing about the item (an article, a guide, a forum), not selling it.
+
+    By the address alone: nothing opens the page. An address that cannot
+    be read marks nothing. ``own`` says the site is the item's maker's or
+    a GSA one: there a page named for its "pricing" is the price list.
+    """
+    host = _web_host(url)
+    if host is None:
+        return False
+    if host.removeprefix("www.").split(".")[0] in _ARTICLE_HOSTS:
+        return True
+    parts = urlsplit(str(url)).path.lower().split("/")
+    # The last part is the page itself, unless the address ends in "/".
+    if any(folder in _ARTICLE_FOLDERS for folder in parts[:-1]):
+        return True
+    return not own and any(word in _ARTICLE_WORDS for part in parts for word in re.split(r"[^a-z0-9]+", part))
+
+
+def _written_site(name: str) -> str | None:
+    """The site a name is, when it is written as a web address ("Dell.com"); None for any other name."""
+    match = _WRITTEN_HOST.fullmatch(name.strip())
+    return match["host"].lower() if match else None
 
 
 def _product(named: str) -> str | None:
@@ -293,6 +368,13 @@ def _cited_site(sentence: _Sentence, result: SearchResult, single_site: bool = F
                     "not attributed to a page by the search", len(sentence.site))
         return None
     if len(sites) == 1:
+        written = _written_site(sentence.site)
+        if written is not None and not _same_site(written, sites[0].domain):
+            # The sentence says which site the price is on, and the search's page is on another:
+            # the page is where the price was read about, not where it is listed.
+            logger.info("Dropped a price from a site named in %d characters: "
+                        "it names a site other than the one the search attributes it to", len(sentence.site))
+            return None
         return sites[0]
     named = [site for site in sites if _names_site(sentence.site, site.domain)]
     if single_site or len(named) != 1:
@@ -359,6 +441,10 @@ def build_sources(
         site = _cited_site(sentence, result, single_site)
         if site is None:
             continue
+        if not sells(site.domain):
+            # By the kind of site only: the name is the model's text.
+            logger.info("Dropped a price from a site named in %d characters: the site does not sell", len(sentence.site))
+            continue
         if any(_is_vendor(vendor, sentence.site, site.domain) for vendor in context.vendor_names):
             continue
         if any(_same_site(site.domain, domain) for domain in seen):
@@ -388,6 +474,11 @@ def build_sources(
             continue
         # Looked up last: no request is made for a sentence that is dropped.
         source.reference = _reference(site)
+        own = source.source_type != SourceType.COMMERCIAL_CATALOG
+        if is_article(source.reference, own=own) or is_article(f"https://{site.domain}/", own=own):
+            logger.info("Dropped a price from a site named in %d characters: its page is an article, not a listing",
+                        len(sentence.site))
+            continue
         sources.append(source)
         seen.append(site.domain)
     return sources

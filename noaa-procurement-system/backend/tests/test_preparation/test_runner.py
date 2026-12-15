@@ -60,6 +60,9 @@ CARD_FORMS_IT = sorted([*CARD_FORMS, "fill_section_508"])
 ABILITYONE, UNICOR, CSP = (mandatory.RULES_BY_KEY[key] for key in ("abilityone", "unicor", "csp"))
 NO_PRICE_ON_UNICOR = mandatory.outcome_sentence("UNICOR", 1, 0)
 NO_PRICE_ON_ABILITYONE = mandatory.outcome_sentence("AbilityOne", 1, 0)
+# GSA Advantage counts as market research for every purchase that is not office supplies. A web search does not
+# see its listings, so it is not searched for: the requestor is sent there.
+GSA_ADVANTAGE_DIRECT = mandatory.not_searchable_sentence(mandatory.RULES_BY_KEY["gsa_advantage"])
 # CSP Enterprises is not searched for: for IT hardware the requestor is sent to its ordering portal.
 CSP_ON_ITS_PORTAL = mandatory.not_searchable_sentence(CSP)
 
@@ -75,7 +78,7 @@ def mandatory_replies(provider: FakeAgentProvider, **found: SearchResult | Excep
     Set before any item's needle: a mandatory-source prompt holds the item
     too, and the first needle that matches a prompt answers it.
     """
-    assert set(found) <= {"gsa_os4", "abilityone", "unicor"}, "CSP Enterprises is not searched for"
+    assert set(found) <= {"gsa_os4", "abilityone", "unicor"}, "CSP Enterprises and GSA Advantage are not searched for"
     for key, name in (("gsa_os4", "GSA OS4"), ("abilityone", "AbilityOne"), ("unicor", "UNICOR")):
         said = mandatory.RULES_BY_KEY[key].said
         provider.replies[f"Mandatory source to check: {name}"] = found.get(key, searched_and_found_nothing(said))
@@ -248,7 +251,8 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     statement = (
         "3 sources with a website priced the item, from $389.00 to $412.50. "
         "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
-        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). {unicor_sentence}"
+        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). {unicor_sentence} "
+        f"{GSA_ADVANTAGE_DIRECT}"
     )
     assert result["answers"] == {
         "purchase_kind": "Supplies", "is_it": "Yes", "sec508": "Yes", "is_property": "No", "extra_approvals": [],
@@ -278,7 +282,8 @@ async def test_everything_found(ready_to_run: Path, preparing: FakeAgentProvider
     # to its ordering portal, as the workflow app shows it, a note among the flags. The search for UNICOR
     # found no price, and that is said. AbilityOne is no vendor's registered name: nothing was asked of SAM.gov,
     # and of a mandatory source's own site nothing is said of Section 889 either.
-    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence}]
+    assert result["flags"] == [{"kind": "note", "text": CSP_ON_ITS_PORTAL}, {"kind": "note", "text": unicor_sentence},
+                               {"kind": "note", "text": GSA_ADVANTAGE_DIRECT}]
     assert outcomes(prep)["sec889"] == "skipped"
     assert "sec889" not in result["answers"]
     assert CSP_ON_ITS_PORTAL == (
@@ -533,6 +538,7 @@ async def test_nothing_found(ready_to_run: Path, preparing: FakeAgentProvider, f
         CSP_ON_ITS_PORTAL,
         "AbilityOne could not be confirmed either way by web search; check AbilityOne directly.",
         "UNICOR could not be confirmed either way by web search; check UNICOR directly.",
+        GSA_ADVANTAGE_DIRECT,
         runner.NO_STATEMENT, runner.NO_PACKAGE,
     ]
     assert not [text for text in notes(prep) if "does not list" in text or "found no price" in text]
@@ -577,13 +583,14 @@ async def test_some_steps_failing(ready_to_run: Path, preparing: FakeAgentProvid
         "price_reasonable": (
             "One source with a website priced the item: GSA Advantage (gsaadvantage.gov), $389.00. "
             "GSA Advantage (gsaadvantage.gov) is suggested because it is the only source with a website that "
-            f"priced the item, and it is a GSA source. {mandatory.not_read_sentence()} "
-            f"{NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}"),
+            f"priced the item, and it is a GSA source. "
+            f"{mandatory.not_read_sentence()} "
+            f"{NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR} {GSA_ADVANTAGE_DIRECT}"),
     }
     assert prep.result["reasons"] == {"purchase_kind": reading.NO_SERVICE_WORD_REASON,
                                       "third_party": runner.THIRD_PARTY_REASON}
     assert notes(prep) == [runner.ITEMS_GUESSED, runner.NOT_READ, mandatory.not_read_sentence(),
-                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR]
+                           NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR, GSA_ADVANTAGE_DIRECT]
     assert [(s.step, s.outcome) for s in prep.steps][:2] == [("itemise", "error:RuntimeError"), ("read", "no_answer")]
     # Not read and not settled, so the intake's IT answer stays unset and the package is the non-IT card set.
     assert read_intake(ready_to_run)["is_it_purchase"] is None
@@ -732,7 +739,7 @@ async def test_a_research_price_on_a_mandatory_sources_site_is_reconciled_with_w
         "UNICOR (unicor.gov) is suggested because it is the only source with a website that priced the item. "
         "The price research found a price on unicor.gov; the mandatory-source check of UNICOR did not find it, "
         "so unicor.gov is not treated as a mandatory source here. Check UNICOR directly. "
-        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
+        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR} {GSA_ADVANTAGE_DIRECT}")
 
 
 async def test_unicor_found_with_a_price_is_a_mandatory_source_like_the_others(
@@ -754,8 +761,8 @@ async def test_unicor_found_with_a_price_is_a_mandatory_source_like_the_others(
         "2 sources with a website priced the item, from $405.00 to $412.50. "
         "UNICOR (unicor.gov) at $405.00 is suggested because it is a mandatory source. "
         f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} "
-        "UNICOR lists the item with a price (checked by web search).")
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE]
+        f"UNICOR lists the item with a price (checked by web search). {GSA_ADVANTAGE_DIRECT}")
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, GSA_ADVANTAGE_DIRECT]
     assert {"title": "UNICOR (unicor.gov)", "url": "https://unicor.gov/"} in prep.result["sources"]
 
 
@@ -777,7 +784,8 @@ async def test_a_research_price_on_abilityone_s_site_is_not_its_check_finding_it
         "AbilityOne (abilityone.gov) is suggested because it is the only source with a website that "
         "priced the item. The price research found a price on abilityone.gov; the mandatory-source check of "
         "AbilityOne did not confirm it, so abilityone.gov is not treated as a mandatory source here. "
-        f"Check AbilityOne directly. {CSP_ON_ITS_PORTAL} {unclear} {NO_PRICE_ON_UNICOR}")
+        f"Check AbilityOne directly. {CSP_ON_ITS_PORTAL} {unclear} {NO_PRICE_ON_UNICOR} "
+        f"{GSA_ADVANTAGE_DIRECT}")
     assert "does not list" not in answers["price_reasonable"]
     assert "named AbilityOne" not in answers["price_reasonable"]
 
@@ -795,19 +803,19 @@ async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_li
     preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
     mandatory_replies(preparing)
     preparing.replies["Thermal label printer"] = grounded_reply(
-        ("CSP Enterprises", "cspenterprises.com", 250.0), ("CDW-G", "cdwg.com", 412.5))
+        ("CSP Enterprises", "cspenterprises.com", 350.0), ("CDW-G", "cdwg.com", 412.5))
     prep = await run(ready_to_run)
     answers = prep.result["answers"]
     assert answers["price_sources"] == [
-        {"source": "CSP Enterprises (cspenterprises.com)", "type": "Open market", "price": "250.00",
+        {"source": "CSP Enterprises (cspenterprises.com)", "type": "Open market", "price": "350.00",
          "link": "https://cspenterprises.com/", "chosen": "Yes"},
         {"source": "CDW-G (cdwg.com)", "type": "Open market", "price": "412.50",
          "link": "https://cdwg.com/", "chosen": ""}]
     assert answers["price_reasonable"] == (
-        "2 sources with a website priced the item, from $250.00 to $412.50. "
-        "CSP Enterprises (cspenterprises.com) at $250.00 is suggested because it is the lowest price among the "
+        "2 sources with a website priced the item, from $350.00 to $412.50. "
+        "CSP Enterprises (cspenterprises.com) at $350.00 is suggested because it is the lowest price among the "
         "sources with a website that priced the item. "
-        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR}")
+        f"{CSP_ON_ITS_PORTAL} {NO_PRICE_ON_ABILITYONE} {NO_PRICE_ON_UNICOR} {GSA_ADVANTAGE_DIRECT}")
     # The price on its website is suggested, and nothing after it says that CSP Enterprises was not searched for.
     assert "not searched" not in answers["price_reasonable"]
     assert "CSP Enterprises was not checked as a mandatory source: its prices for government buyers are on its " \
@@ -819,7 +827,7 @@ async def test_a_research_price_on_cspenterprises_com_is_a_price_on_a_website_li
                   "CSP Enterprises lists", "CSP Enterprises could not be confirmed", "CSP Enterprises was not found",
                   "CSP Enterprises could not be checked", "it is a mandatory source"):
         assert wrong not in said, wrong
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR,
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, NO_PRICE_ON_ABILITYONE, NO_PRICE_ON_UNICOR, GSA_ADVANTAGE_DIRECT,
                            runner.SEC889_NOT_READ.format(name="CSP Enterprises", why=runner.SEC889_WHY["no_key"])]
     assert not any("CSP" in prompt for prompt in preparing.prompts if mandatory.MANDATORY_TASK in prompt)
 
@@ -874,7 +882,7 @@ def _line(line_id: str, *sites: tuple[str, float], quantity: int = 1) -> Estimat
 
 
 def test_no_more_rows_than_the_workflow_app_takes_and_the_chosen_one_among_them(tmp_path: Path) -> None:
-    lines = [_line("a", *[(f"shop{n:02d}.example", 100.0 + n) for n in range(59)], ("zz-cheapest.example", 1.0))]
+    lines = [_line("a", *[(f"shop{n:02d}.example", 100.0 + n / 2) for n in range(59)], ("zz-cheapest.example", 99.0))]
     rows = vendor.build_rows(lines, [])
     chosen = vendor.choose(rows, lines)
     state = _hand_run(tmp_path)
@@ -909,7 +917,8 @@ def test_every_sentence_of_the_runner_is_shown_whole_by_the_workflow_app() -> No
                                  # they come to, with the longest names, is counted in test_sec889.
                                  legal="x" * vendor.MAX_NAME, uei="X" * 12, said="does not provide and does not use",
                                  until=", expiring 2027-03-01", what="provides", why="the agent ran out of time",
-                                 site="x" * vendor.MAX_NAME, day="2027-03-01",
+                                 site="x" * vendor.MAX_NAME, day="2027-03-01", unit="1000000000.00",
+                                 source="x" * runner.MAX_ESTIMATE_SOURCE_LENGTH,
                                  numbers=runner._numbers(list(range(1, runner.MAX_ROWS + 1))))
         assert len(filled) <= runner.MAX_FLAG_TEXT, sentence
 
@@ -958,13 +967,14 @@ async def test_a_mandatory_check_out_of_time_keeps_what_it_found_and_says_what_i
     not_checked = "UNICOR was not checked: the check ran out of time."
     # What the check had found for AbilityOne is kept, and the findings and the sentences are of one result:
     # AbilityOne is the mandatory source its sentence says it is, and UNICOR is said not to have been checked.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, GSA_ADVANTAGE_DIRECT, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market", "Mandatory source"]
     assert answers["price_reasonable"] == (
         "3 sources with a website priced the item, from $389.00 to $412.50. "
         "AbilityOne (abilityone.gov) at $395.00 is suggested because it is a mandatory source. "
-        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). {not_checked}")
+        f"{CSP_ON_ITS_PORTAL} AbilityOne lists the item with a price (checked by web search). "
+        f"{GSA_ADVANTAGE_DIRECT} {not_checked}")
     assert "abilityone.gov" in json.dumps(prep.result["sources"])
     assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "ok")
     assert outcomes(prep)["forms"] == "ok"
@@ -994,13 +1004,13 @@ async def test_a_mandatory_check_that_outlasts_its_own_limit_is_stopped_and_said
     not_checked = "AbilityOne and UNICOR were not checked: the check ran out of time."
     # Whatever it had found went with it: no finding, no mandatory row, no such reason. CSP Enterprises was
     # never to be searched for: the time running out is not said of it, and its sentence is as ever.
-    assert notes(prep) == [CSP_ON_ITS_PORTAL, not_checked]
+    assert notes(prep) == [CSP_ON_ITS_PORTAL, GSA_ADVANTAGE_DIRECT, not_checked]
     answers = prep.result["answers"]
     assert [row["type"] for row in answers["price_sources"]] == ["GSA", "Open market"]
     assert answers["price_reasonable"] == (
         "2 sources with a website priced the item, from $389.00 to $412.50. "
         "GSA Advantage (gsaadvantage.gov) at $389.00 is suggested because it is a GSA source. "
-        f"{CSP_ON_ITS_PORTAL} {not_checked}")
+        f"{CSP_ON_ITS_PORTAL} {GSA_ADVANTAGE_DIRECT} {not_checked}")
     assert "abilityone" not in json.dumps(prep.result["sources"])
     assert (outcomes(prep)["research"], outcomes(prep)["mandatory"]) == ("ok", "error:TimeoutError")
 
@@ -1576,13 +1586,14 @@ def test_a_check_the_run_stopped_still_says_that_the_purchase_was_not_read() -> 
     assert not [said for said in stopped.sentences + stopped.notes if "CSP" in said]
     # And so when the purchase was read as IT hardware: the person's answer wins.
     stopped = runner._not_checked(read, "error:TimeoutError", is_it=False)
-    assert stopped.sentences == ["AbilityOne and UNICOR were not checked: the check ran out of time."]
+    assert stopped.sentences == [GSA_ADVANTAGE_DIRECT,
+                                 "AbilityOne and UNICOR were not checked: the check ran out of time."]
     assert stopped.notes == stopped.sentences and stopped.answered == {"abilityone": 0, "unicor": 0}
     assert runner._not_checked(read, "error:TimeoutError", is_it=True).sentences[0] == CSP_ON_ITS_PORTAL
     stopped = runner._not_checked(read, "error:TimeoutError")
     assert mandatory.not_read_sentence() not in stopped.sentences
     # IT hardware: CSP Enterprises was never to be searched for, so it is not among what the time ran out on.
-    assert stopped.sentences == [CSP_ON_ITS_PORTAL,
+    assert stopped.sentences == [CSP_ON_ITS_PORTAL, GSA_ADVANTAGE_DIRECT,
                                  "AbilityOne and UNICOR were not checked: the check ran out of time."]
     assert stopped.notes == stopped.sentences and stopped.answered == {"abilityone": 0, "unicor": 0}
 
@@ -1596,7 +1607,7 @@ def test_a_check_the_run_stopped_says_of_a_rule_with_no_site_that_it_cannot_be_s
     stopped = runner._not_checked(None, "error:TimeoutError")
     assert stopped.sentences == [
         mandatory.not_read_sentence(), "Made-Up Source could not be checked by web search; check it directly.",
-        "AbilityOne and UNICOR were not checked: the check ran out of time."]
+        GSA_ADVANTAGE_DIRECT, "AbilityOne and UNICOR were not checked: the check ran out of time."]
     assert stopped.notes == stopped.sentences and stopped.answered == {"abilityone": 0, "unicor": 0}
 
 
@@ -2647,3 +2658,164 @@ async def test_a_call_that_is_not_made_is_closed_not_left_never_awaited(
     with pytest.raises(runner._Superseded):
         await theirs.search("anything")
     assert [inspect.getcoroutinestate(call) for call in made] == [inspect.CORO_CLOSED] * 2
+
+
+# ── the requestor's own price, and their estimate ────────────────────────────
+
+GSA_CONTRACT = "GSA Advantage, contract 47QTCA19D00MM"
+KNOWN = Brief(what=WHAT, why="Renewal.", estimated_cost="53535.00", estimate_source=GSA_CONTRACT)
+
+
+def _licences(provider: FakeAgentProvider, *found: tuple[str, str, float], items: list[dict] | None = None) -> None:
+    provider.json_replies[itemise.ITEMISE_TASK] = json.dumps({"items": items or [{**ITEM, "quantity": 450}]})
+    provider.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(provider)
+    provider.replies["Thermal label printer"] = grounded_reply(*found) if found else NOTHING
+
+
+async def test_the_requestors_price_is_the_items_price_and_what_was_found_stands_beside_it(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("A pricing site", "pricing.example.com", 540.0))
+    prep = await run(ready_to_run, brief=KNOWN)
+    answers = prep.result["answers"]
+    # $53,535.00 for 450 is $118.97 a unit to the cent. The page beside it is no page: its source has none.
+    assert answers["items"] == [{"description": "Thermal label printer", "part_number": "ZD421", "quantity": "450",
+                                 "unit_price": "118.97", "link": ""}]
+    assert answers["price_sources"] == [
+        {"source": "pricing.example.com", "type": "Open market", "price": "243000.00",
+         "link": "https://pricing.example.com/", "chosen": ""},
+        {"source": "GSA Advantage contract 47QTCA19D00MM (no website)", "type": "GSA", "price": "53536.50",
+         "link": "", "chosen": ""}]
+    said = notes(prep)
+    assert runner.REQUESTOR_PRICE.format(total="53535.00", unit="118.97", source=GSA_CONTRACT) in said
+    assert ("No vendor is suggested: the lowest price found on a website, $243000.00 at pricing.example.com, is far "
+            "from the requestor's price of $53535.00, so it may not be for the same thing. Check it before choosing "
+            "a vendor.") in said
+    assert any(note.startswith("The requestor's estimate for the purchase is $53535.00. The price at one source is "
+                               "far from it: pricing.example.com ($243000.00).") for note in said)
+    assert "vendor_website" not in answers
+    line = estimate_store.load(ready_to_run, REF).lines[0]
+    assert (line.manual_unit_price, line.manual_note) == (118.97, f"The requestor's price, from {GSA_CONTRACT}.")
+    assert [(s.found_by, s.name, s.reference, s.unit_price, s.source_type) for s in line.sources] == [
+        ("agent", "A pricing site", "https://pricing.example.com/", 540.0, "commercial_catalog"),
+        ("user", GSA_CONTRACT, GSA_CONTRACT, 118.97, "gsa_advantage")]
+    assert line.sources[1].note == runner.REQUESTOR_SOURCE_NOTE
+
+
+async def test_the_requestors_price_is_the_items_price_when_the_research_finds_nothing(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing)
+    prep = await run(ready_to_run, brief=KNOWN)
+    assert prep.status == "ready"
+    assert prep.result["answers"]["items"][0]["unit_price"] == "118.97"
+    # The item has a price, so nothing says that it has none.
+    assert not any("No price was found" in note for note in notes(prep))
+
+
+async def test_a_seller_near_the_requestors_price_is_suggested(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("CDW-G", "cdwg.com", 125.0))
+    prep = await run(ready_to_run, brief=KNOWN)
+    assert [row["chosen"] for row in prep.result["answers"]["price_sources"]] == ["Yes", ""]
+    assert not any(note.startswith(("No vendor is suggested", "The requestor's estimate")) for note in notes(prep))
+
+
+async def test_a_web_address_given_as_the_source_is_a_source_with_a_website(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    page = "https://www.gsaadvantage.gov/advantage/ws/catalog/product_detail?gsin=1"
+    _licences(preparing, ("A pricing site", "pricing.example.com", 540.0))
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="Renewal.", estimated_cost="53535.00",
+                                               estimate_source=page))
+    answers = prep.result["answers"]
+    # A GSA listing is suggested for what it is, however far the other price is from it.
+    assert answers["price_sources"][1] == {"source": "gsaadvantage.gov", "type": "GSA", "price": "53536.50",
+                                           "link": page, "chosen": "Yes"}
+    assert answers["items"][0]["link"] == page and answers["vendor_website"] == "https://gsaadvantage.gov/"
+
+
+async def test_a_price_for_several_items_together_is_no_items_price(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("CDW-G", "cdwg.com", 100.0), items=[ITEM, {**ITEM, "part_number": "ZD621"}])
+    prep = await run(ready_to_run, brief=KNOWN)
+    assert runner.REQUESTOR_PRICE_MANY.format(total="53535.00", source=GSA_CONTRACT, count=2) in notes(prep)
+    assert [item["unit_price"] for item in prep.result["answers"]["items"]] == ["100.00", "100.00"]
+    assert all(line.manual_unit_price is None and len(line.sources) == 1
+               for line in estimate_store.load(ready_to_run, REF).lines)
+
+
+@pytest.mark.parametrize("brief", [
+    Brief(what=WHAT, why="x", estimated_cost="53535.00"),
+    Brief(what=WHAT, why="x", estimated_cost="53535.00", estimate_source="   "),
+    Brief(what=WHAT, why="x", estimated_cost="0.00", estimate_source=GSA_CONTRACT),
+], ids=["no source", "a blank source", "no amount"])
+async def test_without_a_price_and_its_source_nothing_is_entered(
+        brief: Brief, ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("CDW-G", "cdwg.com", 125.0))
+    prep = await run(ready_to_run, brief=brief)
+    line = estimate_store.load(ready_to_run, REF).lines[0]
+    assert line.manual_unit_price is None and [s.found_by for s in line.sources] == ["agent"]
+    assert not any(note.startswith("The requestor") and "price of" in note for note in notes(prep))
+
+
+async def test_a_price_of_less_than_a_cent_a_unit_is_not_entered_and_that_is_said(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("CDW-G", "cdwg.com", 125.0))
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="1.00", estimate_source="A quote"))
+    assert runner.REQUESTOR_PRICE_NOT_USED.format(source="A quote") in notes(prep)
+    assert estimate_store.load(ready_to_run, REF).lines[0].manual_unit_price is None
+
+
+async def test_a_rough_estimate_far_from_what_was_found_is_noted_and_stops_no_suggestion(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    answer_everything(preparing)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="1000.00"))
+    assert any(note.startswith("The requestor's estimate for the purchase is $1000.00. The prices at 3 sources are "
+                               "far from it:") for note in notes(prep))
+    assert "Yes" in [row["chosen"] for row in prep.result["answers"]["price_sources"]]
+
+
+async def test_far_apart_sources_are_given_as_the_reason_no_vendor_is_suggested(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _licences(preparing, ("A", "a.example.com", 540.0), ("B", "b.example.com", 72.0))
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="0.00"))
+    assert any(note.startswith("No vendor is suggested: the sources with a website that priced the item are far "
+                               "apart, from $32400.00 to $243000.00") for note in notes(prep))
+    assert runner.NO_VENDOR.format(every="the item") not in notes(prep)
+    assert "too far apart" in prep.result["answers"]["price_reasonable"]
+
+
+# ── GSA Advantage, looked up by the requestor ────────────────────────────────
+
+def _one_price(provider: FakeAgentProvider) -> None:
+    provider.json_replies[itemise.ITEMISE_TASK] = json.dumps({"items": [{**ITEM, "quantity": 450}]})
+    provider.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(provider)
+    provider.replies["Thermal label printer"] = grounded_reply(("CDW-G", "cdwg.com", 125.0))
+
+
+@pytest.mark.parametrize("source", [None, "A catalog page at CDW-G", "https://www.cdwg.com/p/1"])
+async def test_the_requestor_is_sent_to_gsa_advantage_unless_their_price_is_from_there(
+        source: str | None, ready_to_run: Path, preparing: FakeAgentProvider,
+        fake_filler: FillerSpy) -> None:
+    _one_price(preparing)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="53535.00", estimate_source=source))
+    assert GSA_ADVANTAGE_DIRECT in notes(prep) and prep.result["answers"]["price_reasonable"].count(GSA_ADVANTAGE_DIRECT) == 1
+
+
+@pytest.mark.parametrize("source", ["GSA Advantage, contract 47QTCA19D00MM",
+                                    "https://www.gsaadvantage.gov/advantage/ws/catalog/product_detail?gsin=1"])
+async def test_a_price_the_requestor_took_from_gsa_is_not_followed_by_being_sent_there(
+        source: str, ready_to_run: Path, preparing: FakeAgentProvider,
+        fake_filler: FillerSpy) -> None:
+    _one_price(preparing)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="53535.00", estimate_source=source))
+    assert GSA_ADVANTAGE_DIRECT not in notes(prep) and "GSA Advantage was not checked" not in json.dumps(prep.result)
+    assert "GSA" in [row["type"] for row in prep.result["answers"]["price_sources"]]
+
+
+async def test_a_gsa_source_with_no_amount_is_no_price_and_the_requestor_is_still_sent_there(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:
+    _one_price(preparing)
+    prep = await run(ready_to_run, brief=Brief(what=WHAT, why="x", estimated_cost="0.00",
+                                               estimate_source="GSA Advantage"))
+    assert GSA_ADVANTAGE_DIRECT in notes(prep)

@@ -663,6 +663,7 @@ The body of the `POST` is JSON of at most 64 KiB:
 | `prohibited_items` | Optional. The workflow app's own list of labels: at most 100, each at most 1,000 characters. |
 | `extra_approvals` | Optional. The workflow app's own list of `{key, label}`: at most 100, a key at most 200 characters. |
 | `is_it_purchase` | `true` or `false` when a person has settled whether this is IT; `null` or absent when nobody has. |
+| `estimate_source` | Optional. Where `estimated_cost` comes from, when the requestor knows the price: a web address or one line of text (a GSA contract number, a quote), at most 200 characters. `null`, absent or blank when they gave none. See [The requestor's own price](#the-requestors-own-price). |
 
 | Answer to the `POST` | Meaning |
 |----------------------|---------|
@@ -707,6 +708,43 @@ workflow app's `POST /api/service/intakes` follows the same rule for the
 name. So that this works, the wizard's first step sends the name and the
 purpose only when the person edited them: a page opened before a request was
 asked again does not put the old title back when it is saved.
+
+#### The requestor's own price
+
+When the request gives `estimate_source` with an `estimated_cost` above zero,
+and the purchase is read as one item, the requestor's price is entered as the
+item's price after the price research: the estimate over the quantity, to the
+cent, as a source a person entered and as the price the estimate uses. What
+the research found stays beside it as a check and never replaces it. The
+source is never put into a prompt. A web address is shown as a source with a
+website (a GSA Advantage address as a GSA source); a line of text is a source
+without a website, which is never the suggested vendor. With more than one
+item the price is for all of them together: it is said in a note and entered
+for none.
+
+Whether or not a source is given, an `estimated_cost` above zero is compared
+with every source that priced the whole purchase, and a note names those more
+than one and a half times above or below it.
+
+No vendor is suggested for being the lowest price when the sources with a
+website are more than one and a half times apart, or when the lowest is that
+far from the requestor's own sourced price: such prices may be for another
+product, quantity or term. A mandatory source and a GSA source are still
+suggested, for what they are. The price research keeps a price only from a
+site that can sell the item: not from a school's site, not from a page whose
+address marks an article, a guide or a forum, and not when the model names
+one site and the search cites another.
+
+A GSA Advantage price counts as market research and is to be looked for with
+just about every purchase. A web search does not see GSA Advantage's listings
+(live tries on 2026-12-15 returned none of its product pages, also for
+`site:gsaadvantage.gov` queries), and GSA publishes no API for buyers, so the
+agent does not search it. Every preparation that is not for office supplies
+says so in a note and in the statement, and sends the requestor there to look
+the item up and give its price with the listing's address as
+`estimate_source`. Nothing is said of it when the requestor's price is from
+GSA already. For office supplies the check of GSA OS4 is what is said of GSA
+Advantage.
 
 A settled `is_it_purchase` is the answer: it is written into the intake, and
 `is_it` and `sec508` follow it, with the reason "A person answered this in

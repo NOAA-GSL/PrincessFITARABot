@@ -16,6 +16,8 @@ StepName = Literal["itemise", "read", "research", "mandatory", "vendor", "sec889
 
 # What the workflow app may send as free text, per field.
 MAX_TEXT_LENGTH = 2000
+# The most the source of the requestor's estimate is given in.
+MAX_ESTIMATE_SOURCE_LENGTH = 200
 
 # Messages a requestor reads. Never a stack trace, a prompt or a key.
 NO_SEARCH = "No web search is configured for the agent."
@@ -62,6 +64,10 @@ class Brief:
     extra_approvals: tuple[tuple[str, str], ...] = ()
     # True or False when a person has settled whether this is IT; None when nobody has.
     is_it_purchase: bool | None = None
+    # Where the requestor's estimate comes from, when they said: a web address, or a line of
+    # text ("GSA Advantage, contract 47QTCA19D00MM"). Never put into a prompt: it is used
+    # only after the searches, to enter the requestor's price beside what they found.
+    estimate_source: str | None = None
 
 
 class StepRecord(BaseModel):

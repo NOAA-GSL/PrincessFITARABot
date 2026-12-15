@@ -8,6 +8,24 @@ from app.text_clean import clean
 # JSON, so the form matters as much as the content.
 SENTENCE_FORM = "<Site name> lists it at $<unit price in US dollars> per unit."
 
+# Who a price may come from. A page that writes about what something costs (an article, a
+# price guide, another organisation's help page) is not a place the item can be bought at
+# that price, and for what is sold by quotation only such pages are all a search finds.
+_SELLERS = """\
+- Only report a price from a page that offers the item for sale or lists it
+  on a government contract: a GSA listing, the manufacturer's own price page,
+  or a seller's catalog page. Never from an article, a blog, a price guide, a
+  review or comparison site, a forum, or pages an organisation writes for its
+  own people (a university's or an agency's help pages).
+- If the item is sold by quotation only and no such page publishes its price,
+  report no price for it.
+- Name the site the price is on, not a site that writes about it.
+- For a subscription or a licence priced by time, report the price for the
+  term the item states, or for one year when it states none. Never report a
+  monthly price as a yearly one; if the page gives only another term, leave
+  it out.
+"""
+
 _RULES = f"""\
 You are doing market research for a US government Independent Government Cost
 Estimate. Use web search to find current published unit prices for the item
@@ -22,7 +40,7 @@ Rules:
 - Report the price for ONE unit in US dollars, never an extended price.
 - Only report a price you actually found on a page for this exact item, or its
   exact part number. If you are not sure it is the same item, leave it out.
-- The price must be for the item new: not refurbished, used or open-box.
+{_SELLERS}- The price must be for the item new: not refurbished, used or open-box.
 - Never report the price of an accessory, a replacement part or a bundle.
 - At most {MAX_SOURCES} sources, each from a different website.
 - Do not invent prices.
@@ -61,7 +79,7 @@ Rules:
 - Only report a price you actually found on a page for a product that fits
   the description. If a product is a different kind of thing, leave it out.
 - Name the product as the page names it.
-- The price must be for the product new: not refurbished, used or open-box.
+{_SELLERS}- The price must be for the product new: not refurbished, used or open-box.
 - Never report the price of an accessory, a replacement part or a bundle.
 - At most {MAX_SOURCES} sources, each from a different website.
 - Do not invent prices or products.

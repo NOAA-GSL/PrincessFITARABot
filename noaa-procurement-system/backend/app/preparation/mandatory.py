@@ -89,6 +89,11 @@ def _every_item(reading: Reading | None) -> bool:
     return True
 
 
+def _not_office_supplies(reading: Reading | None) -> bool:
+    """Every purchase but one read as office supplies, whose check of GSA Advantage is GSA OS4's."""
+    return not _office_supplies(reading)
+
+
 @dataclass(frozen=True)
 class MandatoryRule:
     key: str
@@ -117,6 +122,12 @@ class MandatoryRule:
     # that the purchase is not IT, it does not apply, read or not
     # (applicable_rules, not_read_sentence).
     it_only: bool = False
+    # Whether the source is one the purchase must be made from when it lists the item. False for
+    # a source that is looked at as market research.
+    mandatory: bool = True
+    # For a source with no site to search and no sign-in in the way: the address where the
+    # requestor looks the item up themselves (not_searchable_sentence).
+    direct: str | None = None
 
     @property
     def said(self) -> str:
@@ -149,6 +160,16 @@ RULES: tuple[MandatoryRule, ...] = (
     MandatoryRule("unicor", "UNICOR",
                   "UNICOR, Federal Prison Industries",
                   ("unicor.gov",), _every_item),
+    # Market research, not a mandatory source: a GSA Advantage price counts as market research
+    # and is to be looked for just about every time (from the ITS lead, 2026-12-15). Not searched
+    # for: a web search does not see its listings (live tries on 2026-12-15, four items and
+    # "site:gsaadvantage.gov" queries: no product page of it was ever returned). So the requestor
+    # is sent there, and gives the price with its address as where the estimate is from
+    # (Brief.estimate_source), which enters it as the item's price. For office supplies the check
+    # of GSA OS4 above is what is said of GSA Advantage. Last: the mandatory sources are said first.
+    MandatoryRule("gsa_advantage", "GSA Advantage",
+                  "the General Services Administration's online catalog of prices on its contracts",
+                  (), _not_office_supplies, mandatory=False, direct="https://www.gsaadvantage.gov/"),
 )
 RULES_BY_KEY = {rule.key: rule for rule in RULES}
 
@@ -278,6 +299,10 @@ def not_searchable_sentence(rule: MandatoryRule) -> str:
     searched for", which would read as a contradiction beside a price the
     research found on a website of the same name and suggested.
     """
+    if rule.direct:
+        return (f"{rule.said} was not checked: a web search does not see its listings. Look the item up at "
+                f"{rule.direct} and, when it is listed, give its price and the web address of its listing as "
+                "where the estimated cost is from.")
     if rule.portal:
         return (f"{rule.said} was not checked as a mandatory source: {_on_its_portal(rule)}. "
                 f"Check the price there or {_by_quote(rule)}")

@@ -18,7 +18,8 @@ compared, and every count and reason says "with a website". A source that
 priced some of the items, or has no website, is said apart and never
 compared; when one with no website priced every item for less than the
 suggested vendor, that is said. A reason for the suggestion is given only
-when the evidence bears it.
+when the evidence bears it. When the sources compared are far apart and no
+vendor is suggested among them, that is given as the reason.
 
 A row can show a price on a mandatory source's own site that the check of
 that source did not find: the price research found it. The statement then
@@ -42,6 +43,7 @@ from app.preparation.vendor import (
     PriceRow,
     disagreement_note,
     disagreements,
+    far_apart,
 )
 from app.text_clean import clean
 
@@ -204,6 +206,7 @@ def _part_checked(row: EvidenceRow) -> str | None:
             f"the other {'price' if rest == 1 else 'prices'} on {row.site} came from the price research.")
 
 
+
 def _own_rule(site: str) -> MandatoryRule | None:
     """The mandatory-source rule whose own site ``site`` is, if any."""
     return next((rule for rule in RULES if is_source_site(rule, site)), None)
@@ -295,6 +298,10 @@ def _suggestion(compared: list[EvidenceRow], every: str) -> str:
     """
     chosen = next((row for row in compared if row.chosen), None)
     if chosen is None:
+        prices = [row.price for row in compared]
+        if len(prices) > 1 and far_apart(min(prices), max(prices)):
+            return ("No vendor is suggested: these prices are too far apart to be taken as prices for the same "
+                    "thing, and each source should be checked.")
         return "No vendor is suggested."
     reason = _type_reason(chosen)
     if len(compared) == 1:

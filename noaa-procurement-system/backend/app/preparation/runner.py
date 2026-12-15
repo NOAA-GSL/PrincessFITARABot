@@ -53,12 +53,14 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException
+from pydantic import ValidationError
 
 from app.api.routes import packages as packages_route
 from app.api.routes.intake import load_intake, save_intake
@@ -66,12 +68,13 @@ from app.config import get_settings
 from app.estimates import store as estimate_store
 from app.llm.base import LLMProvider
 from app.llm.factory import LLMProviderError, get_cached_llm_provider
-from app.models.estimate import Estimate, EstimateLine, EstimateResponse, PriceSource
+from app.models.estimate import Estimate, EstimateLine, EstimateResponse, PriceSource, SourceType
 from app.models.package import PackageGenerateRequest, PackageStatus
 from app.models.sourcing import SamRepresentation, SamRepresentationFinding
 from app.preparation import itemise, mandatory, reading, reasonable, store, vendor
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome, is_error
 from app.preparation.models import (
+    MAX_ESTIMATE_SOURCE_LENGTH,
     NO_SEARCH,
     PARTLY_TIMED_OUT,
     STOPPED,
@@ -81,6 +84,7 @@ from app.preparation.models import (
     Preparation,
     StepName,
     StepRecord,
+    money,
     now_iso,
 )
 from app.research import runner as research_runner
@@ -197,6 +201,20 @@ THIRD_PARTY = ("The suggested vendor's site is {name}, where other sellers sell 
                "Check who the seller is before buying.")
 THIRD_PARTY_REASON = ("The suggested vendor's site is not on the list of marketplaces and payment "
                       "processors. How the vendor takes payment was not checked.")
+# The requestor's own price and where it is from (Brief.estimate_source).
+REQUESTOR_PRICE = ("The requestor's price of ${total} for the purchase (${unit} per unit), from {source}, is used "
+                   "as the item's price. What the price research found is listed beside it as a check, not in "
+                   "its place.")
+REQUESTOR_PRICE_MANY = ("The requestor gave a price of ${total} for the purchase, from {source}. The request was "
+                        "read as {count} items, so that price is not used for any one of them; compare it with "
+                        "the prices found.")
+REQUESTOR_PRICE_NOT_USED = ("The requestor's price, from {source}, could not be entered as the item's price. "
+                            "Enter it in the workflow app.")
+REQUESTOR_SOURCE_NOTE = "The requestor's price, given with the purchase request."
+REQUESTOR_MANUAL_NOTE = "The requestor's price, from {source}."
+_GSA_WORD = re.compile(r"\bGSA\b", re.IGNORECASE)
+_GSA_SITES = ("gsaadvantage.gov", "gsa.gov")
+_CENT = Decimal("0.01")
 NO_STATEMENT = ("No price source could be listed, so there is no statement of why the price is fair and "
                 "reasonable.")
 STATEMENT_TOO_LONG = ("Prices were found, but the statement of why the price is fair and reasonable would "
@@ -369,6 +387,8 @@ class _Run:
     flags: list[dict[str, str]] = field(default_factory=list)
     # The steps the run stopped itself, for want of time.
     cut: set[StepName] = field(default_factory=set)
+    # The requestor's own price for the whole purchase, once it is entered as the item's.
+    known_price: Decimal | None = None
 
     def time_left(self, by: float = 1.0) -> float:
         """Seconds until the share ``by`` of the time limit has passed; never less than nothing."""
@@ -874,6 +894,129 @@ async def _mandatory(run: _Run, record: StepRecord, found: reading.Reading | Non
 
 
 # ── Steps 5 and 6 ────────────────────────────────────────────────────────────
+def _estimate(run: _Run) -> Decimal:
+    """The requestor's estimate for the whole purchase; nothing when they gave none or it cannot be read."""
+    try:
+        amount = Decimal(run.brief.estimated_cost)
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal(0)
+    return amount if amount.is_finite() and amount > 0 else Decimal(0)
+
+
+def _estimate_source(run: _Run) -> str:
+    """Where the requestor says their estimate is from, as it is stored and shown; "" when they did not say."""
+    return clean(run.brief.estimate_source or "", MAX_ESTIMATE_SOURCE_LENGTH, normalise=False)
+
+
+def _source_site(said: str) -> tuple[str, str | None]:
+    """The page and the site of a source the requestor gave as a web address: ("", None) for any other text."""
+    link = vendor.web_link(said)
+    if not link and (site := vendor.typed_site(said)):
+        link = vendor.website(f"https://{site}/") or ""
+    return link, (vendor.typed_site(link) if link else None)
+
+
+def _is_gsa(said: str) -> bool:
+    """Whether the requestor's source is GSA's: an address on a GSA site, or text that names GSA as a word."""
+    _, site = _source_site(said)
+    if site:
+        return any(site == gsa or site.endswith("." + gsa) for gsa in _GSA_SITES)
+    return bool(_GSA_WORD.search(said))
+
+
+def _looked_up_on_gsa(run: _Run, checked: mandatory.MandatoryResult) -> None:
+    """Take out the sentence that sends the requestor to GSA Advantage, when their price is from there already.
+
+    From the check's sentences and its notes alike: the statement and the
+    flags then say nothing of a look-up that has been made.
+    """
+    if not (_estimate(run) and _is_gsa(_estimate_source(run))):
+        return
+    said = {mandatory.not_searchable_sentence(rule) for rule in mandatory.RULES if rule.direct}
+    checked.sentences[:] = [sentence for sentence in checked.sentences if sentence not in said]
+    checked.notes[:] = [note for note in checked.notes if note not in said]
+
+
+def _requestor_source(run: _Run, line: EstimateLine) -> PriceSource | None:
+    """The requestor's price for the one item as a source a person entered, or None when it is no price.
+
+    The estimate is for the whole purchase, so the unit price is the
+    estimate over the item's quantity, to the cent. A web address is kept
+    as the source's page and the source is known by its site; anything
+    else is kept as the requestor wrote it, a source without a website.
+    """
+    said = _estimate_source(run)
+    link, site = _source_site(said)
+    is_gsa = _is_gsa(said)
+    try:
+        unit = (_estimate(run) / line.quantity).quantize(_CENT, rounding=ROUND_HALF_UP)
+        return PriceSource(
+            id=uuid4().hex[:12], found_by="user",
+            source_type=SourceType.GSA_ADVANTAGE if is_gsa else SourceType.OTHER,
+            name=site or said, reference=link or said, unit_price=float(unit),
+            as_of_date=datetime.now().astimezone().date().isoformat(), note=REQUESTOR_SOURCE_NOTE,
+        )
+    except (ArithmeticError, ValidationError):
+        # Less than a cent a unit, or more than a price can be.
+        return None
+
+
+def _enter_requestor_price(run: _Run, line_id: str, source: PriceSource) -> EstimateLine | None:
+    """Enter the requestor's price on the estimate's one line: a source beside the others, and the price used.
+
+    Called holding the preparation's lock (see ``_if_mine``). The price
+    stands as the line's own (``manual_unit_price``, with the note that a
+    price set by a person needs); what the research found stays on the
+    line as its sources. None, and nothing written, when the estimate is
+    no longer that one line.
+    """
+    def apply(current: Estimate | None) -> Estimate:
+        if current is None or [line.id for line in current.lines] != [line_id]:
+            raise _NothingToSettle
+        line = current.lines[0]
+        line.sources.append(source)
+        line.manual_unit_price = source.unit_price
+        line.manual_note = REQUESTOR_MANUAL_NOTE.format(source=_estimate_source(run))
+        return current
+
+    try:
+        return estimate_store.mutate(run.output_dir, run.intake_id, apply).lines[0]
+    except _NothingToSettle:
+        return None
+
+
+async def _requestor_price(run: _Run, lines: list[EstimateLine]) -> list[EstimateLine]:
+    """Enter the requestor's own price when they gave one with its source. Returns the lines as they then are.
+
+    After the research, never before it: a line that already has a price
+    from a person is not searched for, and the search is the check on the
+    requestor's price. With more than one item the price is for all of
+    them together and is no item's: it is said in a note and entered
+    nowhere.
+    """
+    said, total = _estimate_source(run), _estimate(run)
+    if not said or not total or not lines:
+        return lines
+    if len(lines) > 1:
+        run.note(REQUESTOR_PRICE_MANY.format(total=money(total), source=said, count=len(lines)))
+        return lines
+    source = _requestor_source(run, lines[0])
+    entered: EstimateLine | None = None
+    if source is not None:
+        try:
+            entered = await _if_mine(run, _enter_requestor_price, run, lines[0].id, source)
+        except _Superseded:
+            raise
+        except Exception as e:
+            logger.warning("The requestor's price could not be entered on an estimate: %s", type(e).__name__)
+    if source is None or entered is None:
+        run.note(REQUESTOR_PRICE_NOT_USED.format(source=said))
+        return lines
+    run.note(REQUESTOR_PRICE.format(total=money(total), unit=money(source.unit_price), source=said))
+    run.known_price = total
+    return [entered]
+
+
 def _is_unlisted(source: PriceSource) -> bool:
     """Whether a source with a price is no row of the price sources (see app.preparation.vendor.build_rows).
 
@@ -901,6 +1044,8 @@ def _apply_prices(run: _Run, lines: list[EstimateLine], rows: list[vendor.PriceR
     run.note(_fits(vendor.fitted_note(rows, lines), vendor.fitted_note(rows, lines, named=False)))
     disagree = vendor.disagreements(rows)
     run.note(_fits(vendor.disagreement_note(disagree), vendor.disagreement_note(disagree, named=False)))
+    run.note(_fits(vendor.estimate_note(rows, lines, _estimate(run)),
+                   vendor.estimate_note(rows, lines, _estimate(run), named=False)))
     shown = rows[:MAX_ROWS]
     if len(rows) > MAX_ROWS:
         if chosen is not None and not any(row is chosen for row in shown):
@@ -921,7 +1066,8 @@ def _apply_prices(run: _Run, lines: list[EstimateLine], rows: list[vendor.PriceR
             run.reasons["third_party"] = THIRD_PARTY_REASON
     elif rows:
         # None priced every item, or the only one that did has no website.
-        run.note(NO_VENDOR.format(every="the item" if len(lines) == 1 else "every item"))
+        run.note(vendor.apart_note(rows, lines) or vendor.known_note(rows, lines, run.known_price)
+                 or NO_VENDOR.format(every="the item" if len(lines) == 1 else "every item"))
     run.sources = vendor.cited_sources(lines, checked.findings)[:MAX_SOURCES]
 
 
@@ -1395,6 +1541,8 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     # A run that was overtaken while it searched ends here: its searches were
     # refused (see _WhileCurrent), and what is left of it is nobody's.
     await _still_mine(run.output_dir, run.intake_id, run.run_id)
+    lines = await _requestor_price(run, lines)
+    _looked_up_on_gsa(run, checked)
     _note_items(run, lines)
     for text in checked.notes:
         run.note(text)
@@ -1406,7 +1554,7 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     # the same check whose sentences step 6 is given.
     record = run.begin("vendor")
     rows = vendor.build_rows(lines, checked.findings)
-    chosen = vendor.choose(rows, lines)
+    chosen = vendor.choose(rows, lines, run.known_price)
     run.end(record, OK if chosen else (NO_ANSWER if rows else SKIPPED))
     _apply_prices(run, lines, rows, chosen, checked)
 
