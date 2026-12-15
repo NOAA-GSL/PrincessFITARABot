@@ -73,8 +73,8 @@
     "boilerplate": {
       "note": "These fields have markers (<Remains Unchanged>) that should be REMOVED, leaving the existing template text intact",
       "line_office": "OAR/ GSL (already in template)",
-      "poc_email": "melissa.a.petty@noaa.gov (already in template)",
-      "poc_name": "Melissa Petty (already in template)",
+      "poc_email": "<POC Email> (already in template)",
+      "poc_name": "<POC Name> (already in template)",
       "ppa_title": "Required Weather and Air Chemistry Research | Weather Laboratories and Cooperative Institutes (already in template)",
       "fy25_carryover": "No (already in template)",
       "bil_ira_funds": "No (already in template)",

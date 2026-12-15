@@ -67,15 +67,15 @@ Extract these fields (use null if not found):
 
 Return ONLY valid JSON, no other text. Example format:
 {{
-  "quote_number": "B-527288",
+  "quote_number": "Q-000123",
   "quote_date": "06/26/2025",
-  "vendor_name": "CounterTrade Products Inc",
+  "vendor_name": "Example Reseller Inc",
   "product_manufacturer": "NETWRIX",
   "product_name": "Netwrix Endpoint Protector",
   "line_items": [
-    {{"part_number": "NEP-575", "description": "License Renewal", "quantity": 575, "unit_price": 31.59, "extended_price": 18164.25}}
+    {{"part_number": "NEP-100", "description": "License Renewal", "quantity": 100, "unit_price": 30.00, "extended_price": 3000.00}}
   ],
-  "total": 18164.25,
+  "total": 3000.00,
   "period_start": "09/01/2025",
   "period_end": "08/31/2026"
 }}"""
