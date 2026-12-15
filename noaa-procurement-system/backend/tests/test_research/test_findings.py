@@ -700,3 +700,89 @@ def test_a_long_product_name_is_cut_and_an_unseen_one_is_none() -> None:
 ])
 def test_an_item_is_only_described_when_it_gives_no_make_and_no_part_number(line: EstimateLine, only: bool) -> None:
     assert findings.described_only(line) is only
+
+
+# --- only a site that can sell the item --------------------------------------
+
+def test_a_price_on_a_schools_site_is_dropped() -> None:
+    result = _result(("Temple University", "$72.00", "its.temple.edu"), ("CDW", "$118.97", "cdw.com"))
+    assert [(s.name, s.unit_price) for s in _build(result)] == [("CDW", 118.97)]
+
+
+@pytest.mark.parametrize("page", [
+    "https://www.vendr.com/blog/slack-pricing",
+    "https://tropicapp.io/glossary/slack-enterprise-grid-pricing/",
+    "https://www.example.com/en/News/2026/prices.html",
+    "https://example.com/resources/guides/slack.pdf",
+    "https://blog.example.com/slack-pricing",
+    "https://community.example.com/t/what-does-it-cost/42",
+    "https://saascrmreview.com/slack-pricing/",
+    "https://www.ando.so/slack-pricing-explained",
+    "https://example.com/slack-vs-teams.html",
+])
+def test_a_price_on_a_page_whose_address_marks_an_article_is_dropped(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    domain = findings.site_of(page)
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    assert _build(_result(("A site", "$540.00", domain))) == []
+
+
+@pytest.mark.parametrize("page", [
+    "https://www.cdw.com/product/slack-enterprise-grid/123",
+    "https://example.com/blogger-kit/p/1",
+    "https://example.com/p/news",
+    "https://shop.example.com/guide-rails/42",
+    "https://shop.example.com/p/previews-monitor",
+])
+def test_a_page_is_an_article_only_by_a_whole_part_of_its_address(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    assert [s.reference for s in _build(_result(("A site", "$540.00", findings.site_of(page))))] == [page]
+
+
+def test_an_article_does_not_take_the_place_of_a_later_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = {f"{REDIRECT}0": "https://a.example.com/blog/x", f"{REDIRECT}1": "https://b.example.com/p/1",
+             f"{REDIRECT}2": "https://c.example.com/p/1", f"{REDIRECT}3": "https://d.example.com/p/1"}
+    monkeypatch.setattr(findings, "resolve_redirect", pages.get)
+    result = _result(*[(name, "$10.00", f"{name.lower()}.example.com") for name in "ABCD"])
+    assert [s.name for s in _build(result)] == ["B", "C", "D"]
+
+
+def test_a_sentence_that_names_one_site_and_is_cited_to_another_is_dropped() -> None:
+    # The model read Dell's price in an article: the search's page is the article's.
+    assert _build(_result(("Dell.com", "$219.99", "notebookcheck.net"))) == []
+    assert _build(_result(("www.Dell.com", "$219.99", "notebookcheck.net"))) == []
+    kept = _build(_result(("Dell.com", "$219.99", "dell.com"), ("Lenovo.Com", "$9.00", "www.lenovo.com")))
+    assert [s.name for s in kept] == ["Dell.com", "Lenovo.Com"]
+    # A name that is no web address says nothing about which site: it is kept as before.
+    assert [s.name for s in _build(_result(("U.S. Plastic", "$4.00", "usplastic.com")))] == ["U.S. Plastic"]
+    assert [s.name for s in _build(_result(("Notebook shop", "$4.00", "example.net")))] == ["Notebook shop"]
+
+
+@pytest.mark.parametrize(("written", "name"), [
+    ("I will use these two sources.Tropicapp.io", "Tropicapp.io"),
+    ("Here are the prices: **CDW**", "CDW"),
+    ("GSA Advantage: ABM Federal", "ABM Federal"),
+    ("Lenovo.Com", "Lenovo.Com"),
+    ("U.S. Plastic", "U.S. Plastic"),
+    ("`cdw.com`", "cdw.com"),
+])
+def test_a_site_name_is_kept_without_what_the_model_wrote_before_it(written: str, name: str) -> None:
+    assert findings._site_name(written) == name
+
+
+def test_the_makers_own_pricing_page_and_a_gsa_one_are_where_the_price_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack = EstimateLine(id="l1", description="Enterprise Grid licence", manufacturer="Slack")
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://slack.com/pricing/enterprise")
+    assert [s.source_type for s in _build(_result(("Slack", "$180.00", "slack.com")), line=slack)] == [
+        "manufacturer_list"]
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://www.gsaadvantage.gov/pricing/p/1")
+    assert [s.source_type for s in _build(_result(("GSA Advantage", "$118.97", "gsaadvantage.gov")), line=slack)] == [
+        "gsa_advantage"]
+    # Its blog is an article all the same.
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://slack.com/blog/news/pricing-update")
+    assert _build(_result(("Slack", "$180.00", "slack.com")), line=slack) == []

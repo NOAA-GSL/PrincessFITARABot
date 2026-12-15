@@ -50,7 +50,14 @@ from app.api.routes.service import (
 from app.config import Settings, get_settings
 from app.models.text import TextBody, pasted
 from app.preparation import runner, store
-from app.preparation.models import MAX_TEXT_LENGTH, Brief, Preparation, money, now_iso
+from app.preparation.models import (
+    MAX_ESTIMATE_SOURCE_LENGTH,
+    MAX_TEXT_LENGTH,
+    Brief,
+    Preparation,
+    money,
+    now_iso,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +100,9 @@ class PreparationRequest(TextBody):
     extra_approvals: list[ExtraApproval] = Field(default_factory=list, max_length=MAX_LIST_ENTRIES)
     # True or False when a person has settled whether this is IT; null or absent when nobody has.
     is_it_purchase: StrictBool | None = None
+    # Where the estimated cost comes from, when the requestor knows the price: a web address
+    # or a line of text. Null, absent or blank when they gave none.
+    estimate_source: str | None = None
 
     # The reference, the owner and the return link are held to the rules of an intake.
     _ref = field_validator("external_ref")(a_reference)
@@ -116,6 +126,17 @@ class PreparationRequest(TextBody):
         if len(value) > MAX_TEXT_LENGTH:
             raise ValueError(f"At most {MAX_TEXT_LENGTH} characters.")
         return value
+
+    @field_validator("estimate_source")
+    @classmethod
+    def _sourced(cls, value: str | None) -> str | None:
+        """The source of the estimate as it is kept: one line, or None for one that is blank."""
+        if value is None:
+            return None
+        value = " ".join(pasted(value).split())
+        if len(value) > MAX_ESTIMATE_SOURCE_LENGTH:
+            raise ValueError(f"At most {MAX_ESTIMATE_SOURCE_LENGTH} characters.")
+        return value or None
 
     @field_validator("estimated_cost", mode="before")
     @classmethod
@@ -156,6 +177,7 @@ class PreparationRequest(TextBody):
             prohibited_items=tuple(self.prohibited_items),
             extra_approvals=tuple((entry.key, entry.label) for entry in self.extra_approvals),
             is_it_purchase=self.is_it_purchase,
+            estimate_source=self.estimate_source,
         )
 
     def intake(self) -> ServiceIntake:

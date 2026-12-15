@@ -70,7 +70,7 @@ def test_gsa_comes_before_a_cheaper_open_market_source() -> None:
 
 def test_otherwise_the_lowest_price_and_ties_go_to_the_first() -> None:
     line = EstimateLine(id="l1", description="x", sources=[
-        _src("B", "https://b.example.com/", 20.0), _src("A", "https://a.example.com/", 10.0),
+        _src("B", "https://b.example.com/", 12.0), _src("A", "https://a.example.com/", 10.0),
         _src("C", "https://c.example.com/", 10.0)])
     assert vendor.choose(vendor.build_rows([line], []), [line]).source == "a.example.com"
 
@@ -329,7 +329,7 @@ def test_choosing_again_leaves_one_vendor_chosen() -> None:
     rows = vendor.build_rows([PRINTER], [])
     assert vendor.choose(rows, [PRINTER]).source == "GSA Advantage (gsaadvantage.gov)"
     rows[0].type = vendor.OPEN_MARKET
-    rows[1].unit_prices["l1"] = 1.0
+    rows[1].unit_prices["l1"] = 380.0
     assert vendor.choose(rows, [PRINTER]).source == "CDW-G (cdwg.com)"
     assert [r.chosen for r in rows] == [False, True]
     assert vendor.choose(rows, []) is None and not any(r.chosen for r in rows)
@@ -738,12 +738,12 @@ def test_a_check_that_priced_every_item_makes_the_row_mandatory_with_its_own_pri
 
 
 def test_a_research_row_on_a_subdomain_is_not_the_mandatory_sources_row() -> None:
-    lines = _two([_src("Reseller", "https://resellers.abilityone.gov/a", 99.0), _src("CDW", "https://cdw.com/a", 5.0)],
-                 [_src("Reseller", "https://resellers.abilityone.gov/b", 49.5), _src("CDW", "https://cdw.com/b", 2.5)])
+    lines = _two([_src("Reseller", "https://resellers.abilityone.gov/a", 6.0), _src("CDW", "https://cdw.com/a", 5.0)],
+                 [_src("Reseller", "https://resellers.abilityone.gov/b", 3.0), _src("CDW", "https://cdw.com/b", 2.5)])
     found = [MandatoryFinding("abilityone", "AbilityOne", "l1", 3.0, "https://www.abilityone.gov/item")]
     rows = vendor.build_rows(lines, found)
     assert [(r.source, r.type, r.rule_key, r.link, vendor.answer_row(r, lines)["price"]) for r in rows] == [
-        ("resellers.abilityone.gov", "Open market", None, "https://resellers.abilityone.gov/a", "198.00"),
+        ("resellers.abilityone.gov", "Open market", None, "https://resellers.abilityone.gov/a", "12.00"),
         ("CDW (cdw.com)", "Open market", None, "https://cdw.com/a", "10.00"),
         # What the check found is a row of its own: one item of two, so not a mandatory row and never chosen.
         ("AbilityOne (abilityone.gov)", "Open market", "abilityone", "https://www.abilityone.gov/item", "3.00"),
@@ -848,11 +848,11 @@ def test_a_second_research_price_is_still_noted_when_the_check_priced_the_item()
 
 def test_a_row_called_mandatory_without_the_checks_own_prices_does_not_come_first() -> None:
     line = _line(_src("A", "https://a.example/", 5.0))
-    rows = [vendor.PriceRow("site:b.example", "b.example", vendor.MANDATORY, "https://b.example/", {"l1": 9.0},
+    rows = [vendor.PriceRow("site:b.example", "b.example", vendor.MANDATORY, "https://b.example/", {"l1": 6.0},
                             rule_key="unicor"),
             vendor.PriceRow("site:a.example", "a.example", vendor.OPEN_MARKET, "https://a.example/", {"l1": 5.0})]
     assert vendor.choose(rows, [line]) is rows[1]
-    rows[0].checked = {"l1": 9.0}
+    rows[0].checked = {"l1": 6.0}
     assert vendor.choose(rows, [line]) is rows[0]
 
 
@@ -1060,3 +1060,100 @@ def test_a_price_of_the_mandatory_source_check_is_not_of_a_chosen_product() -> N
     [row] = vendor.build_rows([line], [ABILITYONE])
     assert (row.unit_prices, row.products, row.fitted([line])) == ({"l1": 395.0}, {}, 0)
     assert vendor.fitted_note([row], [line]) is None
+
+
+# --- prices too far apart to be for the same thing -----------------------------------------------
+
+def test_no_vendor_is_suggested_for_being_the_lowest_of_prices_that_are_far_apart() -> None:
+    # What the research gave for 450 Slack licences: two articles' price and a university's.
+    line = _line(_src("A", "https://a.example.com/", 540.0), _src("B", "https://b.example.com/", 72.0), quantity=450)
+    rows = vendor.build_rows([line], [])
+    assert vendor.apart(rows, [line]) == (Decimal("32400.00"), Decimal("243000.00"))
+    assert vendor.choose(rows, [line]) is None and not any(row.chosen for row in rows)
+    assert vendor.apart_note(rows, [line]) == (
+        "No vendor is suggested: the sources with a website that priced the item are far apart, from $32400.00 to "
+        "$243000.00, so they may not be pricing the same thing (another product, quantity or term). Check each "
+        "source before choosing one.")
+
+
+def test_prices_are_far_apart_past_one_and_a_half_times_the_lowest() -> None:
+    line = _line(_src("A", "https://a.example.com/", 10.0), _src("B", "https://b.example.com/", 15.0))
+    rows = vendor.build_rows([line], [])
+    assert vendor.apart(rows, [line]) is None and vendor.apart_note(rows, [line]) is None
+    assert vendor.choose(rows, [line]).source == "a.example.com"
+    line.sources[1].unit_price = 15.01
+    rows = vendor.build_rows([line], [])
+    assert vendor.apart(rows, [line]) == (Decimal("10.00"), Decimal("15.01"))
+    assert vendor.choose(rows, [line]) is None
+
+
+def test_only_sources_a_vendor_is_suggested_from_are_weighed() -> None:
+    # A source with no website, and one that priced one item of two, are no part of the comparison.
+    lines = _two([_src("A", "https://a.example.com/1", 10.0), _src("P", "https://p.example.com/", 1.0),
+                  _doc("Last year", "PO 1", 900.0)],
+                 [_src("A", "https://a.example.com/2", 10.0)])
+    rows = vendor.build_rows(lines, [])
+    assert vendor.apart(rows, lines) is None
+    assert vendor.choose(rows, lines).source == "a.example.com"
+
+
+def test_a_gsa_source_and_a_mandatory_one_are_suggested_whatever_others_ask() -> None:
+    line = _line(_src("Blog", "https://blog-shop.example.com/", 540.0),
+                 _src("GSA Advantage", "https://gsaadvantage.gov/p/1", 118.97, SourceType.GSA_ADVANTAGE))
+    rows = vendor.build_rows([line], [])
+    assert vendor.apart(rows, [line]) is not None
+    assert vendor.choose(rows, [line]).source == "GSA Advantage (gsaadvantage.gov)"
+    # Suggested for what it is: no note says that no vendor is.
+    assert vendor.apart_note(rows, [line]) is None
+    line = _line(_src("CDW", "https://cdw.com/a", 2.0))
+    rows = vendor.build_rows([line], [MandatoryFinding("unicor", "UNICOR", "l1", 12.0, "https://www.unicor.gov/x")])
+    assert vendor.choose(rows, [line]).source == "UNICOR (unicor.gov)"
+
+
+# --- the requestor's estimate ---------------------------------------------------------------------
+
+def test_a_source_far_from_the_requestors_estimate_is_named() -> None:
+    line = _line(_src("A", "https://a.example.com/", 540.0), _src("B", "https://b.example.com/", 72.0),
+                 _src("C", "https://c.example.com/", 130.0), quantity=450)
+    rows = vendor.build_rows([line], [])
+    assert vendor.estimate_note(rows, [line], Decimal("63000.00")) == (
+        "The requestor's estimate for the purchase is $63000.00. The prices at 2 sources are far from it: "
+        "a.example.com ($243000.00); b.example.com ($32400.00). "
+        "Check that each is for the same item, quantity and term before using it.")
+    assert vendor.estimate_note(rows, [line], Decimal("63000.00"), named=False) == (
+        "The requestor's estimate for the purchase is $63000.00. The prices at 2 sources are far from it. "
+        "Check that each is for the same item, quantity and term before using it.")
+    assert vendor.estimate_note(rows[2:], [line], Decimal("63000.00")) is None
+    assert vendor.estimate_note(rows[:1], [line], Decimal("63000.00")) == (
+        "The requestor's estimate for the purchase is $63000.00. The price at one source is far from it: "
+        "a.example.com ($243000.00). Check that it is for the same item, quantity and term before using it.")
+
+
+@pytest.mark.parametrize("estimate", ["0", "0.00", "-5", "NaN", "Infinity"])
+def test_with_no_estimate_nothing_is_compared(estimate: str) -> None:
+    line = _line(_src("A", "https://a.example.com/", 540.0))
+    assert vendor.estimate_note(vendor.build_rows([line], []), [line], Decimal(estimate)) is None
+
+
+def test_a_source_that_priced_only_some_items_is_not_compared_with_the_estimate() -> None:
+    lines = _two([_src("A", "https://a.example.com/1", 900.0)], [])
+    assert vendor.estimate_note(vendor.build_rows(lines, []), lines, Decimal("10.00")) is None
+
+
+# --- the page beside an item's unit price ---------------------------------------------------------
+
+def test_an_items_link_is_the_page_whose_price_is_nearest_its_unit_price() -> None:
+    line = _line(_src("Low", "https://low.example.com/p", 72.0), _src("Mid", "https://mid.example.com/p", 119.0),
+                 _src("High", "https://high.example.com/p", 540.0))
+    # The unit price is the middle one, and so is the page: not the cheapest source's.
+    assert vendor.item_answer(line)["unit_price"] == "119.00"
+    assert vendor.item_answer(line)["link"] == "https://mid.example.com/p"
+    # A price a person set stands beside the page that is closest to it; the first on a tie.
+    line.manual_unit_price, line.manual_note = 500.0, "Quoted."
+    assert vendor.item_answer(line)["link"] == "https://high.example.com/p"
+    line.sources = [_src("A", "https://a.example.com/p", 10.0), _src("B", "https://b.example.com/p", 12.0)]
+    line.manual_unit_price = 11.0
+    assert vendor.item_answer(line)["link"] == "https://a.example.com/p"
+    # A source with no page gives no link, even when its price is the one shown.
+    line.sources.append(_doc("GSA Advantage contract", "GSA Advantage, contract 47QTCA19D00MM", 11.0))
+    assert vendor.item_answer(line)["link"] == ""

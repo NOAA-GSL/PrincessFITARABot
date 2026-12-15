@@ -276,7 +276,8 @@ def test_what_is_stored_is_the_request_as_received_and_never_the_token(
     assert ask(live).status_code == 202
     result(live)
     kept = store.load(temp_output_dir, REF)
-    assert kept.request == {**BODY, "owner_email": "pat.lee@noaa.gov", "estimated_cost": "420.00"}
+    assert kept.request == {**BODY, "owner_email": "pat.lee@noaa.gov", "estimated_cost": "420.00",
+                            "estimate_source": None}
     assert SECRET not in (temp_output_dir / "preparations" / f"prep-{REF}.json").read_text()
 
 
@@ -1619,3 +1620,34 @@ def test_a_reference_refused_only_as_the_intake_is_written_is_refused_the_same_w
     # Nothing is left waiting: no preparation, or one that says it stopped.
     kept = store.load(temp_output_dir, REF)
     assert kept is None if not there else (kept.status, kept.message) == ("failed", STOPPED)
+
+
+# ── where the estimate comes from ─────────────────────────────────────────────
+
+@pytest.mark.parametrize(("sent", "kept"), [
+    ("GSA Advantage, contract 47QTCA19D00MM", "GSA Advantage, contract 47QTCA19D00MM"),
+    ("  GSA Advantage,\n contract\x0b47QTCA19D00MM ", "GSA Advantage, contract 47QTCA19D00MM"),
+    ("https://www.gsaadvantage.gov/p/1", "https://www.gsaadvantage.gov/p/1"),
+    ("", None), ("   ", None), (None, None),
+])
+def test_the_source_of_the_estimate_is_kept_as_one_line_or_not_at_all(
+        sent: str | None, kept: str | None, live: TestClient, temp_output_dir: Path) -> None:
+    assert ask(live, estimate_source=sent).status_code == 202
+    result(live)
+    assert store.load(temp_output_dir, REF).request["estimate_source"] == kept
+
+
+def test_a_request_without_the_source_of_the_estimate_is_taken_as_before(
+        live: TestClient, temp_output_dir: Path) -> None:
+    assert "estimate_source" not in BODY and ask(live).status_code == 202
+
+
+@pytest.mark.parametrize("sent", ["x" * 201, 7, ["GSA"]])
+def test_a_source_of_the_estimate_that_is_too_long_or_no_text_is_refused(sent: object, live: TestClient) -> None:
+    assert ask(live, estimate_source=sent).status_code == 422
+
+
+def test_the_source_of_the_estimate_reaches_the_brief_and_no_other_field_does() -> None:
+    from app.api.routes.preparations import PreparationRequest
+    brief = PreparationRequest(**{**BODY, "estimate_source": "A quote from CDW-G"}).brief()
+    assert brief.estimate_source == "A quote from CDW-G" and brief.estimated_cost == "420.00"

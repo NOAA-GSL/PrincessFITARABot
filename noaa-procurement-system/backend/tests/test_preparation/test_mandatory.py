@@ -25,6 +25,17 @@ def default_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "MICROPURCHASE_THRESHOLD", 10_000)
 
 
+@pytest.fixture(autouse=True)
+def the_mandatory_sources_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This file is about the sources a purchase must be made from.
+
+    GSA Advantage as market research, which is checked beside them for
+    every purchase that is not office supplies, has its own file
+    (test_gsa_advantage.py).
+    """
+    monkeypatch.setattr(mandatory, "RULES", tuple(rule for rule in mandatory.RULES if rule.mandatory))
+
+
 LINE = EstimateLine(id="l1", description="Thermal label printer {4in}", part_number="ZD421", manufacturer="Zebra")
 LINE2 = EstimateLine(id="l2", description="Label rolls", quantity=12)
 NOT_SEEN = "(listings behind a sign-in, or not indexed by the search engine, were not seen)"

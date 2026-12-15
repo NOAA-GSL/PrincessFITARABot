@@ -210,3 +210,16 @@ def test_an_item_with_a_make_or_a_part_number_is_asked_for_exactly(given: dict[s
 def test_blank_make_and_part_number_are_none() -> None:
     line = EstimateLine(id="l1", description="Rack server", part_number="  ", manufacturer="")
     assert NAMING_SENTENCE_FORM in build_prompt(line, ResearchContext())
+
+
+@pytest.mark.parametrize("line", [
+    EstimateLine(id="l1", description="Slack Enterprise Grid licence", manufacturer="Slack", part_number="GRID-1"),
+    EstimateLine(id="l1", description="Hot tub hammock"),
+], ids=["the exact item", "an item only described"])
+def test_the_prompt_asks_for_sellers_only_and_for_the_term(line: EstimateLine) -> None:
+    prompt = " ".join(build_prompt(line, ResearchContext()).split())
+    assert "Only report a price from a page that offers the item for sale" in prompt
+    assert "Never from an article, a blog, a price guide" in prompt
+    assert "sold by quotation only" in prompt
+    assert "Name the site the price is on, not a site that writes about it." in prompt
+    assert "Never report a monthly price as a yearly one" in prompt

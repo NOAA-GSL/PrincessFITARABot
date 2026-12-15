@@ -4,7 +4,10 @@ No model is involved. A row is one source for the whole purchase: its price
 is what the items it priced would cost there, unit price times quantity. A
 vendor is suggested only among sources that have a website and priced every
 item: a mandatory source first, then GSA, then the lowest price; ties go to
-the lower price, then to the source listed first. A source is a mandatory
+the lower price, then to the source listed first. When those sources are too
+far apart to be pricing the same thing (``apart``), none is suggested for
+being the lowest: only a mandatory source or a GSA one, which is suggested
+for what it is. A source is a mandatory
 one here only when the mandatory-source check (step 4) itself priced every
 item on it: then its price, its link and the reason given for it are all
 that check's. A price the research found on a mandatory source's site does
@@ -25,7 +28,13 @@ import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from app.models.estimate import MAX_UNIT_PRICE, EstimateLine, PriceSource, SourceType
+from app.models.estimate import (
+    MAX_UNIT_PRICE,
+    SOURCES_DISAGREE_RATIO,
+    EstimateLine,
+    PriceSource,
+    SourceType,
+)
 from app.preparation.mandatory import (
     MAX_REFERENCE_LENGTH,
     MIN_UNIT_PRICE,
@@ -656,21 +665,127 @@ def disagreement_note(found: list[tuple[str, Decimal, Decimal]], *, named: bool 
     return f"More than one price was found for the same item{cases} at {at}; {which}{end}"
 
 
-def choose(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
-    """Mark and return the suggested vendor, or None when no source with a website priced every item."""
-    for row in rows:
-        row.chosen = False
+def far_apart(low: Decimal, high: Decimal) -> bool:
+    """Whether two prices for the same purchase are too far apart to be prices for the same thing.
+
+    The measure the estimate uses for the sources of one item
+    (SOURCES_DISAGREE_RATIO).
+    """
+    return high > low * SOURCES_DISAGREE_RATIO
+
+
+def apart(rows: list[PriceRow], lines: list[EstimateLine]) -> tuple[Decimal, Decimal] | None:
+    """The lowest and the highest price among the sources a vendor is suggested from, when they are far apart.
+
+    Those are the sources with a website that priced every item. None when
+    there are fewer than two, or their prices are near enough to one another.
+    """
+    totals = [row.total(lines) for row in rows if row.site is not None and row.complete(lines)]
+    if len(totals) < 2 or not far_apart(min(totals), max(totals)):
+        return None
+    return min(totals), max(totals)
+
+
+def apart_note(rows: list[PriceRow], lines: list[EstimateLine]) -> str | None:
+    """One sentence for a note flag saying why no vendor is suggested among prices that are far apart, or None."""
+    found = apart(rows, lines)
+    if found is None or any(row.chosen for row in rows):
+        return None
+    every = "the item" if len(lines) == 1 else "every item"
+    return (f"No vendor is suggested: the sources with a website that priced {every} are far apart, from "
+            f"${money(found[0])} to ${money(found[1])}, so they may not be pricing the same thing (another "
+            "product, quantity or term). Check each source before choosing one.")
+
+
+def estimate_note(rows: list[PriceRow], lines: list[EstimateLine], estimate: Decimal, *,
+                  named: bool = True) -> str | None:
+    """One sentence for a note flag naming the sources whose price is far from the requestor's estimate, or None.
+
+    Only a source that priced every item is compared: its price is a price
+    for the purchase, as the estimate is. With no estimate (nothing, or
+    less) nothing is compared. ``named=False`` counts the sources instead
+    of naming them.
+    """
+    if not estimate.is_finite() or estimate <= 0:
+        return None
+    far = [(row, total) for row in rows
+           if row.complete(lines) and (total := row.total(lines)) > 0
+           and far_apart(min(total, estimate), max(total, estimate))]
+    if not far:
+        return None
+    start = f"The requestor's estimate for the purchase is ${money(estimate)}."
+    end = "Check that it is for the same item, quantity and term before using it."
+    if len(far) > 1:
+        end = "Check that each is for the same item, quantity and term before using it."
+    if not named:
+        which = "The price at one source is" if len(far) == 1 else f"The prices at {len(far)} sources are"
+        return f"{start} {which} far from it. {end}"
+    said = [f"{row.source} (${money(total)})" for row, total in far[:_MAX_LISTED]]
+    if len(far) > _MAX_LISTED:
+        said.append(f"and {len(far) - _MAX_LISTED} more")
+    which = "The price at one source is" if len(far) == 1 else f"The prices at {len(far)} sources are"
+    return f"{start} {which} far from it: {'; '.join(said)}. {end}"
+
+
+def _tier(row: PriceRow, lines: list[EstimateLine]) -> int:
+    if row.type == MANDATORY:
+        # Not on the word of its type: on the check's own prices.
+        return _MANDATORY_TIER if row.by_check(lines) else _OTHER_TIER
+    return _GSA_TIER if row.type == GSA else _OTHER_TIER
+
+
+def _best(rows: list[PriceRow], lines: list[EstimateLine]) -> PriceRow | None:
+    """The source that would be suggested with nothing against it: see ``choose``."""
     # A source without a website is never suggested: nothing shows where its price is published.
     candidates = [(index, row) for index, row in enumerate(rows) if row.site is not None and row.complete(lines)]
     if not candidates:
         return None
-    def tier(row: PriceRow) -> int:
-        if row.type == MANDATORY:
-            # Not on the word of its type: on the check's own prices.
-            return _MANDATORY_TIER if row.by_check(lines) else _OTHER_TIER
-        return _GSA_TIER if row.type == GSA else _OTHER_TIER
+    return min(candidates, key=lambda pair: (_tier(pair[1], lines), pair[1].total(lines), pair[0]))[1]
 
-    _, best = min(candidates, key=lambda pair: (tier(pair[1]), pair[1].total(lines), pair[0]))
+
+def far_from_known(rows: list[PriceRow], lines: list[EstimateLine], known: Decimal | None) -> PriceRow | None:
+    """The source that would be suggested for its price, when that price is far from the one the requestor knows.
+
+    ``known`` is the requestor's own price for the whole purchase, given
+    with its source; None, or nothing, when they gave none. A rough
+    estimate is not one: it is compared in a note (``estimate_note``) and
+    stops no suggestion.
+    """
+    best = _best(rows, lines)
+    if best is None or known is None or not known.is_finite() or known <= 0 or _tier(best, lines) != _OTHER_TIER:
+        return None
+    total = best.total(lines)
+    return best if far_apart(min(total, known), max(total, known)) else None
+
+
+def known_note(rows: list[PriceRow], lines: list[EstimateLine], known: Decimal | None) -> str | None:
+    """One sentence for a note flag saying why no vendor is suggested beside the requestor's own price, or None."""
+    best = far_from_known(rows, lines, known)
+    if best is None or known is None or any(row.chosen for row in rows):
+        return None
+    return (f"No vendor is suggested: the lowest price found on a website, ${money(best.total(lines))} at "
+            f"{best.source}, is far from the requestor's price of ${money(known)}, so it may not be for the same "
+            "thing. Check it before choosing a vendor.")
+
+
+def choose(rows: list[PriceRow], lines: list[EstimateLine], known: Decimal | None = None) -> PriceRow | None:
+    """Mark and return the suggested vendor, or None when none can be suggested.
+
+    None when no source with a website priced every item, and when those
+    that did are far apart (``apart``): the lowest of prices that may be for
+    different things is no suggestion. Nor is a price far from the one the
+    requestor knows (``known``, see ``far_from_known``). A mandatory source
+    or a GSA one is suggested all the same: for what it is, not for its
+    price.
+    """
+    for row in rows:
+        row.chosen = False
+    best = _best(rows, lines)
+    if best is None:
+        return None
+    if _tier(best, lines) == _OTHER_TIER and (apart(rows, lines) is not None
+                                              or far_from_known(rows, lines, known) is not None):
+        return None
     best.chosen = True
     return best
 
@@ -799,21 +914,27 @@ def shared_platform(link: object) -> str | None:
 
 
 def item_answer(line: EstimateLine) -> dict[str, str]:
-    """A row of the workflow app's ``items``: the estimate's unit price, the cheapest source's page."""
+    """A row of the workflow app's ``items``: the estimate's unit price, and the page of the source nearest it.
+
+    The unit price is the estimate's (the middle of the sources' prices, or
+    a price a person set), so the page beside it is the one whose price is
+    closest to it: the first of them on a tie. Not the cheapest source's,
+    whose price can be far from the one shown.
+    """
     try:
         unit = _amount(line.resolve_unit_price())
     except (ArithmeticError, TypeError, ValueError):
         # A stored price the estimate's own arithmetic cannot take: no unit price is given.
         unit = None
     priced = [(price, source) for source in line.sources if (price := _amount(source.unit_price)) is not None]
-    # The first of the lowest: min keeps the earliest on a tie.
-    cheapest = min(priced, key=lambda pair: pair[0])[1] if priced else None
+    # The first of the nearest: min keeps the earliest on a tie. With no unit price, the lowest.
+    nearest = min(priced, key=lambda pair: abs(pair[0] - unit) if unit is not None else pair[0])[1] if priced else None
     return {
         "description": clean(line.description, MAX_TEXT_LENGTH, normalise=False),
         "part_number": clean(line.part_number, MAX_NAME, normalise=False),
         "quantity": str(line.quantity),
         "unit_price": money(unit) if unit is not None else "",
-        "link": web_link(cheapest.reference) if cheapest else "",
+        "link": web_link(nearest.reference) if nearest else "",
     }
 
 
