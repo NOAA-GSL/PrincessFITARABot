@@ -773,6 +773,16 @@ vendor. A seller on a website is suggested as before, unless its price is far
 from the quote's total. A note says that the items and prices are the
 quote's. With a quote, `estimate_source` is not entered as a price.
 
+A quote is often written for another quantity than is wanted. Before the
+research, the model is asked once, without search, how many of each quoted
+line the request's own words (`what`) ask for. Where they give a number that
+differs from the quote's, that number is the item's quantity, at the quote's
+unit price, and a note says so and that a price can depend on the quantity.
+Where they give none, or the answer cannot be used, the quote's quantity
+stands. The workflow app sends `"changed": true` in `quote` when the requestor
+changed the lines by hand: they are then taken exactly as sent, and the model
+is not asked.
+
 A GSA Advantage price counts as market research and is to be looked for with
 just about every purchase. A web search does not see GSA Advantage's listings
 (live tries on 2026-12-15 returned none of its product pages, also for

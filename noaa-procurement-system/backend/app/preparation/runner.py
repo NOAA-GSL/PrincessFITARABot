@@ -51,7 +51,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import partial
@@ -72,6 +72,7 @@ from app.models.estimate import Estimate, EstimateLine, EstimateResponse, PriceS
 from app.models.package import PackageGenerateRequest, PackageStatus
 from app.models.sourcing import SamRepresentation, SamRepresentationFinding
 from app.preparation import itemise, mandatory, reading, reasonable, store, vendor
+from app.preparation import quote as quote_reading
 from app.preparation.common import NO_ANSWER, OK, SKIPPED, error_outcome, is_error
 from app.preparation.models import (
     MAX_ESTIMATE_SOURCE_LENGTH,
@@ -223,6 +224,12 @@ QUOTE_PARTLY_RESEARCHED = ("The quote lists {count} items. The agent's own price
 QUOTE_NOT_ENTERED = ("The items are those of the quote the requestor uploaded, but the quote's prices could not "
                      "be entered on them: the prices here are what the research found. Check them against the "
                      "quote.")
+QUOTE_QUANTITY = ('The quote is for {quoted} of "{item}" and the request asks for {asked}: {asked} is used, at the '
+                  "quote's unit price. A vendor's price can depend on the quantity, so confirm it. To set the "
+                  "quantity yourself, change the quote's lines in the workflow app.")
+QUOTE_QUANTITIES = ("For {count} of the quote's items the request asks for another quantity than the quote gives "
+                    "(items {numbers}, from the top of the list): the request's quantity is used, at the quote's "
+                    "unit price. A price can depend on the quantity, so confirm them.")
 QUOTE_SOURCE_NOTE = "The price on the quote the requestor uploaded."
 QUOTE_MANUAL_NOTE = "The price on the requestor's quote ({quote})."
 QUOTE_UNNAMED = "The requestor's quote"
@@ -409,6 +416,9 @@ class _Run:
     # The requestor's own price for the whole purchase, once it is entered as the item's: the
     # price they gave with its source, or the total of the quote they uploaded.
     known_price: Decimal | None = None
+    # The quote's lines whose quantity is the request's own, not the quote's: place in the
+    # list (from 1) -> the quantity the quote was written for.
+    requantified: dict[int, int] = field(default_factory=dict)
 
     def time_left(self, by: float = 1.0) -> float:
         """Seconds until the share ``by`` of the time limit has passed; never less than nothing."""
@@ -652,6 +662,33 @@ def _quote_items(quote: Quote) -> list[itemise.DraftItem]:
     ]
 
 
+async def _asked_quantities(run: _Run, items: list[itemise.DraftItem]) -> list[itemise.DraftItem]:
+    """The quote's items with the quantity the request's own words ask for, where they give one.
+
+    A quote is often written for another quantity than is wanted. One call
+    to the model, inside the reading steps' share of the time. When it
+    cannot be told (no answer, a failure, no time), and when the requestor
+    changed the quote's lines themselves, the items are the quote's as they
+    are. Each quantity taken from the request is kept in ``run.requantified``.
+    """
+    if run.brief.quote.changed:
+        return items
+    try:
+        asked = await asyncio.wait_for(
+            quote_reading.asked_quantities(run.provider, run.brief.what,
+                                           [(item.description, item.quantity) for item in items]),
+            run.time_left(READ_BY))
+    except TimeoutError:
+        asked = None
+    if asked is None:
+        return items
+    for number, (item, quantity) in enumerate(zip(items, asked, strict=True), start=1):
+        if quantity is not None and quantity != item.quantity:
+            run.requantified[number] = item.quantity
+            items[number - 1] = replace(item, quantity=quantity)
+    return items
+
+
 async def _itemise(run: _Run) -> itemise.ItemiseResult:
     """Step 1. Never raises: stopped for want of time, it falls back to the text itself, as on any failure.
 
@@ -660,8 +697,9 @@ async def _itemise(run: _Run) -> itemise.ItemiseResult:
     """
     record = run.begin("itemise")
     if run.brief.quote is not None:
+        items = await _asked_quantities(run, _quote_items(run.brief.quote))
         run.end(record, OK)
-        return itemise.ItemiseResult(_quote_items(run.brief.quote), OK, len(run.brief.quote.items))
+        return itemise.ItemiseResult(items, OK, len(run.brief.quote.items))
     # No more items than the workflow app takes rows.
     most = _most_searched()
     try:
@@ -1168,6 +1206,12 @@ async def _quote_prices(run: _Run, lines: list[EstimateLine], searched: int) -> 
                  if (source := sources.get(line.id)) is not None), Decimal(0))
     run.known_price = total
     run.note(QUOTE_USED.format(quote=_quote_said(quote), total=money(total)))
+    if 0 < len(run.requantified) <= MAX_ITEM_NOTES:
+        for number, quoted in run.requantified.items():
+            run.note(QUOTE_QUANTITY.format(quoted=quoted, item=_item(entered[number - 1]),
+                                           asked=entered[number - 1].quantity))
+    elif run.requantified:
+        run.note(QUOTE_QUANTITIES.format(count=len(run.requantified), numbers=_numbers(list(run.requantified))))
     if len(lines) > searched:
         run.note(QUOTE_PARTLY_RESEARCHED.format(count=len(lines), searched=searched))
     return entered

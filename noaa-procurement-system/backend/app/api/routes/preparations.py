@@ -166,6 +166,8 @@ class QuoteBody(TextBody):
     number: str | None = None
     date: str | None = None
     items: list[QuoteItemBody] = Field(..., min_length=1, max_length=quote_reading.MAX_ITEMS)
+    # True when the requestor changed the lines after the file was read: they are then taken as sent.
+    changed: StrictBool = False
 
     @field_validator("vendor")
     @classmethod
@@ -187,7 +189,7 @@ class QuoteBody(TextBody):
             items=tuple(QuoteItem(description=item.description, unit_price=Decimal(item.unit_price),
                                   quantity=item.quantity, part_number=item.part_number,
                                   manufacturer=item.manufacturer) for item in self.items),
-            vendor=self.vendor or "", number=self.number, date=self.date,
+            vendor=self.vendor or "", number=self.number, date=self.date, changed=self.changed,
         )
 
 

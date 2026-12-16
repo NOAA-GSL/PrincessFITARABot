@@ -8,6 +8,7 @@ import pytest
 from app.config import get_settings
 from app.estimates import store as estimate_store
 from app.preparation import itemise, reading, runner
+from app.preparation import quote as quote_reading
 from app.preparation.models import Brief, Quote, QuoteItem
 from tests.conftest import FakeAgentProvider, FillerSpy, grounded_reply
 from tests.test_preparation.test_runner import (
@@ -168,3 +169,92 @@ async def test_a_quote_gives_the_items_and_prices_even_when_the_agent_answers_no
 
 def test_a_quotes_total_is_its_lines_added_up() -> None:
     assert QUOTE.total() == Decimal("892.00")
+
+
+# ── the quantity the request itself asks for ─────────────────────────────────
+
+LICENCES = Quote(items=(QuoteItem(description="Enterprise licence, one year", unit_price=Decimal("118.97"),
+                                  quantity=600, part_number="ENT-1Y"),), vendor="Sample Vendor, Inc.")
+
+
+def asked(provider: FakeAgentProvider, *quantities: int | None) -> None:
+    provider.json_replies[quote_reading.QUANTITY_TASK] = json.dumps({"quantities": list(quantities)})
+
+
+async def test_the_requests_own_quantity_is_used_at_the_quotes_unit_price(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    found(preparing)
+    asked(preparing, 450)
+    prep = await run(ready_to_run, brief=brief(LICENCES, what="450 enterprise licences for one year"))
+    answers = prep.result["answers"]
+    assert answers["items"] == [{"description": "Enterprise licence, one year", "part_number": "ENT-1Y",
+                                 "quantity": "450", "unit_price": "118.97", "link": ""}]
+    assert answers["price_sources"] == [
+        {"source": "Sample Vendor Inc quote (no website)", "type": "Open market", "price": "53536.50", "link": "",
+         "chosen": ""}]
+    said = notes(prep)
+    assert runner.QUOTE_USED.format(quote="Sample Vendor Inc", total="53536.50") in said
+    assert runner.QUOTE_QUANTITY.format(quoted=600, item="Enterprise licence, one year", asked=450) in said
+    # The model was shown the request and the quote's line with its quantity, each in its own marked block.
+    prompt = next(p for p in preparing.json_prompts if quote_reading.QUANTITY_TASK in p)
+    assert "<<<REQUEST\nWhat: 450 enterprise licences for one year\nREQUEST>>>" in prompt
+    assert "<<<QUOTE\n1. Enterprise licence, one year (quoted for 600)\nQUOTE>>>" in prompt
+    assert "Sample Vendor" not in prompt and "118.97" not in prompt
+
+
+@pytest.mark.parametrize("reply", [
+    json.dumps({"quantities": [None]}), json.dumps({"quantities": [600]}), json.dumps({"quantities": [0]}),
+    json.dumps({"quantities": [1.5]}), json.dumps({"quantities": ["450"]}), json.dumps({"quantities": [450, 2]}),
+    json.dumps({"quantities": []}), json.dumps({"quantity": [450]}), "", "450", RuntimeError("no"),
+])
+async def test_without_a_quantity_from_the_request_the_quotes_own_stands(
+        reply: str | Exception, ready_to_run: Path, preparing: FakeAgentProvider,  # noqa: F811
+        fake_filler: FillerSpy) -> None:
+    found(preparing)
+    preparing.json_replies[quote_reading.QUANTITY_TASK] = reply
+    prep = await run(ready_to_run, brief=brief(LICENCES))
+    assert prep.status == "ready" and outcomes(prep)["itemise"] == "ok"
+    assert prep.result["answers"]["items"][0]["quantity"] == "600"
+    assert not any("the request asks for" in note for note in notes(prep))
+
+
+async def test_lines_the_requestor_changed_are_taken_as_sent_and_no_quantity_is_asked_for(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    found(preparing)
+    asked(preparing, 450)
+    changed = Quote(items=LICENCES.items, vendor=LICENCES.vendor, changed=True)
+    prep = await run(ready_to_run, brief=brief(changed, what="450 enterprise licences for one year"))
+    assert prep.result["answers"]["items"][0]["quantity"] == "600"
+    assert not any(quote_reading.QUANTITY_TASK in prompt for prompt in preparing.json_prompts)
+
+
+async def test_only_the_lines_the_request_gives_a_quantity_for_are_changed(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    found(preparing)
+    asked(preparing, None, 10)
+    prep = await run(ready_to_run, brief=brief())
+    assert [item["quantity"] for item in prep.result["answers"]["items"]] == ["2", "10"]
+    assert [note for note in notes(prep) if "the request asks for" in note] == [
+        runner.QUOTE_QUANTITY.format(quoted=4, item="Label rolls, case", asked=10)]
+
+
+async def test_many_changed_quantities_are_said_in_one_note(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    items = tuple(QuoteItem(description=f"Bracket size {n}", unit_price=Decimal("10.00")) for n in range(1, 6))
+    preparing.json_replies[reading.READ_TASK] = json.dumps(READ)
+    mandatory_replies(preparing)
+    asked(preparing, 3, 3, None, 3, 3)
+    prep = await run(ready_to_run, brief=brief(Quote(items=items)))
+    assert [item["quantity"] for item in prep.result["answers"]["items"]] == ["3", "3", "1", "3", "3"]
+    assert runner.QUOTE_QUANTITIES.format(count=4, numbers="1, 2, 4 and 5") in notes(prep)
+
+
+async def test_a_slow_answer_about_the_quantities_is_not_waited_for(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "PREPARATION_TIMEOUT_SECONDS", 3)
+    monkeypatch.setattr(runner, "READ_BY", 0.05)
+    preparing.delay = 30
+    mandatory_replies(preparing)
+    prep = await run(ready_to_run, brief=brief(LICENCES))
+    assert prep.status == "ready" and prep.result["answers"]["items"][0]["quantity"] == "600"

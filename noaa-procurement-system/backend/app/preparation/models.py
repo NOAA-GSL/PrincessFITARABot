@@ -72,6 +72,9 @@ class Quote:
     vendor: str = ""
     number: str | None = None
     date: str | None = None
+    # The requestor changed the lines in the workflow app after the file was read: they are
+    # taken exactly as sent, and no quantity is read from the request's own text instead.
+    changed: bool = False
 
     def total(self) -> Decimal:
         """The quote's lines added up, to the cent."""

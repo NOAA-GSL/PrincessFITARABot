@@ -152,6 +152,8 @@ def test_the_quote_reaches_the_brief() -> None:
             for item in brief.quote.items] == [("Thermal label printer", "ZD421", "Zebra", 2, "395.00"),
                                                ("Label rolls, case", None, None, 1, "25.00")]
     assert str(brief.quote.total()) == "815.00"
+    assert brief.quote.changed is False
+    assert PreparationRequest(**{**BODY, "quote": {**QUOTE, "changed": True}}).brief().quote.changed is True
 
 
 def test_a_quote_is_kept_as_one_line_each_and_what_is_blank_is_none() -> None:
@@ -167,7 +169,7 @@ def test_a_quote_is_kept_as_one_line_each_and_what_is_blank_is_none() -> None:
 @pytest.mark.parametrize("quote", [
     {**QUOTE, "items": []}, {"vendor": "Sample Vendor, Inc."}, {**QUOTE, "items": [ITEM] * 51},
     {**QUOTE, "vendor": "v" * 121}, {**QUOTE, "number": "n" * 101}, {**QUOTE, "date": "d" * 41},
-    {**QUOTE, "vendor": 7}, "a quote", ["a quote"],
+    {**QUOTE, "vendor": 7}, "a quote", ["a quote"], {**QUOTE, "changed": "yes"}, {**QUOTE, "changed": 1},
     {**QUOTE, "items": [{**ITEM, "description": "  "}]}, {**QUOTE, "items": [{**ITEM, "description": "d" * 201}]},
     {**QUOTE, "items": [{**ITEM, "part_number": "n" * 121}]},
     {**QUOTE, "items": [{**ITEM, "unit_price": "0"}]}, {**QUOTE, "items": [{**ITEM, "unit_price": "0.004"}]},

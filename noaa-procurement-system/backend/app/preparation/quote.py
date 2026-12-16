@@ -21,7 +21,7 @@ from typing import Any
 from app.llm.base import LLMProvider
 from app.models.estimate import MAX_QUANTITY, MAX_UNIT_PRICE
 from app.preparation.common import DATA_NOTE, ask_json, fenced, strict_object
-from app.preparation.models import money
+from app.preparation.models import MAX_TEXT_LENGTH, money
 from app.text_clean import clean
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,55 @@ Reply with JSON only, no markdown, in exactly this form:
 {"vendor": null, "quote_number": null, "quote_date": null, "valid_until": null, "product": null, "total": null,
  "items": [{"description": "...", "manufacturer": null, "part_number": null, "quantity": 1, "unit_price": 0.00}]}
 """
+
+
+QUANTITY_TASK = "Task: read how many of each quoted item a purchase request asks for."
+_QUANTITY_RULES = QUANTITY_TASK + """
+You help a US government office prepare a small purchase. The first marked
+block below says, in the requestor's own words, what they want to buy. The
+second lists, one per numbered line, the items of a quote they already have,
+each with the quantity the quote was written for.
+
+For each numbered line, in order, give the quantity the requestor's own words
+ask for of that item: a whole number. Give null when their words give no
+quantity for it. Do not take a quantity from the quote, and do not guess one.
+Reply with JSON only, no markdown, in exactly this form, with one entry per numbered line:
+{"quantities": [null]}
+"""
+
+
+def build_quantity_prompt(what: str, items: list[tuple[str, int]]) -> str:
+    """The prompt asking how many of each of the quote's lines (description, quantity quoted) the request asks for."""
+    lines = [f"{number}. {clean(description, MAX_DESCRIPTION)} (quoted for {quantity})"
+             for number, (description, quantity) in enumerate(items, start=1)]
+    # Concatenated, not formatted: the text can contain braces.
+    return (_QUANTITY_RULES + "\n" + DATA_NOTE + fenced("REQUEST", [f"What: {clean(what, MAX_TEXT_LENGTH)}"])
+            + fenced("QUOTE", lines))
+
+
+def parse_quantities(text: str, count: int) -> list[int | None] | None:
+    """The quantity asked for of each line, None where the request gives none; None when the reply is not usable.
+
+    Not usable: anything but the asked-for JSON with exactly one entry per
+    line. An entry that is no quantity (a fraction, nothing, too many) is
+    taken as none given: the quote's own quantity then stands for that line.
+    """
+    data = strict_object(text, frozenset({"quantities"}))
+    raw = data["quantities"] if data else None
+    if not isinstance(raw, list) or len(raw) != count:
+        return None
+    return [None if value is None else _quantity(value) for value in raw]
+
+
+async def asked_quantities(provider: LLMProvider, what: str, items: list[tuple[str, int]]) -> list[int | None] | None:
+    """Ask the model how many of each quoted line the request asks for. Never raises: None when it cannot be told."""
+    try:
+        reply = await ask_json(provider, build_quantity_prompt(what, items))
+    except Exception as e:
+        # Type only: the error text could echo the prompt.
+        logger.warning("Reading the quantities a request asks for failed: %s", type(e).__name__)
+        return None
+    return parse_quantities(reply, len(items))
 
 
 class NotAQuoteFile(Exception):
