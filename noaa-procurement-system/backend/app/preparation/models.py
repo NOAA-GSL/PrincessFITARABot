@@ -49,6 +49,36 @@ def now_iso() -> str:
 
 
 @dataclass(frozen=True)
+class QuoteItem:
+    """One line of the requestor's quote, as the workflow app sent it."""
+    description: str
+    # Dollars and cents, at least a cent.
+    unit_price: Decimal
+    quantity: int = 1
+    part_number: str | None = None
+    manufacturer: str | None = None
+
+
+@dataclass(frozen=True)
+class Quote:
+    """A quote from the requestor's own market research, as it was read from the file they uploaded.
+
+    The workflow app keeps the file and sends what was read from it. The
+    text is a model's, written from a document a vendor wrote: cleaned and
+    cut to length, but untrusted, like an item of step 1.
+    """
+    items: tuple[QuoteItem, ...]
+    # "" when the vendor's name was not read.
+    vendor: str = ""
+    number: str | None = None
+    date: str | None = None
+
+    def total(self) -> Decimal:
+        """The quote's lines added up, to the cent."""
+        return sum((item.unit_price * item.quantity for item in self.items), Decimal(0)).quantize(_CENT, ROUND_HALF_UP)
+
+
+@dataclass(frozen=True)
 class Brief:
     """Everything the agent may know about the purchase.
 
@@ -68,6 +98,11 @@ class Brief:
     # text ("GSA Advantage, contract 47QTCA19D00MM"). Never put into a prompt: it is used
     # only after the searches, to enter the requestor's price beside what they found.
     estimate_source: str | None = None
+    # The requestor's quote, when they uploaded one. Its items are the purchase's items, with
+    # the quote's prices: each is given to the price research as an item typed in step 1 is.
+    # The vendor, the number and the date are never put into a prompt as text to read: the
+    # vendor's name is given to the research only as a seller whose own prices do not count.
+    quote: Quote | None = None
 
 
 class StepRecord(BaseModel):

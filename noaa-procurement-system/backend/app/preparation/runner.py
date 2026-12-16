@@ -82,6 +82,8 @@ from app.preparation.models import (
     UNREACHABLE,
     Brief,
     Preparation,
+    Quote,
+    QuoteItem,
     StepName,
     StepRecord,
     money,
@@ -212,6 +214,23 @@ REQUESTOR_PRICE_NOT_USED = ("The requestor's price, from {source}, could not be 
                             "Enter it in the workflow app.")
 REQUESTOR_SOURCE_NOTE = "The requestor's price, given with the purchase request."
 REQUESTOR_MANUAL_NOTE = "The requestor's price, from {source}."
+# The requestor's quote: what is said of it, and how its prices are entered.
+QUOTE_USED = ("The items, their quantities and their prices are taken from the quote the requestor uploaded "
+              "({quote}): ${total} in all. Its vendor is listed in the price sources and is not suggested: "
+              "choose the vendor yourself. What the agent's own research found is listed beside it as a check.")
+QUOTE_PARTLY_RESEARCHED = ("The quote lists {count} items. The agent's own price research looked for the first "
+                           "{searched} only: the others have the quote's price and nothing beside it.")
+QUOTE_NOT_ENTERED = ("The items are those of the quote the requestor uploaded, but the quote's prices could not "
+                     "be entered on them: the prices here are what the research found. Check them against the "
+                     "quote.")
+QUOTE_SOURCE_NOTE = "The price on the quote the requestor uploaded."
+QUOTE_MANUAL_NOTE = "The price on the requestor's quote ({quote})."
+QUOTE_UNNAMED = "The requestor's quote"
+QUOTE_VENDOR_NOT_READ = "vendor not read"
+# The most of a quote's vendor, number and date that a note or a source's name gives.
+MAX_QUOTE_VENDOR = 80
+MAX_QUOTE_NUMBER = 40
+MAX_QUOTE_DATE = 20
 _GSA_WORD = re.compile(r"\bGSA\b", re.IGNORECASE)
 _GSA_SITES = ("gsaadvantage.gov", "gsa.gov")
 _CENT = Decimal("0.01")
@@ -387,7 +406,8 @@ class _Run:
     flags: list[dict[str, str]] = field(default_factory=list)
     # The steps the run stopped itself, for want of time.
     cut: set[StepName] = field(default_factory=set)
-    # The requestor's own price for the whole purchase, once it is entered as the item's.
+    # The requestor's own price for the whole purchase, once it is entered as the item's: the
+    # price they gave with its source, or the total of the quote they uploaded.
     known_price: Decimal | None = None
 
     def time_left(self, by: float = 1.0) -> float:
@@ -609,11 +629,41 @@ class _WhileCurrent:
 
 
 # ── Steps 1 and 2 ────────────────────────────────────────────────────────────
+def _most_searched() -> int:
+    """How many items are searched for at most: the setting's limit, and no more than the workflow app takes rows."""
+    return min(max(1, get_settings().PREPARATION_MAX_ITEMS), MAX_ROWS)
+
+
+def _quote_items(quote: Quote) -> list[itemise.DraftItem]:
+    """The quote's lines as the purchase's items, in the quote's order: no more than the workflow app takes rows.
+
+    The text was read from a vendor's document by a model, and the
+    workflow app has kept it since: cleaned again here, as step 1 cleans
+    what it keeps.
+    """
+    return [
+        itemise.DraftItem(
+            description=clean(item.description, itemise.MAX_DESCRIPTION, normalise=False) or "Item",
+            manufacturer=clean(item.manufacturer, itemise.MAX_IDENTIFIER, normalise=False) or None,
+            part_number=clean(item.part_number, itemise.MAX_IDENTIFIER, normalise=False) or None,
+            quantity=item.quantity,
+        )
+        for item in quote.items[:MAX_ROWS]
+    ]
+
+
 async def _itemise(run: _Run) -> itemise.ItemiseResult:
-    """Step 1. Never raises: stopped for want of time, it falls back to the text itself, as on any failure."""
+    """Step 1. Never raises: stopped for want of time, it falls back to the text itself, as on any failure.
+
+    With a quote from the requestor no model is asked: the quote's lines
+    are the items.
+    """
     record = run.begin("itemise")
+    if run.brief.quote is not None:
+        run.end(record, OK)
+        return itemise.ItemiseResult(_quote_items(run.brief.quote), OK, len(run.brief.quote.items))
     # No more items than the workflow app takes rows.
-    most = min(max(1, get_settings().PREPARATION_MAX_ITEMS), MAX_ROWS)
+    most = _most_searched()
     try:
         found = await asyncio.wait_for(itemise.itemise(run.provider, run.brief.what, most), run.time_left(READ_BY))
     except TimeoutError as e:
@@ -734,12 +784,17 @@ def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: r
 
 
 # ── Step 3 ───────────────────────────────────────────────────────────────────
-def _new_estimate(run: _Run, items: list[itemise.DraftItem], research_run_id: str) -> tuple[list[EstimateLine], list[str]]:
+def _new_estimate(run: _Run, items: list[itemise.DraftItem], research_run_id: str,
+                  most: int | None = None) -> tuple[list[EstimateLine], list[str]]:
     """Replace the intake's estimate with the items, marked for research. Returns the lines and those marked.
 
     Called holding the preparation's lock (see ``_if_mine``). A stored
     estimate that cannot be read is replaced like any other: nothing of it
     can be kept, and left in place it would stop this run and every later one.
+
+    ``most``, when given, is how many of the items are marked, from the
+    top: the items of a quote are all kept, since each has the quote's
+    price, but no more of them are searched for than of items typed.
     """
     lines = [
         EstimateLine(id=uuid4().hex[:12], description=item.description, part_number=item.part_number,
@@ -750,7 +805,8 @@ def _new_estimate(run: _Run, items: list[itemise.DraftItem], research_run_id: st
 
     def replace(current: Estimate | None) -> Estimate:
         now = now_iso()
-        started[:] = research_runner.mark_running(lines, research_run_id)
+        started[:] = research_runner.mark_running(
+            lines, research_run_id, line_ids=None if most is None else [line.id for line in lines[:most]])
         return Estimate(intake_id=run.intake_id, lines=lines,
                         created_at=current.created_at if current else now, updated_at=now)
 
@@ -816,11 +872,12 @@ async def _research(run: _Run, record: StepRecord, lines: list[EstimateLine], st
     stopped for want of time keeps the prices it had found.
     """
     stopped: str | None = None
+    # The vendor of the requestor's quote is no independent source of a price for what it quoted.
+    quoted_by = run.brief.quote.vendor if run.brief.quote is not None else ""
     try:
-        # No quote is involved, so no vendor is excluded.
         await asyncio.wait_for(
             research_runner.run(run.output_dir, run.intake_id, started, research_run_id, run.provider,
-                                ResearchContext()),
+                                ResearchContext(vendor_names=[quoted_by] if quoted_by else [])),
             run.time_left(SEARCH_BY),
         )
     except TimeoutError as e:
@@ -1015,6 +1072,105 @@ async def _requestor_price(run: _Run, lines: list[EstimateLine]) -> list[Estimat
     run.note(REQUESTOR_PRICE.format(total=money(total), unit=money(source.unit_price), source=said))
     run.known_price = total
     return [entered]
+
+
+def _quote_said(quote: Quote) -> str:
+    """The quote as a note names it: its vendor, then its number and its date when it has them.
+
+    Each as a name is written (``vendor.plain_name``) and cut: nothing of
+    it can end the sentence it is put in.
+    """
+    said = [vendor.plain_name(quote.vendor)[:MAX_QUOTE_VENDOR].rstrip() or QUOTE_VENDOR_NOT_READ]
+    number = vendor.plain_name(quote.number or "")[:MAX_QUOTE_NUMBER].rstrip()
+    dated = vendor.plain_name(quote.date or "")[:MAX_QUOTE_DATE].rstrip()
+    if number:
+        said.append("number " + number)
+    if dated:
+        said.append("dated " + dated)
+    return ", ".join(said)
+
+
+def _quote_source(quote: Quote, item: QuoteItem) -> PriceSource | None:
+    """The quote's price for one of its lines, as a source a person entered; None when it cannot be one.
+
+    Every line's source has the same name and the same reference, so the
+    quote is one row of the price sources. The reference is a document, not
+    a web address: the row has no website, and a source without one is
+    never suggested as the vendor.
+    """
+    name = vendor.plain_name(quote.vendor)[:MAX_QUOTE_VENDOR].rstrip()
+    number = vendor.plain_name(quote.number or "")[:MAX_QUOTE_NUMBER].rstrip()
+    shown = f"{name} quote" if name else QUOTE_UNNAMED
+    if number:
+        shown += " " + number
+    try:
+        return PriceSource(
+            id=uuid4().hex[:12], found_by="user", source_type=SourceType.OTHER, name=shown,
+            reference="Quote uploaded by the requestor: " + _quote_said(quote),
+            unit_price=float(item.unit_price),
+            as_of_date=datetime.now().astimezone().date().isoformat(), note=QUOTE_SOURCE_NOTE,
+        )
+    except (ArithmeticError, ValidationError):
+        return None
+
+
+def _enter_quote_prices(run: _Run, line_ids: list[str], sources: dict[str, PriceSource]) -> list[EstimateLine] | None:
+    """Enter the quote's price on each of the estimate's lines: a source beside the others, and the price used.
+
+    Called holding the preparation's lock (see ``_if_mine``). As the
+    requestor's own price is entered (``_enter_requestor_price``): the
+    quote's price stands as the line's own, and what the research found
+    stays on the line as its sources. None, and nothing written, when the
+    estimate's lines are no longer the ones this run made.
+    """
+    note = QUOTE_MANUAL_NOTE.format(quote=_quote_said(run.brief.quote))
+
+    def apply(current: Estimate | None) -> Estimate:
+        if current is None or [line.id for line in current.lines] != line_ids:
+            raise _NothingToSettle
+        for line in current.lines:
+            source = sources.get(line.id)
+            if source is None:
+                continue
+            line.sources.append(source)
+            line.manual_unit_price = source.unit_price
+            line.manual_note = note
+        return current
+
+    try:
+        return list(estimate_store.mutate(run.output_dir, run.intake_id, apply).lines)
+    except _NothingToSettle:
+        return None
+
+
+async def _quote_prices(run: _Run, lines: list[EstimateLine], searched: int) -> list[EstimateLine]:
+    """Enter the prices of the requestor's quote on its items. Returns the lines as they then are.
+
+    After the research, never before it: a line that already has a price
+    from a person is not searched for, and the search is the check on the
+    quote. The lines are the quote's own, in its order (``_quote_items``).
+    """
+    quote = run.brief.quote
+    sources = {line.id: source for line, item in zip(lines, quote.items, strict=False)
+               if (source := _quote_source(quote, item)) is not None}
+    entered: list[EstimateLine] | None = None
+    if len(sources) == len(lines):
+        try:
+            entered = await _if_mine(run, _enter_quote_prices, run, [line.id for line in lines], sources)
+        except _Superseded:
+            raise
+        except Exception as e:
+            logger.warning("A quote's prices could not be entered on an estimate: %s", type(e).__name__)
+    if entered is None:
+        run.note(QUOTE_NOT_ENTERED)
+        return lines
+    total = sum((Decimal(str(source.unit_price)) * line.quantity for line in entered
+                 if (source := sources.get(line.id)) is not None), Decimal(0))
+    run.known_price = total
+    run.note(QUOTE_USED.format(quote=_quote_said(quote), total=money(total)))
+    if len(lines) > searched:
+        run.note(QUOTE_PARTLY_RESEARCHED.format(count=len(lines), searched=searched))
+    return entered
 
 
 def _is_unlisted(source: PriceSource) -> bool:
@@ -1527,11 +1683,15 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     # sources. Both search for the same items, the lines of a fresh estimate.
     research_record = run.begin("research")
     research_run_id = uuid4().hex[:12]
-    lines, started = await _if_mine(run, _new_estimate, run, items.items, research_run_id)
+    # The items of a quote are all kept, each with the quote's price; no more of them are
+    # searched for than of items typed.
+    quoted = run.brief.quote is not None
+    most = _most_searched() if quoted else None
+    lines, started = await _if_mine(run, _new_estimate, run, items.items, research_run_id, most)
     mandatory_record = run.begin("mandatory")
     searches = (
         asyncio.ensure_future(_research(run, research_record, lines, started, research_run_id)),
-        asyncio.ensure_future(_mandatory(run, mandatory_record, read.reading, lines)),
+        asyncio.ensure_future(_mandatory(run, mandatory_record, read.reading, lines[:most])),
     )
     try:
         lines, checked = await asyncio.gather(*searches)
@@ -1541,7 +1701,8 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     # A run that was overtaken while it searched ends here: its searches were
     # refused (see _WhileCurrent), and what is left of it is nobody's.
     await _still_mine(run.output_dir, run.intake_id, run.run_id)
-    lines = await _requestor_price(run, lines)
+    # A quote's prices are its items' prices; without one, the requestor's own price for the purchase.
+    lines = await (_quote_prices(run, lines, most) if most is not None else _requestor_price(run, lines))
     _looked_up_on_gsa(run, checked)
     _note_items(run, lines)
     for text in checked.notes:

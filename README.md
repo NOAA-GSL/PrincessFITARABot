@@ -649,8 +649,9 @@ calls above: 404 while the service API is off, 401 without the right token.
 |------|---------|
 | `POST /api/service/preparations` | Ask for a preparation. Answers at once. |
 | `GET /api/service/preparations/{external_ref}` | Read it. |
+| `POST /api/service/quotes/read?filename=…` | Read a quote the requestor uploaded. The body is the file. See [The requestor's quote](#the-requestors-quote). |
 
-The body of the `POST` is JSON of at most 64 KiB:
+The body of `POST /api/service/preparations` is JSON of at most 64 KiB:
 
 | Field | |
 |-------|---|
@@ -664,6 +665,7 @@ The body of the `POST` is JSON of at most 64 KiB:
 | `extra_approvals` | Optional. The workflow app's own list of `{key, label}`: at most 100, a key at most 200 characters. |
 | `is_it_purchase` | `true` or `false` when a person has settled whether this is IT; `null` or absent when nobody has. |
 | `estimate_source` | Optional. Where `estimated_cost` comes from, when the requestor knows the price: a web address or one line of text (a GSA contract number, a quote), at most 200 characters. `null`, absent or blank when they gave none. See [The requestor's own price](#the-requestors-own-price). |
+| `quote` | Optional. What was read from the quote the requestor uploaded: `{vendor, number, date, items}`, the items `{description, part_number, manufacturer, quantity, unit_price}`, from one to 50 of them. `null` or absent when they uploaded none. See [The requestor's quote](#the-requestors-quote). |
 
 | Answer to the `POST` | Meaning |
 |----------------------|---------|
@@ -734,6 +736,42 @@ suggested, for what they are. The price research keeps a price only from a
 site that can sell the item: not from a school's site, not from a page whose
 address marks an article, a guide or a forum, and not when the model names
 one site and the search cites another.
+
+#### The requestor's quote
+
+A requestor who has a quote, a price list or a catalog page from their market
+research uploads it in the workflow app, which keeps the file and shows it to
+the people who review the request. `POST /api/service/quotes/read` reads it:
+the body is the file itself, at most 10 MB, and `filename` says what it is by
+its ending: a PDF, a Word document (`.docx`) or an Excel workbook (`.xlsx`).
+The file's text is given to the model once, without search, inside the marked
+block of the prompt, and the answer is what was read:
+
+```json
+{"quote": {"vendor": "", "number": "", "date": "", "valid_until": "", "total": "815.00", "title": "",
+           "items": [{"description": "", "part_number": "", "manufacturer": "", "quantity": 1, "unit_price": "395.00"}]}}
+```
+
+Text that the quote does not give is empty; `total` is the quote's own, or its
+lines added up. Nothing of the file or of the reading is stored by this
+application or logged. The call answers 415 for another type of file (or one
+that is not what its name says), 413 for one too large, 422 when no priced
+line could be read (a scan is a picture: its text cannot be read) and 503
+when the agent cannot be asked just now, each with a sentence in `detail`
+that the requestor can be shown.
+
+The workflow app sends the reading back as `quote` with the preparation it
+asks for. The quote's lines are then the purchase's items, in the quote's
+order, and no model is asked what the items are. The price research runs as
+it does for items that were typed, for the first `PREPARATION_MAX_ITEMS` of
+them, and is told that the quote's vendor is no independent source. After
+the research the quote's price is entered on each item, as a source a person
+entered and as the price the estimate uses: what the research found stays
+beside it as a check. The quote is one row of the price sources, without a
+website, so its vendor is never the suggested one: the requestor chooses the
+vendor. A seller on a website is suggested as before, unless its price is far
+from the quote's total. A note says that the items and prices are the
+quote's. With a quote, `estimate_source` is not entered as a price.
 
 A GSA Advantage price counts as market research and is to be looked for with
 just about every purchase. A web search does not see GSA Advantage's listings
