@@ -266,7 +266,7 @@ def create_intake(
     # app. What only the server sets is carried over from the stored record and
     # never taken from the request, so a browser can neither set nor clear it.
     carried = (
-        {key: existing.get(key) for key in ("source", "purchase_path", "return_url")}
+        {key: existing.get(key) for key in ("source", "purchase_path", "return_url", "pr_number")}
         if identity.made_by_service(existing) else {}
     )
     session_data.update(carried)

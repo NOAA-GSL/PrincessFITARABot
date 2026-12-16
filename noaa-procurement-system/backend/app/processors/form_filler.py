@@ -143,6 +143,12 @@ class NOAAFormFiller:
         # does in the intake's id, so every document is written directly
         # inside the output directory.
         self.file_ref = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "-", str(self.req_num))
+        # The number the forms give as the requisition number: the PR number the requestor
+        # already has, when the workflow app sent one, else the requisition number itself.
+        # File names and logs keep the requisition number (the workflow app's reference).
+        pr_number = intake_data.get("pr_number")
+        self.shown_number = (pr_number.strip() if isinstance(pr_number, str) else "") or intake_data.get(
+            "requisition_number", "")
 
         # Cache for AI-generated narrative content (description / purpose_mission /
         # impact) — generated once per package and reused across forms (IAA-B,
@@ -190,7 +196,7 @@ class NOAAFormFiller:
             # Fill procurement data
             self._set_cell(summary, "C6", self.data.get("procurement_name", ""))
             self._set_cell(summary, "C7", self.data.get("contract_type", ""))
-            self._set_cell(summary, "C8", self.data.get("requisition_number", ""))
+            self._set_cell(summary, "C8", self.shown_number)
 
             # Per-team portability (PR 2 fixes.md): contact name + phone in Summary.
             tm = defaults.contacts()["task_manager"]
@@ -630,7 +636,7 @@ class NOAAFormFiller:
             # short tokens — match them exactly or python-docx silently leaves
             # them in place.
             replacements = {
-                "[Insert Requisition Number here]": self.data.get("requisition_number", ""),
+                "[Insert Requisition Number here]": self.shown_number,
                 "[Insert purpose of requisition here]": purpose_text,
                 "[Insert justification here]": background_text,
                 # "[Insert technical specifications here]" handled separately
@@ -769,7 +775,7 @@ class NOAAFormFiller:
 
             # --- Build derived values ---
             procurement_name = self.data.get("procurement_name", "")
-            requisition_number = self.data.get("requisition_number", "")
+            requisition_number = self.shown_number
             # A supply, or a service with the override, has no period of performance.
             period_applies = self._period_applies()
             # The intake stores a missing date as null, hence `or`.
@@ -1189,7 +1195,7 @@ class NOAAFormFiller:
             tm = defaults.contacts()["task_manager"]
 
             replacements = {
-                "[REQUISITION_NUMBER]": self.data.get("requisition_number", ""),
+                "[REQUISITION_NUMBER]": self.shown_number,
                 "[PROCUREMENT_NAME]": self.data.get("procurement_name", ""),
                 "[ESTIMATED_VALUE]": f"${self.data.get('estimated_value', '')}",
                 "[DELIVERY_DATE]": self.data.get("delivery_schedule") or "TBD",
@@ -1197,7 +1203,7 @@ class NOAAFormFiller:
                 "[RATIONALE_JUSTIFICATION]": rationale_justification,
                 "[DATE]": datetime.now().astimezone().strftime("%m/%d/%Y"),
                 # Legacy placeholder replacements
-                "Insert PR number here": self.data.get("requisition_number", ""),
+                "Insert PR number here": self.shown_number,
                 "<Description of the product or service>": self.data.get("product_description", self.data.get("procurement_name", "")),
                 "<This needs to be the product or service name>": self.data.get("product_name", self.data.get("procurement_name", "")),
                 # Per-team portability placeholders
@@ -1352,7 +1358,7 @@ class NOAAFormFiller:
                 "Office": f"{office.get('line_office', '')}/{office.get('name', '')}".strip("/"),
                 "Contact Person": self.data.get("contact_name") or tm.get("name", ""),
                 "Telephone": self.data.get("contact_phone") or tm.get("phone", ""),
-                "Requisition No": self.data.get("requisition_number", ""),
+                "Requisition No": self.shown_number,
                 "Name of ICT Item": ict_item,
                 "Approving Official Review  Name": tm.get("name", ""),
             }
@@ -1583,7 +1589,7 @@ class NOAAFormFiller:
 
             form_data = {
                 # Requestor section
-                "Requirement Title": self.data.get("requisition_number", ""),
+                "Requirement Title": self.shown_number,
                 "POC Name": self.data.get("contact_name") or tm.get("name", ""),
                 "LabBranchDN": f"{office.get('line_office', '')}/{office.get('abbreviation', '')}".strip("/"),
                 "Contract Period of Performance": pop,
@@ -1953,7 +1959,7 @@ class NOAAFormFiller:
 
         content = f"""# NOAA Procurement Package Summary
 
-**Requisition Number:** {self.data.get('requisition_number', '')}
+**Requisition Number:** {self.shown_number}
 **Procurement Name:** {self.data.get('procurement_name', '')}
 **Generated:** {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S')}
 

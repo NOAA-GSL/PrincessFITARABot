@@ -58,6 +58,9 @@ EMAIL_TEXT = re.compile(r"[!#-~]+")
 # What a name may not hold once it has been cleaned (``pasted``): of these, only a carriage return is left by then.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 MAX_BODY = 64 * 1024
+MAX_PR_NUMBER = 100
+# Where the intake keeps the requestor's PR number (not a field of the wizard: see put_intake).
+PR_NUMBER = "pr_number"
 # Visible ASCII without the backslash: no spaces, line breaks or other control characters.
 URL_TEXT = re.compile(r"[\x21-\x5b\x5d-\x7e]{1,2000}")
 # A prefix pins the site only when it names scheme and host and ends the host with "/".
@@ -165,6 +168,20 @@ def an_owner(value: str) -> str:
     return value
 
 
+def a_pr_number(value: str | None) -> str | None:
+    """The PR number as it is kept: one line of at most MAX_PR_NUMBER characters, or None for one that is blank.
+
+    It is written into forms as it stands. A control character nobody
+    typed is taken as a space (``pasted``), and the spaces are run together.
+    """
+    if value is None:
+        return None
+    value = " ".join(pasted(value).split())
+    if len(value) > MAX_PR_NUMBER:
+        raise ValueError(f"At most {MAX_PR_NUMBER} characters.")
+    return value or None
+
+
 def a_return_link(value: str | None) -> str | None:
     """The return link, when it is written as one. Whether it is under RETURN_URL_PREFIX is asked by the route."""
     if value is not None and not URL_TEXT.fullmatch(value):
@@ -180,11 +197,19 @@ class ServiceIntake(TextBody):
     purchase_path: Literal["micropurchase", "over_micropurchase"] | None = None
     estimated_value: str | None = None
     return_url: str | None = None
+    # The purchase request (PR) number the requestor already has from the purchasing
+    # system, when they have one. The forms then give it as the requisition number.
+    pr_number: str | None = None
 
     @field_validator("external_ref")
     @classmethod
     def _ref(cls, value: str) -> str:
         return a_reference(value)
+
+    @field_validator("pr_number")
+    @classmethod
+    def _pr(cls, value: str | None) -> str | None:
+        return a_pr_number(value)
 
     @field_validator("owner_email")
     @classmethod
@@ -395,6 +420,9 @@ def put_intake(body: ServiceIntake, settings: Settings, *, purpose: str | None =
 
     data["purchase_path"] = body.purchase_path
     data["return_url"] = body.return_url
+    # The request's own, each time: one that was taken off the request is taken off here.
+    # The forms give it as the requisition number (form_filler); files and ids keep the reference.
+    data[PR_NUMBER] = body.pr_number
     data["updated_at"] = now
     if created:
         # Before the intake exists, so that a package left by an earlier intake

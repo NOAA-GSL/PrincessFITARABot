@@ -38,6 +38,7 @@ from app.api.routes.service import (
     REF,
     ServiceIntake,
     _own_intake,
+    a_pr_number,
     a_reference,
     a_return_link,
     an_owner,
@@ -212,11 +213,14 @@ class PreparationRequest(TextBody):
     estimate_source: str | None = None
     # What was read from the quote the requestor uploaded, when they uploaded one: null or absent otherwise.
     quote: QuoteBody | None = None
+    # The PR number the requestor already has, when they have one. For the forms: no model is given it.
+    pr_number: str | None = None
 
     # The reference, the owner and the return link are held to the rules of an intake.
     _ref = field_validator("external_ref")(a_reference)
     _owner = field_validator("owner_email")(an_owner)
     _url = field_validator("return_url")(a_return_link)
+    _pr = field_validator("pr_number")(a_pr_number)
 
     @field_validator("what", "why")
     @classmethod
@@ -287,7 +291,7 @@ class PreparationRequest(TextBody):
             is_it_purchase=self.is_it_purchase, purchase_path=self.purchase_path,
             # No figure yet is no estimated value, not one of nothing.
             estimated_value=self.estimated_cost if Decimal(self.estimated_cost) else None,
-            return_url=self.return_url,
+            return_url=self.return_url, pr_number=self.pr_number,
         )
 
 

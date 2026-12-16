@@ -665,6 +665,7 @@ The body of `POST /api/service/preparations` is JSON of at most 64 KiB:
 | `extra_approvals` | Optional. The workflow app's own list of `{key, label}`: at most 100, a key at most 200 characters. |
 | `is_it_purchase` | `true` or `false` when a person has settled whether this is IT; `null` or absent when nobody has. |
 | `estimate_source` | Optional. Where `estimated_cost` comes from, when the requestor knows the price: a web address or one line of text (a GSA contract number, a quote), at most 200 characters. `null`, absent or blank when they gave none. See [The requestor's own price](#the-requestors-own-price). |
+| `pr_number` | Optional. The purchase request (PR) number the requestor already has, one line of at most 100 characters. The forms give it as the requisition number; file names, ids and logs keep `external_ref`. `POST /api/service/intakes` takes it too. `null`, absent or blank: the forms give `external_ref`. No model is given it. |
 | `quote` | Optional. What was read from the quote the requestor uploaded: `{vendor, number, date, items}`, the items `{description, part_number, manufacturer, quantity, unit_price}`, from one to 50 of them. `null` or absent when they uploaded none. See [The requestor's quote](#the-requestors-quote). |
 
 | Answer to the `POST` | Meaning |
