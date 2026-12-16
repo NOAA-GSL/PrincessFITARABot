@@ -277,7 +277,7 @@ def test_what_is_stored_is_the_request_as_received_and_never_the_token(
     result(live)
     kept = store.load(temp_output_dir, REF)
     assert kept.request == {**BODY, "owner_email": "pat.lee@noaa.gov", "estimated_cost": "420.00",
-                            "estimate_source": None}
+                            "estimate_source": None, "quote": None, "pr_number": None}
     assert SECRET not in (temp_output_dir / "preparations" / f"prep-{REF}.json").read_text()
 
 

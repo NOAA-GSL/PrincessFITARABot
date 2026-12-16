@@ -29,6 +29,7 @@ from app.preparation.models import (
     UNREACHABLE,
     Brief,
     Preparation,
+    Quote,
     StepRecord,
     now_iso,
 )
@@ -919,6 +920,10 @@ def test_every_sentence_of_the_runner_is_shown_whole_by_the_workflow_app() -> No
                                  until=", expiring 2027-03-01", what="provides", why="the agent ran out of time",
                                  site="x" * vendor.MAX_NAME, day="2027-03-01", unit="1000000000.00",
                                  source="x" * runner.MAX_ESTIMATE_SOURCE_LENGTH,
+                                 # A quote as a note names it, at its longest (runner._quote_said).
+                                 quote=runner._quote_said(Quote(items=(), vendor="x" * 200, number="9" * 200,
+                                                                date="1" * 200)),
+                                 searched=50, quoted=1_000_000, asked=1_000_000,
                                  numbers=runner._numbers(list(range(1, runner.MAX_ROWS + 1))))
         assert len(filled) <= runner.MAX_FLAG_TEXT, sentence
 

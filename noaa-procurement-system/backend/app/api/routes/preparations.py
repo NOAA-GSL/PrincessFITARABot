@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import Field, StrictBool, StringConstraints, field_validator
+from pydantic import Field, StrictBool, StrictInt, StringConstraints, field_validator
 
 from app.api.routes.service import (
     CANNOT_LOOK,
@@ -38,6 +38,7 @@ from app.api.routes.service import (
     REF,
     ServiceIntake,
     _own_intake,
+    a_pr_number,
     a_reference,
     a_return_link,
     an_owner,
@@ -48,13 +49,18 @@ from app.api.routes.service import (
     require_service,
 )
 from app.config import Settings, get_settings
+from app.models.estimate import MAX_QUANTITY, MAX_UNIT_PRICE
 from app.models.text import TextBody, pasted
+from app.preparation import quote as quote_reading
 from app.preparation import runner, store
 from app.preparation.models import (
     MAX_ESTIMATE_SOURCE_LENGTH,
     MAX_TEXT_LENGTH,
+    UNREACHABLE,
     Brief,
     Preparation,
+    Quote,
+    QuoteItem,
     money,
     now_iso,
 )
@@ -72,6 +78,12 @@ MAX_LIST_ENTRIES = 100
 MAX_LABEL_LENGTH = 1000
 MAX_KEY_LENGTH = 200
 NOT_AN_AMOUNT = "An amount in US dollars that is not negative, for example 420 or 420.50."
+NOT_A_PRICE = "A price in US dollars of at least a cent, for example 420 or 420.50."
+# What is said of a quote's file that is not read (POST /service/quotes/read). A requestor reads these.
+NOT_A_QUOTE_FILE = "Only a PDF, a Word document (.docx) or an Excel workbook (.xlsx) can be read."
+QUOTE_TOO_LARGE = f"The file is larger than {quote_reading.MAX_FILE_BYTES // (1024 * 1024)} MB."
+NOTHING_READ = ("No priced items could be read from the file. A scanned page is a picture, and its text "
+                "cannot be read.")
 # An amount as the workflow app takes one typed: an optional "$", digits (thousands may
 # be marked with commas) and an optional decimal part. ".50" and "3200." are amounts too.
 AMOUNT = re.compile(r"\s*(?:\$\s*)?(?:([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]*))?|\.([0-9]+))\s*")
@@ -84,6 +96,102 @@ class ExtraApproval(TextBody):
     # Kept exactly as sent: the workflow app matches a key it gets back whole.
     key: str = Field(..., min_length=1, max_length=MAX_KEY_LENGTH)
     label: Label
+
+
+def an_amount(value: object) -> Decimal:
+    """The amount in dollars that was sent, as a number or as typed. Raises InvalidOperation for what is none.
+
+    None: a negative amount, one that is not finite, and text that is not
+    an amount written out ("$1,234.50", "420", ".5").
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise InvalidOperation
+    if isinstance(value, str):
+        typed = AMOUNT.fullmatch(value)
+        if typed is None:
+            raise InvalidOperation
+        whole, decimals, bare = typed.groups()
+        return Decimal((whole or "0").replace(",", "") + "." + ((decimals if whole else bare) or "0"))
+    if not math.isfinite(value) or value < 0:
+        raise InvalidOperation
+    return Decimal(str(value))
+
+
+def _one_line(value: str | None, limit: int) -> str | None:
+    """Text of a quote as it is kept: one line of at most ``limit`` characters, or None for one that is blank."""
+    if value is None:
+        return None
+    value = " ".join(pasted(value).split())
+    if len(value) > limit:
+        raise ValueError(f"At most {limit} characters.")
+    return value or None
+
+
+class QuoteItemBody(TextBody):
+    """One line of the requestor's quote."""
+    description: str
+    part_number: str | None = None
+    manufacturer: str | None = None
+    quantity: StrictInt = Field(default=1, ge=1, le=MAX_QUANTITY)
+    unit_price: str
+
+    @field_validator("description")
+    @classmethod
+    def _described(cls, value: str) -> str:
+        value = _one_line(value, quote_reading.MAX_DESCRIPTION)
+        if not value:
+            raise ValueError("Required.")
+        return value
+
+    @field_validator("part_number", "manufacturer")
+    @classmethod
+    def _identified(cls, value: str | None) -> str | None:
+        return _one_line(value, quote_reading.MAX_IDENTIFIER)
+
+    @field_validator("unit_price", mode="before")
+    @classmethod
+    def _priced(cls, value: object) -> str:
+        """The price of one unit in dollars and cents: at least a cent, and no more than a price can be."""
+        try:
+            price = money(an_amount(value))
+            if not Decimal("0.01") <= Decimal(price) <= MAX_UNIT_PRICE:
+                raise InvalidOperation
+            return price
+        except (InvalidOperation, ValueError, OverflowError):
+            raise ValueError(NOT_A_PRICE) from None
+
+
+class QuoteBody(TextBody):
+    """The requestor's quote as the workflow app read it from the file it keeps (``POST /service/quotes/read``)."""
+    vendor: str | None = None
+    number: str | None = None
+    date: str | None = None
+    items: list[QuoteItemBody] = Field(..., min_length=1, max_length=quote_reading.MAX_ITEMS)
+    # True when the requestor changed the lines after the file was read: they are then taken as sent.
+    changed: StrictBool = False
+
+    @field_validator("vendor")
+    @classmethod
+    def _sold_by(cls, value: str | None) -> str | None:
+        return _one_line(value, quote_reading.MAX_VENDOR)
+
+    @field_validator("number")
+    @classmethod
+    def _numbered(cls, value: str | None) -> str | None:
+        return _one_line(value, quote_reading.MAX_NUMBER)
+
+    @field_validator("date")
+    @classmethod
+    def _dated(cls, value: str | None) -> str | None:
+        return _one_line(value, quote_reading.MAX_DATE)
+
+    def quote(self) -> Quote:
+        return Quote(
+            items=tuple(QuoteItem(description=item.description, unit_price=Decimal(item.unit_price),
+                                  quantity=item.quantity, part_number=item.part_number,
+                                  manufacturer=item.manufacturer) for item in self.items),
+            vendor=self.vendor or "", number=self.number, date=self.date, changed=self.changed,
+        )
 
 
 class PreparationRequest(TextBody):
@@ -103,11 +211,16 @@ class PreparationRequest(TextBody):
     # Where the estimated cost comes from, when the requestor knows the price: a web address
     # or a line of text. Null, absent or blank when they gave none.
     estimate_source: str | None = None
+    # What was read from the quote the requestor uploaded, when they uploaded one: null or absent otherwise.
+    quote: QuoteBody | None = None
+    # The PR number the requestor already has, when they have one. For the forms: no model is given it.
+    pr_number: str | None = None
 
     # The reference, the owner and the return link are held to the rules of an intake.
     _ref = field_validator("external_ref")(a_reference)
     _owner = field_validator("owner_email")(an_owner)
     _url = field_validator("return_url")(a_return_link)
+    _pr = field_validator("pr_number")(a_pr_number)
 
     @field_validator("what", "why")
     @classmethod
@@ -147,18 +260,7 @@ class PreparationRequest(TextBody):
         nothing whatever its sign ("-0.0" is a number JSON can carry).
         """
         try:
-            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-                raise InvalidOperation
-            if isinstance(value, str):
-                typed = AMOUNT.fullmatch(value)
-                if typed is None:
-                    raise InvalidOperation
-                whole, decimals, bare = typed.groups()
-                amount = Decimal((whole or "0").replace(",", "") + "." + ((decimals if whole else bare) or "0"))
-            else:
-                if not math.isfinite(value) or value < 0:
-                    raise InvalidOperation
-                amount = Decimal(str(value))
+            amount = an_amount(value)
             return money(amount if amount else Decimal(0))
         except (InvalidOperation, ValueError, OverflowError):
             # OverflowError: a whole number past the largest float, as ``math.isfinite`` refuses it.
@@ -178,6 +280,7 @@ class PreparationRequest(TextBody):
             extra_approvals=tuple((entry.key, entry.label) for entry in self.extra_approvals),
             is_it_purchase=self.is_it_purchase,
             estimate_source=self.estimate_source,
+            quote=self.quote.quote() if self.quote else None,
         )
 
     def intake(self) -> ServiceIntake:
@@ -188,7 +291,7 @@ class PreparationRequest(TextBody):
             is_it_purchase=self.is_it_purchase, purchase_path=self.purchase_path,
             # No figure yet is no estimated value, not one of nothing.
             estimated_value=self.estimated_cost if Decimal(self.estimated_cost) else None,
-            return_url=self.return_url,
+            return_url=self.return_url, pr_number=self.pr_number,
         )
 
 
@@ -402,6 +505,59 @@ def read_preparation(external_ref: str, settings: Settings = Depends(get_setting
     if preparation is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return preparation.public_view(settings.PREPARATION_TIMEOUT_SECONDS)
+
+
+async def _file(request: Request) -> bytes:
+    """The body as the file it is, read only after the token was accepted and the file's name looked at.
+
+    No more than the largest file that is read: a larger length is refused
+    as declared, and the read stops at the limit whatever was declared.
+    """
+    too_large = HTTPException(status_code=413, detail=QUOTE_TOO_LARGE)
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdigit() and (
+            len(declared) > 12 or int(declared) > quote_reading.MAX_FILE_BYTES):
+        raise too_large
+    received = bytearray()
+    async for chunk in request.stream():
+        received += chunk
+        if len(received) > quote_reading.MAX_FILE_BYTES:
+            raise too_large
+    return bytes(received)
+
+
+@router.post("/quotes/read")
+async def read_quote(request: Request, filename: str = "") -> dict:
+    """Read the quote in the body (a PDF, a Word document or an Excel workbook, named by ``filename``).
+
+    Answers with what was read; nothing of the file or of the reading is
+    stored here. The workflow app keeps the file, and sends the reading
+    with the preparation it asks for (``PreparationRequest.quote``).
+
+    415 for a type that is not read, or a file that is not what its name
+    says; 413 for one too large; 422 when no priced line could be read
+    from it; 503 when the agent cannot be asked just now. Each with a
+    sentence the requestor can be shown.
+    """
+    if quote_reading.kind_of(filename) is None:
+        raise HTTPException(status_code=415, detail=NOT_A_QUOTE_FILE)
+    data = await _file(request)
+    provider = runner.get_provider()
+    if provider is None:
+        raise HTTPException(status_code=503, detail=UNREACHABLE)
+    try:
+        lines = await run_in_threadpool(quote_reading.lines_of, filename, data)
+        reading = await quote_reading.read(provider, lines)
+    except quote_reading.NotAQuoteFile:
+        raise HTTPException(status_code=415, detail=NOT_A_QUOTE_FILE) from None
+    except quote_reading.NothingRead:
+        raise HTTPException(status_code=422, detail=NOTHING_READ) from None
+    except Exception as e:
+        # Type only: a provider's error can repeat the prompt, which holds the quote.
+        logger.warning("service: a quote could not be read (%s)", type(e).__name__)
+        raise HTTPException(status_code=503, detail=UNREACHABLE) from None
+    logger.info("service: a quote was read (%d items)", len(reading.items))
+    return {"quote": reading.answer()}
 
 
 async def stop() -> None:
