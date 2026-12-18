@@ -138,17 +138,24 @@ class NOAAFormFiller:
         self.output_dir = Path(output_dir)
         self.templates_dir = Path(templates_dir)
         self.req_num = intake_data.get("requisition_number", "UNKNOWN")
+        # The number the forms give as the requisition number, and the documents are named
+        # for: the PR number the requestor already has, when the workflow app sent one, else
+        # the requisition number itself. Logs keep the requisition number (the workflow
+        # app's reference), and so do the package's id and its folder.
+        pr_number = intake_data.get("pr_number")
+        pr_number = pr_number.strip() if isinstance(pr_number, str) else ""
+        self.shown_number = pr_number or intake_data.get("requisition_number", "")
         # The number as it goes into a document's file name. It is free text:
         # a path separator or a control character in it becomes a dash, as "/"
         # does in the intake's id, so every document is written directly
         # inside the output directory.
         self.file_ref = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "-", str(self.req_num))
-        # The number the forms give as the requisition number: the PR number the requestor
-        # already has, when the workflow app sent one, else the requisition number itself.
-        # File names and logs keep the requisition number (the workflow app's reference).
-        pr_number = intake_data.get("pr_number")
-        self.shown_number = (pr_number.strip() if isinstance(pr_number, str) else "") or intake_data.get(
-            "requisition_number", "")
+        if pr_number:
+            # A PR number is typed by a person and the file is downloaded to their own
+            # computer: what a file name cannot hold there becomes a dash as well, and
+            # spaces are closed up. One that leaves nothing to name a file by is not used.
+            named = re.sub(r'[/\\\x00-\x1f\x7f-\x9f<>:"|?*\s]+', "-", pr_number).strip("-.")
+            self.file_ref = named or self.file_ref
 
         # Cache for AI-generated narrative content (description / purpose_mission /
         # impact) — generated once per package and reused across forms (IAA-B,
@@ -641,7 +648,7 @@ class NOAAFormFiller:
                 "[Insert justification here]": background_text,
                 # "[Insert technical specifications here]" handled separately
                 # below so the quote items can render as a table, not text.
-                "[Insert delivery date here]": self.data.get("delivery_schedule") or "TBD",
+                "[Insert delivery date here]": self._schedule_text(),
                 "[Insert cost here]": "",
                 "[Insert date here]": datetime.now().astimezone().strftime("%B %d, %Y"),
                 "Insert date here": datetime.now().astimezone().strftime("%B %d, %Y"),
@@ -1297,6 +1304,19 @@ class NOAAFormFiller:
     def _delivery_text(self) -> str:
         return f"Estimated delivery: {self.data.get('delivery_schedule') or 'TBD'}"
 
+    def _schedule_text(self) -> str:
+        """The Statement of Need's delivery schedule: a service's period of performance, a supply's delivery date.
+
+        The template has the one line for both. A service that also has a
+        delivery date gives it after the period.
+        """
+        delivery = self.data.get("delivery_schedule")
+        if not self._period_applies():
+            return delivery or "TBD"
+        start, end = self.data.get("base_year_start"), self.data.get("base_year_end")
+        period = f"Period of performance: {start} to {end}" if start and end else "Period of performance: TBD"
+        return f"{period}. Delivery: {delivery}" if delivery else period
+
     def _period_text(self) -> str:
         """Period of performance as the IGCE Summary and the Package Summary print it."""
         if not self._is_service():
@@ -1350,7 +1370,9 @@ class NOAAFormFiller:
             # Official Review  Name" field also has TWO spaces.
             office = defaults.office()
             tm = defaults.contacts()["task_manager"]
-            ict_item = self.data.get("ict_item_name", self.data.get("procurement_name", ""))
+            # An intake nobody named the item on holds None there, not nothing:
+            # the item is then what is being bought.
+            ict_item = self.data.get("ict_item_name") or self.data.get("procurement_name") or ""
             fisma_id = self.data.get("fisma_id", "") or office.get("fisma_id", "")
 
             form_data = {
