@@ -72,7 +72,7 @@ def test_a_quote_is_read_and_nothing_of_it_is_stored(
     assert answer.status_code == 200
     assert answer.json() == {"quote": {
         "vendor": "Sample Vendor, Inc.", "number": "Q-1001", "date": "12/01/2026", "valid_until": "12/31/2026",
-        "total": "815.00", "title": "Thermal label printers",
+        "period_start": "", "period_end": "", "total": "815.00", "title": "Thermal label printers",
         "items": [
             {"description": "Thermal label printer", "part_number": "ZD421", "manufacturer": "Zebra",
              "quantity": 2, "unit_price": "395.00"},
@@ -203,3 +203,22 @@ def test_a_preparation_with_a_quote_answers_with_the_quotes_items_and_prices(
     assert any(flag["kind"] == "note" and flag["text"].startswith("The items, their quantities and their prices "
                                                                  "are taken from the quote the requestor uploaded")
                for flag in body["flags"])
+
+
+@pytest.mark.parametrize(("sent", "kept"), [
+    ({"period_start": "2027-01-01", "period_end": "2027-12-31"}, ("2027-01-01", "2027-12-31")),
+    ({"period_start": " 2027-01-01 ", "period_end": "2027-12-31"}, ("2027-01-01", "2027-12-31")),
+    ({}, (None, None)), ({"period_start": None, "period_end": None}, (None, None)),
+    ({"period_start": "", "period_end": ""}, (None, None)),
+    ({"period_start": "2027-01-01"}, (None, None)),                              # half a period is none
+    ({"period_start": "2027-12-31", "period_end": "2027-01-01"}, (None, None)),  # nor is one that ends first
+])
+def test_a_quotes_period_of_performance_is_taken_whole_and_never_reaches_a_prompt(sent: dict, kept: tuple) -> None:
+    quote = PreparationRequest(**{**BODY, "quote": {**QUOTE, **sent}}).brief().quote
+    assert (quote.period_start, quote.period_end) == kept
+
+
+@pytest.mark.parametrize("day", ["01/01/2027", "2027-02-30", "soon", 20270101])
+def test_a_period_that_is_no_date_is_refused(day: object, client: TestClient, on: None) -> None:  # noqa: F811
+    sent = {**BODY, "quote": {**QUOTE, "period_start": day, "period_end": "2027-12-31"}}
+    assert client.post("/api/service/preparations", json=sent, headers=TOKEN).status_code == 422

@@ -15,6 +15,7 @@ import logging
 import math
 import zipfile
 from dataclasses import dataclass, field
+from datetime import date as calendar_day
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -50,7 +51,8 @@ MAX_IDENTIFIER = 120
 _CENT = Decimal("0.01")
 _LEAST = Decimal("0.01")
 
-_KEYS = frozenset({"vendor", "quote_number", "quote_date", "valid_until", "product", "total", "items"})
+_KEYS = frozenset({"vendor", "quote_number", "quote_date", "valid_until", "period_start", "period_end", "product",
+                   "total", "items"})
 _ITEM_KEYS = frozenset({"description", "manufacturer", "part_number", "quantity", "unit_price"})
 _RULES = QUOTE_TASK + """
 You help a US government office prepare a small purchase. The marked block
@@ -62,6 +64,12 @@ Give:
 - quote_number: the quote's own number or reference, or null
 - quote_date: the date the quote was issued, as written, or null
 - valid_until: the date the quote expires, as written, or null
+- period_start and period_end: the first and the last day of the period of performance the
+  quote gives for a service, a subscription, a license term, support or maintenance, each as
+  YYYY-MM-DD. Both null when the text gives no such period, or not both of its days. The
+  quote's own date and the date it expires are not a period, and neither is a warranty or
+  a delivery time. Do not work a day out from a length of time ("12 months") unless the
+  text also gives the day it starts
 - product: a short plain name for what is being bought, at most 100 characters, without
   the vendor's name and without a price, or null
 - total: the quote's total as a number, without shipping or tax when it shows them
@@ -76,7 +84,8 @@ Give:
 Leave out lines that are not items: subtotals, totals, tax, shipping, discounts.
 Do not add items the text does not list. Do not guess a maker, a part number or a price.
 Reply with JSON only, no markdown, in exactly this form:
-{"vendor": null, "quote_number": null, "quote_date": null, "valid_until": null, "product": null, "total": null,
+{"vendor": null, "quote_number": null, "quote_date": null, "valid_until": null, "period_start": null,
+ "period_end": null, "product": null, "total": null,
  "items": [{"description": "...", "manufacturer": null, "part_number": null, "quantity": 1, "unit_price": 0.00}]}
 """
 
@@ -244,10 +253,30 @@ class Reading:
     valid_until: str = ""
     title: str = ""
     total: str = ""
+    # The period of performance the quote gives, as YYYY-MM-DD: both, or neither.
+    period_start: str = ""
+    period_end: str = ""
 
     def answer(self) -> dict[str, Any]:
         return {"vendor": self.vendor, "number": self.number, "date": self.date, "valid_until": self.valid_until,
+                "period_start": self.period_start, "period_end": self.period_end,
                 "total": self.total, "title": self.title, "items": self.items}
+
+
+def a_day(value: object) -> str | None:
+    """A day written as YYYY-MM-DD, as it is kept; None for anything else, a day that does not exist included."""
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        return calendar_day.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def a_period(start: object, end: object) -> tuple[str, str] | None:
+    """A period of performance: two days, the second not before the first. None for anything else."""
+    first, last = a_day(start), a_day(end)
+    return (first, last) if first and last and first <= last else None
 
 
 def _text(value: object, limit: int) -> str:
@@ -290,6 +319,9 @@ def parse_reply(text: str) -> Reading | None:
     reading = Reading(vendor=_text(data["vendor"], MAX_VENDOR), number=_text(data["quote_number"], MAX_NUMBER),
                       date=_text(data["quote_date"], MAX_DATE), valid_until=_text(data["valid_until"], MAX_DATE),
                       title=_text(data["product"], MAX_TITLE))
+    period = a_period(data["period_start"], data["period_end"])
+    if period:
+        reading.period_start, reading.period_end = period
     added = Decimal(0)
     for entry in raw:
         if not isinstance(entry, dict) or not set(entry) <= _ITEM_KEYS:

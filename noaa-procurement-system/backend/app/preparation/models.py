@@ -75,6 +75,10 @@ class Quote:
     # The requestor changed the lines in the workflow app after the file was read: they are
     # taken exactly as sent, and no quantity is read from the request's own text instead.
     changed: bool = False
+    # The period of performance the quote gives, as YYYY-MM-DD: both, or neither. Never put
+    # into a prompt: it is written into the intake, for the forms.
+    period_start: str | None = None
+    period_end: str | None = None
 
     def total(self) -> Decimal:
         """The quote's lines added up, to the cent."""

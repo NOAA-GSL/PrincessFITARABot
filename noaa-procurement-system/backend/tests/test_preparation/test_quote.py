@@ -15,7 +15,8 @@ from tests.conftest import FakeAgentProvider
 LINES = ["Sample Vendor, Inc.", "Quote Q-1001", "ZD421 | Thermal label printer | 2 | 395.00 | 790.00"]
 REPLY = {
     "vendor": "Sample Vendor, Inc.", "quote_number": "Q-1001", "quote_date": "12/01/2026",
-    "valid_until": "12/31/2026", "product": "Thermal label printers", "total": 815.0,
+    "valid_until": "12/31/2026", "period_start": None, "period_end": None, "product": "Thermal label printers",
+    "total": 815.0,
     "items": [
         {"description": "Thermal label printer", "manufacturer": "Zebra", "part_number": "ZD421",
          "quantity": 2, "unit_price": 395.0},
@@ -147,7 +148,7 @@ def test_the_files_text_is_inside_the_marked_block_and_nowhere_else() -> None:
 def test_the_reply_is_read_into_what_the_workflow_app_is_answered() -> None:
     assert quote.parse_reply(json.dumps(REPLY)).answer() == {
         "vendor": "Sample Vendor, Inc.", "number": "Q-1001", "date": "12/01/2026", "valid_until": "12/31/2026",
-        "total": "815.00", "title": "Thermal label printers",
+        "period_start": "", "period_end": "", "total": "815.00", "title": "Thermal label printers",
         "items": [
             {"description": "Thermal label printer", "part_number": "ZD421", "manufacturer": "Zebra",
              "quantity": 2, "unit_price": "395.00"},
@@ -163,6 +164,27 @@ def test_what_the_quote_does_not_say_is_empty_and_the_total_is_the_lines_added_u
     reading = quote.parse_reply(json.dumps(reply))
     assert (reading.vendor, reading.number, reading.date, reading.valid_until, reading.title) == ("",) * 5
     assert reading.total == "815.00"
+
+
+@pytest.mark.parametrize(("start", "end", "kept"), [
+    ("2027-01-01", "2027-12-31", ("2027-01-01", "2027-12-31")),
+    ("2027-01-01", "2027-01-01", ("2027-01-01", "2027-01-01")),
+    ("2027-01-01", None, ("", "")), (None, "2027-12-31", ("", "")),
+    ("2027-12-31", "2027-01-01", ("", "")),                     # ends before it starts
+    ("01/01/2027", "12/31/2027", ("", "")), ("2027-02-30", "2027-12-31", ("", "")),
+    ("January 2027", "December 2027", ("", "")), (20270101, 20271231, ("", "")),
+    ("2027-01-01T00:00", "2027-12-31", ("", "")),
+])
+def test_a_period_of_performance_is_kept_only_as_two_days_in_order(start: object, end: object, kept: tuple) -> None:
+    reading = quote.parse_reply(json.dumps({**REPLY, "period_start": start, "period_end": end}))
+    assert (reading.period_start, reading.period_end) == kept
+    assert (reading.answer()["period_start"], reading.answer()["period_end"]) == kept
+
+
+def test_the_prompt_asks_for_the_period_and_a_reply_without_it_is_no_answer() -> None:
+    assert "period_start" in quote.build_prompt(LINES) and "period_end" in quote.build_prompt(LINES)
+    without = {key: value for key, value in REPLY.items() if key not in ("period_start", "period_end")}
+    assert quote.parse_reply(json.dumps(without)) is None
 
 
 @pytest.mark.parametrize("item", [

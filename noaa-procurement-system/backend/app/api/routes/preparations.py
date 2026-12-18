@@ -169,6 +169,20 @@ class QuoteBody(TextBody):
     items: list[QuoteItemBody] = Field(..., min_length=1, max_length=quote_reading.MAX_ITEMS)
     # True when the requestor changed the lines after the file was read: they are then taken as sent.
     changed: StrictBool = False
+    # The period of performance the quote gives, as YYYY-MM-DD. Kept only as a whole:
+    # two days, the second not before the first.
+    period_start: str | None = None
+    period_end: str | None = None
+
+    @field_validator("period_start", "period_end")
+    @classmethod
+    def _a_day(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        day = quote_reading.a_day(value.strip())
+        if day is None:
+            raise ValueError("Not a date written as YYYY-MM-DD.")
+        return day
 
     @field_validator("vendor")
     @classmethod
@@ -186,11 +200,13 @@ class QuoteBody(TextBody):
         return _one_line(value, quote_reading.MAX_DATE)
 
     def quote(self) -> Quote:
+        period = quote_reading.a_period(self.period_start, self.period_end) or (None, None)
         return Quote(
             items=tuple(QuoteItem(description=item.description, unit_price=Decimal(item.unit_price),
                                   quantity=item.quantity, part_number=item.part_number,
                                   manufacturer=item.manufacturer) for item in self.items),
             vendor=self.vendor or "", number=self.number, date=self.date, changed=self.changed,
+            **dict(zip(("period_start", "period_end"), period, strict=True)),
         )
 
 

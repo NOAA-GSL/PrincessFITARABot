@@ -258,3 +258,69 @@ async def test_a_slow_answer_about_the_quantities_is_not_waited_for(
     mandatory_replies(preparing)
     prep = await run(ready_to_run, brief=brief(LICENCES))
     assert prep.status == "ready" and prep.result["answers"]["items"][0]["quantity"] == "600"
+
+
+# ── the quote's period of performance ────────────────────────────────────────
+PERIOD = ("2027-01-01", "2027-12-31")
+DATED = Quote(items=(PRINTER,), vendor="Sample Vendor, Inc.", period_start=PERIOD[0], period_end=PERIOD[1])
+SUPPLY = reading.ReadResult(None, "ok", "Supplies", "A product, not a service.")
+
+
+def _intake(output_dir: Path) -> dict:
+    return json.loads((output_dir / "sessions" / f"intake-{REF}.json").read_text())
+
+
+def _held(output_dir: Path) -> tuple:
+    data = _intake(output_dir)
+    return data.get("base_year_start"), data.get("base_year_end"), data["requirement_kind"]
+
+
+async def test_the_quotes_period_reaches_the_intake_and_a_suggested_kind_becomes_a_service(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    found(preparing)
+    prep = await run(ready_to_run, brief=brief(DATED))
+    assert prep.status == "ready" and runner.INTAKE_NOT_UPDATED not in notes(prep)
+    assert _held(ready_to_run) == (*PERIOD, "service")
+    assert _intake(ready_to_run)["requirement_kind_reason"] == "The quote gives a service period 2027-01-01 to 2027-12-31."
+    # The dates are in no prompt: they are written into the intake, for the forms.
+    assert not any("2027-01-01" in prompt for prompt in [*preparing.prompts, *preparing.json_prompts])
+
+
+async def test_a_quote_without_a_period_leaves_the_intakes_dates_alone(
+        ready_to_run: Path, preparing: FakeAgentProvider, fake_filler: FillerSpy) -> None:  # noqa: F811
+    found(preparing)
+    await run(ready_to_run, brief=brief())
+    assert _held(ready_to_run)[:2] == (None, None) and runner.PERIOD_FROM_QUOTE not in _intake(ready_to_run)
+
+
+def _write(output_dir: Path, **fields: object) -> None:
+    path = output_dir / "sessions" / f"intake-{REF}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+
+
+def test_dates_a_person_set_stay_and_those_an_earlier_quote_gave_follow_the_new_one(ready_to_run: Path) -> None:  # noqa: F811
+    def update(period: tuple[str, str]) -> bool:
+        return runner._update_intake(ready_to_run, REF, None, SUPPLY, period)
+
+    # A person's dates, and their kind, are not the quote's to change.
+    _write(ready_to_run, base_year_start="2026-10-01", base_year_end="2027-09-30",
+           requirement_kind="supply", requirement_kind_reason=None)
+    assert update(PERIOD) is True and _held(ready_to_run) == ("2026-10-01", "2027-09-30", "supply")
+    # One date of theirs is theirs as well.
+    _write(ready_to_run, base_year_end=None)
+    assert update(PERIOD) is True and _held(ready_to_run)[:2] == ("2026-10-01", None)
+    # None: the quote's. The kind a person chose still stays.
+    _write(ready_to_run, base_year_start=None)
+    assert update(PERIOD) is True and _held(ready_to_run) == (*PERIOD, "supply")
+    # Another quote, and the intake still holds what the first one gave: the new one's.
+    later = ("2027-02-01", "2028-01-31")
+    assert update(later) is True and _held(ready_to_run)[:2] == later
+    # Changed by hand since: kept.
+    _write(ready_to_run, base_year_end="2028-06-30")
+    assert update(PERIOD) is True and _held(ready_to_run)[:2] == ("2027-02-01", "2028-06-30")
+
+
+def test_no_period_of_performance_is_a_persons_answer_and_stays(ready_to_run: Path) -> None:  # noqa: F811
+    _write(ready_to_run, no_period_of_performance=True)
+    assert runner._update_intake(ready_to_run, REF, None, SUPPLY, PERIOD) is True
+    assert _held(ready_to_run)[:2] == (None, None)

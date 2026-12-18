@@ -778,8 +778,42 @@ def _apply_reading(run: _Run, read: reading.ReadResult) -> bool | None:
     return is_it
 
 
-def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: reading.ReadResult) -> bool:
+# Where an intake records the period of performance a preparation last wrote into it from the
+# requestor's quote: [start, end]. Dates the intake still holds exactly as recorded follow the
+# quote; any others were set by a person in the wizard, and stay.
+PERIOD_FROM_QUOTE = "period_from_quote"
+
+
+def _quote_period(data: dict[str, Any], period: tuple[str, str]) -> bool:
+    """Write the quote's period of performance into the intake's data. Returns whether anything changed.
+
+    Only where the intake has no dates of its own: none at all, or the ones
+    an earlier preparation wrote from a quote. A person's "no period of
+    performance" stays as well. An intake whose kind was suggested, not
+    chosen, becomes a service: a supply has no period on the forms.
+    """
+    held = [data.get("base_year_start") or "", data.get("base_year_end") or ""]
+    ours = data.get(PERIOD_FROM_QUOTE)
+    if data.get("no_period_of_performance") or (any(held) and held != ours):
+        return False
+    changed = held != list(period) or ours != list(period)
+    data["base_year_start"], data["base_year_end"] = period
+    data[PERIOD_FROM_QUOTE] = list(period)
+    if data.get("requirement_kind_reason") is not None:
+        # The reason a kind suggested from a quote's period has always been given (app.classification).
+        reason = f"The quote gives a service period {period[0]} to {period[1]}."
+        if (data.get("requirement_kind"), data.get("requirement_kind_reason")) != ("service", reason):
+            data["requirement_kind"], data["requirement_kind_reason"] = "service", reason
+            changed = True
+    return changed
+
+
+def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: reading.ReadResult,
+                   period: tuple[str, str] | None = None) -> bool:
     """Write the IT answer and the kind into the intake, so the package gets the right forms.
+
+    And the period of performance of the requestor's quote, when it gives
+    one (``period``, two days as YYYY-MM-DD): see ``_quote_period``.
 
     The IT answer, a person's or the reading, is written whatever the intake
     held: the workflow app sends "not IT" while the question is unanswered.
@@ -811,6 +845,9 @@ def _update_intake(output_dir: Path, intake_id: str, is_it: bool | None, read: r
         if (data.get("requirement_kind"), data.get("requirement_kind_reason")) != (kind, read.kind_reason):
             data["requirement_kind"], data["requirement_kind_reason"] = kind, read.kind_reason
             changed = True
+    # After the kind as it was read: a quote that gives a period settles a suggested kind.
+    if period is not None and _quote_period(data, period):
+        changed = True
     if changed:
         data["updated_at"] = now_iso()
         try:
@@ -1720,7 +1757,9 @@ async def _prepare(run: _Run) -> dict[str, Any]:
     _apply_items(run, items)
     is_it = _apply_reading(run, read)
     # The intake carries the IT answer and the kind to the forms.
-    if not await _if_mine(run, _update_intake, run.output_dir, run.intake_id, is_it, read):
+    quote = run.brief.quote
+    period = (quote.period_start, quote.period_end) if quote and quote.period_start and quote.period_end else None
+    if not await _if_mine(run, _update_intake, run.output_dir, run.intake_id, is_it, read, period):
         run.note(INTAKE_NOT_UPDATED)
 
     # 3 and 4, side by side: price research (existing) and the mandatory
