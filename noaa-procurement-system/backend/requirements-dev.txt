@@ -84,7 +84,7 @@ librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 lxml==6.2.1
     # via python-docx
-mypy==2.4.1
+mypy==2.5.0
     # via noaa-procurement-backend (pyproject.toml)
 mypy-extensions==1.2.0
     # via mypy
@@ -185,7 +185,7 @@ requests==2.34.2
     # via
     #   google-auth
     #   google-genai
-ruff==0.17.7
+ruff==0.17.8
     # via noaa-procurement-backend (pyproject.toml)
 s3transfer==0.19.3
     # via boto3
