@@ -61,3 +61,30 @@ def test_analyze_updates_persisted_metadata(client: TestClient, temp_output_dir:
         assert metadata["extracted_data"] is not None
         assert metadata["intake_id"] == "PR-100"  # preserved from upload
         assert metadata["filename"] == "vendor.pdf"  # preserved from upload
+
+
+def test_an_analysis_that_failed_stores_and_answers_a_fixed_sentence_and_the_type_never_the_error_s_text(
+        client: TestClient, temp_output_dir: Path, monkeypatch, caplog) -> None:
+    """A provider's error can repeat the quote, the model's reply or the address it was sent to."""
+    secret = "the model replied 'Jane Roe owes $5' to https://provider.example/v1?key=zqxj"
+
+    def fails(*_: object) -> None:
+        raise RuntimeError(secret)
+
+    # Whichever reads the quote under the settings of the test: the model's provider or the patterns.
+    monkeypatch.setattr("app.api.routes.quotes.get_llm_provider", fails)
+    monkeypatch.setattr("app.api.routes.quotes.extract_with_regex", fails)
+    files = {"file": ("vendor.pdf", io.BytesIO(_fake_pdf_bytes()), "application/pdf")}
+    quote_id = client.post("/api/quotes/upload", files=files, data={"intake_id": "PR-100"}).json()["id"]
+    with caplog.at_level("DEBUG"):
+        response = client.post(f"/api/quotes/{quote_id}/analyze")
+    # The status of the answer is as it was: 200, with the failure in the body.
+    assert response.status_code == 200
+    said = "The analysis of the quote could not be completed (RuntimeError)."
+    assert response.json()["status"] == "failed" and response.json()["error_message"] == said
+    stored = (temp_output_dir / "quote-analysis" / f"{quote_id}.json").read_text()
+    assert json.loads(stored)["error_message"] == said
+    assert client.get(f"/api/quotes/{quote_id}").json()["error_message"] == said
+    for text in (response.text, stored, caplog.text):
+        assert "zqxj" not in text and "Jane Roe" not in text and "provider.example" not in text
+    assert f"The analysis of quote {quote_id} could not be completed (RuntimeError)" in caplog.text

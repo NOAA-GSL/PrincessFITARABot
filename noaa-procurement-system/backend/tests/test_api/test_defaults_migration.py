@@ -37,8 +37,8 @@ def temp_repo_with_legacy_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         },
         "contacts": {
             "task_manager": {"name": "TM", "phone": "303-555-1212", "email": "tm@noaa.gov"},
-            "requisitioner": {"name": "RQ", "phone": "303-555-1213", "email": "rq@noaa.gov"},
-            "other_poc": {"name": "OP", "phone": "303-555-1214", "email": "op@noaa.gov"},
+            "isso": {"name": "IS", "phone": "303-555-1215", "email": "isso@noaa.gov"},
+            "itso": {"name": "IT", "phone": "303-555-1216", "email": "itso@noaa.gov"},
         },
         "iaa_attachment_b": {
             "poc_name": "PN", "poc_email": "pn@noaa.gov", "ppa_title": "T",
@@ -71,7 +71,7 @@ def test_load_defaults_injects_missing_titles(temp_repo_with_legacy_defaults: Pa
     from app.defaults import load_defaults
 
     loaded = load_defaults()
-    for role in ("task_manager", "requisitioner", "other_poc"):
+    for role in ("task_manager", "isso", "itso"):
         assert loaded["contacts"][role]["title"] == ""
 
 
@@ -98,8 +98,8 @@ def test_load_defaults_preserves_existing_values(tmp_path: Path, monkeypatch: py
         },
         "contacts": {
             "task_manager": {"name": "TM", "title": "Lead", "phone": "303-555-1212", "email": "tm@noaa.gov"},
-            "requisitioner": {"name": "RQ", "title": "Buyer", "phone": "303-555-1213", "email": "rq@noaa.gov"},
-            "other_poc": {"name": "OP", "title": "Backup", "phone": "303-555-1214", "email": "op@noaa.gov"},
+            "isso": {"name": "IS", "title": "Officer", "phone": "303-555-1215", "email": "isso@noaa.gov"},
+            "itso": {"name": "IT", "title": "Officer", "phone": "303-555-1216", "email": "itso@noaa.gov"},
         },
         "iaa_attachment_b": {
             "poc_name": "PN", "poc_email": "pn@noaa.gov", "ppa_title": "T",
@@ -132,8 +132,8 @@ def test_load_defaults_survives_unwriteable_file(tmp_path: Path, monkeypatch: py
         "office": {"name": "NOAA Test Lab", "line_office": "OAR/X", "fisma_id": "NOAA0001"},
         "contacts": {
             "task_manager": {"name": "TM", "phone": "303-555-1212", "email": "tm@noaa.gov"},
-            "requisitioner": {"name": "RQ", "phone": "303-555-1213", "email": "rq@noaa.gov"},
-            "other_poc": {"name": "OP", "phone": "303-555-1214", "email": "op@noaa.gov"},
+            "isso": {"name": "IS", "phone": "303-555-1215", "email": "isso@noaa.gov"},
+            "itso": {"name": "IT", "phone": "303-555-1216", "email": "itso@noaa.gov"},
         },
         "iaa_attachment_b": {
             "poc_name": "PN", "poc_email": "pn@noaa.gov", "ppa_title": "T",
@@ -164,7 +164,7 @@ def test_load_defaults_survives_unwriteable_file(tmp_path: Path, monkeypatch: py
     loaded = defaults_module.load_defaults()
     # In-memory migrated dict is correct ("noaa" is in _SKIP_WORDS, so "NOAA Test Lab" -> "TL").
     assert loaded["office"]["abbreviation"] == "TL"
-    for role in ("task_manager", "requisitioner", "other_poc"):
+    for role in ("task_manager", "isso", "itso"):
         assert loaded["contacts"][role]["title"] == ""
 
     # And — crucially — the on-disk file was NOT updated, because the write raised.

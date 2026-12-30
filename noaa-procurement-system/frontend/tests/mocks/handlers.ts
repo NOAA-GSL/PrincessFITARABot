@@ -10,8 +10,6 @@ const SAMPLE_DEFAULTS = {
   office: { name: 'NOAA Test', line_office: 'OAR/GSL', fisma_id: 'NOAA0001' },
   contacts: {
     task_manager: { name: 'TM', phone: '303-555-1212', email: 'tm@noaa.gov' },
-    requisitioner: { name: 'RQ', phone: '303-555-1213', email: 'rq@noaa.gov' },
-    other_poc: { name: 'OP', phone: '303-555-1214', email: 'op@noaa.gov' },
     isso: { name: 'IS', phone: '303-555-1215', email: 'isso@noaa.gov' },
     itso: { name: 'IT', phone: '303-555-1216', email: 'itso@noaa.gov' },
   },
@@ -48,6 +46,13 @@ const settingsHandlers = [
 ];
 
 export const handlers = [
+  // By default an intake has no sourcing entries. Tests that need some override this.
+  http.get(`${API}/intake/:intakeId/sourcing`, ({ params }) =>
+    HttpResponse.json({
+      intake_id: params.intakeId, entries: [], created_at: '', updated_at: '', revision: 1,
+      warnings: [], sam_configured: false, suggestion_pending: false, intake_updated_at: null,
+    })
+  ),
   // By default an intake has no estimate. Tests that need one override this.
   http.get(`${API}/estimates/:intakeId`, () =>
     HttpResponse.json({ detail: 'Estimate not found' }, { status: 404 })

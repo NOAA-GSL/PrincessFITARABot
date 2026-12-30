@@ -2,6 +2,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { estimatesApi } from '@/api/estimates';
 import { isResearching } from '@/lib/estimate';
 import { estimateKey } from './estimateKey';
+import { sourcingKey } from './sourcingKey';
 import { intakeKey } from './useIntake';
 import { intakesKey } from './useIntakes';
 import type {
@@ -76,6 +77,8 @@ export function useEstimateMutations(intakeId: string) {
       current && current.revision > estimate.revision ? current : estimate);
     qc.invalidateQueries({ queryKey: intakeKey(intakeId) });
     qc.invalidateQueries({ queryKey: intakesKey });
+    // Sourcing entries follow the estimate's lines.
+    qc.invalidateQueries({ queryKey: sourcingKey(intakeId) });
   };
 
   const seed = useMutation({

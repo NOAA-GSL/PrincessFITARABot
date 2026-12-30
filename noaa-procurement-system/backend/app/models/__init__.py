@@ -26,6 +26,7 @@ from app.models.package import (
     PackageStatus,
 )
 from app.models.quote import (
+    ExtractedQuoteBody,
     ExtractedQuoteData,
     LineItem,
     QuoteAnalysisRequest,
@@ -48,6 +49,7 @@ __all__ = [
     # Defaults
     "Defaults",
     "ErrorResponse",
+    "ExtractedQuoteBody",
     "ExtractedQuoteData",
     "GeneratedDocument",
     "HealthResponse",

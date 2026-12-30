@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.models.text import TextBody
+
 
 class LineItem(BaseModel):
     """Individual line item from a quote."""
@@ -12,6 +14,17 @@ class LineItem(BaseModel):
     unit_price: float
     total: float
     part_number: str | None = None
+    # Who makes the item, when the quote says (a brand or manufacturer
+    # column, or the start of the description). Used for the SAM check.
+    manufacturer: str | None = None
+
+    @field_validator("manufacturer", mode="before")
+    @classmethod
+    def _normalize_manufacturer(cls, value: object) -> str | None:
+        # From a model reply: anything but a non-blank string is dropped.
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
 
 
 class ExtractedQuoteData(BaseModel):
@@ -53,6 +66,10 @@ class ExtractedQuoteData(BaseModel):
         return None
 
 
+class ExtractedQuoteBody(ExtractedQuoteData, TextBody):
+    """Extracted data as a person sends it after editing (PUT /quotes/{id})."""
+
+
 class QuoteUploadResponse(BaseModel):
     """Response after uploading a quote file."""
     id: str = Field(..., description="Quote ID for reference")
@@ -63,7 +80,7 @@ class QuoteUploadResponse(BaseModel):
     status: str = Field(default="uploaded", description="Status: uploaded, analyzing, analyzed, error")
 
 
-class QuoteAnalysisRequest(BaseModel):
+class QuoteAnalysisRequest(TextBody):
     """Request to analyze a quote."""
     quote_id: str
     use_llm: bool = Field(default=True, description="Use LLM for extraction (vs regex only)")

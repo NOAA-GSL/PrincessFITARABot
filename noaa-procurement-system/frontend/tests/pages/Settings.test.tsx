@@ -36,6 +36,25 @@ describe('Settings page', () => {
     expect(screen.getByLabelText(/PPA title/i)).toHaveValue('PPA');
   });
 
+  it('describes the team contacts without the NOAALink Worksheet', async () => {
+    renderPage();
+    await screen.findByLabelText(NAME_LABEL, { selector: '#office-name' });
+    expect(screen.getByText(/Team Contacts/i)).toBeInTheDocument();
+    expect(screen.queryByText(/NOAALink/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the three contacts that are used, and no Requisitioner or Other POC', async () => {
+    const { container } = renderPage();
+    await screen.findByLabelText(NAME_LABEL, { selector: '#office-name' });
+    for (const key of ['task_manager', 'isso', 'itso']) {
+      expect(screen.getByLabelText(/phone/i, { selector: `#${key}-phone` })).toBeInTheDocument();
+    }
+    expect(container.querySelector('[id^="requisitioner-"]')).toBeNull();
+    expect(container.querySelector('[id^="other_poc-"]')).toBeNull();
+    expect(screen.queryByText(/Requisitioner/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Other POC/i)).not.toBeInTheDocument();
+  });
+
   it('Save button is disabled until the form is dirty', async () => {
     renderPage();
     const save = await screen.findByRole('button', { name: /save/i });

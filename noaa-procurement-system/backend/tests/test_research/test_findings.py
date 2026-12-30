@@ -1,4 +1,5 @@
 """Tests for turning a search reply into validated price sources."""
+import logging
 from datetime import date
 
 import httpx
@@ -534,3 +535,254 @@ def test_resolve_redirect_needs_a_redirect_to_a_web_address(
         httpx, "get", lambda url, **k: httpx.Response(302, headers={"location": "/local"})
     )
     assert real_resolve_redirect(REDIRECT) is None
+
+
+def test_a_caller_can_refuse_a_sentence_attributed_to_more_than_one_site() -> None:
+    # For a caller to whom the site is the whole point (the mandatory-source check).
+    result = _real_result()
+    assert [s.name for s in _build(result)] == ["Creation Networks", "B&H Photo Video", "Matrix Solutions Inc."]
+    sources = findings.build_sources(result, ResearchContext(), line=LINE, single_site=True)
+    assert [s.name for s in sources] == ["B&H Photo Video", "Matrix Solutions Inc."]
+
+
+# --- what is logged ---------------------------------------------------------
+
+def test_a_dropped_price_is_logged_without_the_models_text(caplog) -> None:
+    # The site name is the model's own text and can repeat what the item or a page said.
+    name = "Secret Shop quoting the request"
+    unattributed = _result((name, "$5.00", "example.com"))
+    unattributed.supports = []
+    two_sites = _result((name, "$6.00", "example.com"))
+    two_sites.citations.append(_cite("other.example", 1))
+    two_sites.supports[0].citation_indices = [0, 1]
+    with caplog.at_level("DEBUG", logger="app.research.findings"):
+        assert _build(unattributed) == [] and _build(two_sites) == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 2 and all("Dropped a price" in m for m in messages), messages
+    assert all(f"{len(name)} characters" in m for m in messages), messages
+    assert "2 sites" in messages[1]
+    assert "Secret" not in caplog.text and "request" not in caplog.text
+
+
+# ── the name of a site is the model's text ──────────────────────────────────
+
+@pytest.mark.parametrize("unseen", ["\ufe0f", "\u200b\u202e", "\x00\x1b", "<<< >>>", "\u3164 \u2800"])
+def test_a_price_whose_site_name_is_nothing_that_can_be_seen_is_kept_under_the_site_s_domain(
+    unseen: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The search vouches for the page, not for the name: a name of nothing is no reason to lose the price."""
+    with caplog.at_level(logging.DEBUG):
+        [source] = build_sources(_result((unseen, "$300.00", "www.acme.com")), ResearchContext(), line=LINE, today=TODAY)
+    assert (source.name, source.unit_price, source.reference) == ("acme.com", 300.0, "https://www.acme.com/")
+    assert "Dropped" not in caplog.text
+
+
+def test_a_price_that_cannot_be_kept_is_dropped_with_a_word_in_the_log_that_holds_no_name(
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    """A price of nothing is no price, under whatever name: said by the name's length and the kind of fault."""
+    result = _result(("\ufe0f", "$0.00", "acme.com"), ("Zebrafinch Supplies", "$0.00", "zebrafinch.com"),
+                     ("CDW", "$310.00", "cdw.com"))
+    with caplog.at_level(logging.DEBUG):
+        sources = build_sources(result, ResearchContext(), line=LINE, today=TODAY)
+    assert [(s.name, s.unit_price) for s in sources] == [("CDW", 310.0)]
+    dropped = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Dropped")]
+    assert dropped == [
+        ("Dropped a price from a site named in 1 characters: it could not be kept as a source "
+        "(ValidationError [(('unit_price',), 'greater_than_equal')])"),
+        ("Dropped a price from a site named in 19 characters: it could not be kept as a source "
+        "(ValidationError [(('unit_price',), 'greater_than_equal')])"),
+    ]
+    assert "zebrafinch" not in caplog.text.lower() and "acme" not in caplog.text.lower()
+
+
+def test_a_price_with_no_name_and_no_site_to_know_it_by_is_dropped_and_logged_by_the_name_s_length(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A site the search gives is a plain host, so this does not come about; were it to, nothing is kept nameless."""
+    monkeypatch.setattr(findings, "_cited_site",
+                        lambda sentence, result, single_site=False: findings._Site("\u200b", result.citations[0]))
+    with caplog.at_level(logging.DEBUG):
+        assert build_sources(_result(("\ufe0f\ufe0f", "$300.00", "acme.com")), ResearchContext(), line=LINE, today=TODAY) == []
+    assert [record.getMessage() for record in caplog.records if record.getMessage().startswith("Dropped")] == [
+        ("Dropped a price from a site named in 2 characters: it could not be kept as a source "
+        "(ValidationError [(('name',), 'string_too_short')])")]
+
+
+def test_a_fraction_and_a_superscript_in_a_site_name_stay_as_the_model_wrote_them() -> None:
+    """The name is stored and shown to people: "½" is not made "1/2", nor "m²" "m2"."""
+    [source] = build_sources(_result(("Half\u200b ½ Price m² Store", "$300.00", "halfprice.com")),
+                             ResearchContext(), line=LINE, today=TODAY)
+    assert source.name == "Half ½ Price m² Store"
+
+
+# --- a sentence that names the product it prices ----------------------------
+
+DESCRIBED = EstimateLine(id="l1", description="Hot tub hammock")
+
+
+def _naming(*found: tuple[str, str, str, str]) -> SearchResult:
+    """A reply of one fully attributed sentence per (site name, product, price, domain)."""
+    sentences = [f"{site} lists {product} at {price} per unit." for site, product, price, _ in found]
+    return SearchResult(
+        text="\n".join(sentences),
+        citations=[_cite(domain, n) for n, (*_, domain) in enumerate(found)],
+        supports=[SearchSupport(text, [n]) for n, text in enumerate(sentences)],
+    )
+
+
+def _build_naming(result: SearchResult) -> list:
+    return build_sources(result, ResearchContext(), line=DESCRIBED, today=TODAY, naming=True)
+
+
+def test_a_sentence_that_names_its_product_is_read_and_the_product_kept() -> None:
+    sources = _build_naming(_naming(
+        ("Cleartub.com", "Zero Gravity Spa Hammock, SWIM Series", "$478.00", "cleartub.com"),
+        ("eBay", "Portable Outdoor Camping Hiking Water Hydro HOT TUB Hammock", "$1,299", "ebay.com"),
+    ))
+    assert [(s.name, s.unit_price, s.priced_product, s.reference) for s in sources] == [
+        ("Cleartub.com", 478.0, "Zero Gravity Spa Hammock, SWIM Series", "https://cleartub.com/"),
+        ("eBay", 1299.0, "Portable Outdoor Camping Hiking Water Hydro HOT TUB Hammock", "https://ebay.com/"),
+    ]
+
+
+@pytest.mark.parametrize(("written", "kept"), [
+    ("the Hydro Hammock Watui", "Hydro Hammock Watui"),
+    ("The Watui", "Watui"),
+    ('the "Dell 27 4K UHD Monitor - S2721QS"', "Dell 27 4K UHD Monitor - S2721QS"),
+    ("\u201cHydro Hammock\u201d", "Hydro Hammock"),
+    ("Theragun Mini", "Theragun Mini"),
+])
+def test_the_product_is_kept_without_an_article_or_quotation_marks(written: str, kept: str) -> None:
+    [source] = _build_naming(_naming(("Fatherly.com", written, "$449", "fatherly.com")))
+    assert source.priced_product == kept
+
+
+def test_a_sentence_that_says_it_names_no_product() -> None:
+    [source] = _build_naming(_result(("eBay", "$299.00", "ebay.com")))
+    assert (source.name, source.unit_price, source.priced_product) == ("eBay", 299.0, None)
+
+
+def test_a_naming_sentence_is_no_price_sentence_unless_asked_for() -> None:
+    result = _naming(("Cleartub.com", "Zero Gravity Spa Hammock", "$478.00", "cleartub.com"))
+    # It prices something other than the item: for an item with a part number that is no price.
+    with pytest.raises(UnreadableReply):
+        _build(result)
+    assert [s.priced_product for s in _build_naming(result)] == ["Zero Gravity Spa Hammock"]
+
+
+def test_a_named_product_not_attributed_by_the_search_is_dropped_like_any_other() -> None:
+    result = _naming(("Cleartub.com", "Zero Gravity Spa Hammock", "$478.00", "cleartub.com"))
+    result.supports.clear()
+    assert _build_naming(result) == []
+
+
+def test_two_products_on_one_site_are_one_source_the_first() -> None:
+    sources = _build_naming(_naming(
+        ("Fatherly.com", "Hydro Hammock Watui", "$449", "fatherly.com"),
+        ("Fatherly.com", "Hydro Hammock Bula", "$619", "fatherly.com"),
+    ))
+    assert [(s.unit_price, s.priced_product) for s in sources] == [(449.0, "Hydro Hammock Watui")]
+
+
+def test_a_long_product_name_is_cut_and_an_unseen_one_is_none() -> None:
+    [long] = _build_naming(_naming(("eBay", "Hammock " * 40, "$299", "ebay.com")))
+    assert long.priced_product is not None and len(long.priced_product) <= findings.MAX_NAME_LENGTH
+    [unseen] = _build_naming(_naming(("eBay", "\u200b\u200b", "$299", "ebay.com")))
+    assert unseen.priced_product is None
+
+
+@pytest.mark.parametrize(("line", "only"), [
+    (EstimateLine(id="l1", description="Hot tub hammock"), True),
+    (EstimateLine(id="l1", description="Hot tub hammock", part_number=" ", manufacturer=""), True),
+    (EstimateLine(id="l1", description="Hot tub hammock", part_number="ZG-150"), False),
+    (EstimateLine(id="l1", description="Hot tub hammock", manufacturer="Cleartub"), False),
+])
+def test_an_item_is_only_described_when_it_gives_no_make_and_no_part_number(line: EstimateLine, only: bool) -> None:
+    assert findings.described_only(line) is only
+
+
+# --- only a site that can sell the item --------------------------------------
+
+def test_a_price_on_a_schools_site_is_dropped() -> None:
+    result = _result(("Temple University", "$72.00", "its.temple.edu"), ("CDW", "$118.97", "cdw.com"))
+    assert [(s.name, s.unit_price) for s in _build(result)] == [("CDW", 118.97)]
+
+
+@pytest.mark.parametrize("page", [
+    "https://www.vendr.com/blog/slack-pricing",
+    "https://tropicapp.io/glossary/slack-enterprise-grid-pricing/",
+    "https://www.example.com/en/News/2026/prices.html",
+    "https://example.com/resources/guides/slack.pdf",
+    "https://blog.example.com/slack-pricing",
+    "https://community.example.com/t/what-does-it-cost/42",
+    "https://saascrmreview.com/slack-pricing/",
+    "https://www.ando.so/slack-pricing-explained",
+    "https://example.com/slack-vs-teams.html",
+])
+def test_a_price_on_a_page_whose_address_marks_an_article_is_dropped(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    domain = findings.site_of(page)
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    assert _build(_result(("A site", "$540.00", domain))) == []
+
+
+@pytest.mark.parametrize("page", [
+    "https://www.cdw.com/product/slack-enterprise-grid/123",
+    "https://example.com/blogger-kit/p/1",
+    "https://example.com/p/news",
+    "https://shop.example.com/guide-rails/42",
+    "https://shop.example.com/p/previews-monitor",
+])
+def test_a_page_is_an_article_only_by_a_whole_part_of_its_address(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: page)
+    assert [s.reference for s in _build(_result(("A site", "$540.00", findings.site_of(page))))] == [page]
+
+
+def test_an_article_does_not_take_the_place_of_a_later_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = {f"{REDIRECT}0": "https://a.example.com/blog/x", f"{REDIRECT}1": "https://b.example.com/p/1",
+             f"{REDIRECT}2": "https://c.example.com/p/1", f"{REDIRECT}3": "https://d.example.com/p/1"}
+    monkeypatch.setattr(findings, "resolve_redirect", pages.get)
+    result = _result(*[(name, "$10.00", f"{name.lower()}.example.com") for name in "ABCD"])
+    assert [s.name for s in _build(result)] == ["B", "C", "D"]
+
+
+def test_a_sentence_that_names_one_site_and_is_cited_to_another_is_dropped() -> None:
+    # The model read Dell's price in an article: the search's page is the article's.
+    assert _build(_result(("Dell.com", "$219.99", "notebookcheck.net"))) == []
+    assert _build(_result(("www.Dell.com", "$219.99", "notebookcheck.net"))) == []
+    kept = _build(_result(("Dell.com", "$219.99", "dell.com"), ("Lenovo.Com", "$9.00", "www.lenovo.com")))
+    assert [s.name for s in kept] == ["Dell.com", "Lenovo.Com"]
+    # A name that is no web address says nothing about which site: it is kept as before.
+    assert [s.name for s in _build(_result(("U.S. Plastic", "$4.00", "usplastic.com")))] == ["U.S. Plastic"]
+    assert [s.name for s in _build(_result(("Notebook shop", "$4.00", "example.net")))] == ["Notebook shop"]
+
+
+@pytest.mark.parametrize(("written", "name"), [
+    ("I will use these two sources.Tropicapp.io", "Tropicapp.io"),
+    ("Here are the prices: **CDW**", "CDW"),
+    ("GSA Advantage: ABM Federal", "ABM Federal"),
+    ("Lenovo.Com", "Lenovo.Com"),
+    ("U.S. Plastic", "U.S. Plastic"),
+    ("`cdw.com`", "cdw.com"),
+])
+def test_a_site_name_is_kept_without_what_the_model_wrote_before_it(written: str, name: str) -> None:
+    assert findings._site_name(written) == name
+
+
+def test_the_makers_own_pricing_page_and_a_gsa_one_are_where_the_price_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack = EstimateLine(id="l1", description="Enterprise Grid licence", manufacturer="Slack")
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://slack.com/pricing/enterprise")
+    assert [s.source_type for s in _build(_result(("Slack", "$180.00", "slack.com")), line=slack)] == [
+        "manufacturer_list"]
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://www.gsaadvantage.gov/pricing/p/1")
+    assert [s.source_type for s in _build(_result(("GSA Advantage", "$118.97", "gsaadvantage.gov")), line=slack)] == [
+        "gsa_advantage"]
+    # Its blog is an article all the same.
+    monkeypatch.setattr(findings, "resolve_redirect", lambda uri: "https://slack.com/blog/news/pricing-update")
+    assert _build(_result(("Slack", "$180.00", "slack.com")), line=slack) == []

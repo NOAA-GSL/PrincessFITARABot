@@ -11,15 +11,16 @@ import { FormField } from '@/components/ui/FormField';
 import { QuoteEditForm } from '@/components/wizard/QuoteEditForm';
 import { EstimateSection } from '@/components/estimate/EstimateSection';
 import { ChecklistPreview } from '@/components/packages/ChecklistPreview';
+import { SourcingSection } from '@/components/sourcing/SourcingSection';
 import { useEstimate, useEstimateIsSaving } from '@/hooks/useEstimate';
 import { useDefaults } from '@/hooks/useDefaults';
-import { intakeUpdateKey, useChecklistPreview, useUpdateIntake } from '@/hooks/useIntake';
+import { intakeUpdateKey, useChecklistPreview, useIntake, useUpdateIntake } from '@/hooks/useIntake';
 import { useEffectivePriceBasis } from '@/hooks/usePriceBasis';
 import { strictIsoDate, toIsoDate } from '@/lib/dates';
 import { isResearching } from '@/lib/estimate';
 import { formatCurrency } from '@/lib/format';
 import { NO_QUOTE_PRICES_MESSAGE, quoteTotal } from '@/lib/priceBasis';
-import { NOAALINK_CATEGORIES, deriveItiaNumber } from '@/lib/deriveIntake';
+import { deriveItiaNumber } from '@/lib/deriveIntake';
 import type { UpdateIntakeRequest } from '@/api/intake';
 import type { IntakeData, ExtractedQuoteData } from '@/types';
 
@@ -66,6 +67,8 @@ export function QuickStartReview({
   // intake is opted out of the independent estimate; Generate waits for one.
   const estimateQuery = useEstimate(intakeId);
   const preview = useChecklistPreview(intakeId);
+  // Codes suggested in the background arrive after the review mounts, so Sourcing reads the cached intake.
+  const live = useIntake(intakeId).data?.data ?? intake;
   const optedOut = useEffectivePriceBasis(intake) === 'vendor_quote';
   const estimateTotal = optedOut
     ? quoteTotal(quoteState)
@@ -244,26 +247,6 @@ export function QuickStartReview({
               <Input id="rev-del" type="date" {...intakeForm.register('delivery_schedule')} />
               <PreviouslyEntered stored={intake.delivery_schedule} />
             </FormField>
-          </Section>
-
-          <Section title="NOAALink category">
-            <div className="md:col-span-2">
-              <p className="text-sm text-gray-600 mb-2">Type of requirement (check all that apply)</p>
-              <div className="flex flex-wrap gap-4">
-                {NOAALINK_CATEGORIES.map(({ value, label }) => (
-                  <label key={value} htmlFor={`rev-nl-${value}`} className="flex items-center gap-2 text-sm">
-                    <input
-                      id={`rev-nl-${value}`}
-                      type="checkbox"
-                      value={value}
-                      className="h-4 w-4 rounded border-gray-300"
-                      {...intakeForm.register('noaalink_categories')}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </div>
           </Section>
 
           <Section title="Compliance">
@@ -525,6 +508,8 @@ export function QuickStartReview({
           </p>
         </CardBody>
       </Card>
+
+      <SourcingSection intakeId={intakeId} intake={live} compact disabled={isGenerating} />
 
       {/* Sticky footer */}
       <div className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-6 py-3 flex items-center justify-end gap-3 z-10">

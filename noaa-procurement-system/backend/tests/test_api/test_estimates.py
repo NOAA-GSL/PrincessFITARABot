@@ -452,3 +452,15 @@ def test_a_note_without_a_price_survives_source_changes(
     source_id = body["lines"][0]["sources"][0]["id"]
     line = client.delete(f"{url}/sources/{source_id}").json()["lines"][0]
     assert line["manual_note"] == "Ask the vendor about the rack kit"
+
+
+def test_seeding_copies_each_items_manufacturer(client: TestClient, temp_output_dir: Path) -> None:
+    _write_intake(temp_output_dir)
+    _write_quote(temp_output_dir, line_items=[
+        {"description": "Smart-UPS 1500", "quantity": 2, "unit_price": 700, "total": 1400,
+         "part_number": "SMT1500C", "manufacturer": " APC "},
+        {"description": "Cable", "quantity": 1, "unit_price": 5, "total": 5},
+    ])
+    response = client.post("/api/estimates/PR-1/seed", json={"quote_id": "q-1"})
+    assert response.status_code == 200
+    assert [line["manufacturer"] for line in response.json()["lines"]] == ["APC", None]

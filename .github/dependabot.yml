@@ -48,6 +48,12 @@ updates:
       # change across the image, CI, engines and types (as #98 did for 22 -> 26)
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # jsdom 31.3.0 moved the internals vitest 5.1.2 reads a Blob's bytes from,
+      # so every test that uploads a file fails (#192; vitest-dev/vitest#12288).
+      # The fix is merged upstream but unreleased. Lift this once vitest ships it
+      # and take jsdom and vitest together.
+      - dependency-name: "jsdom"
+        versions: [">=31.3.0"]
 
   # ---- Backend: FastAPI service (pip / PEP 621 pyproject.toml) ----
   - package-ecosystem: "pip"

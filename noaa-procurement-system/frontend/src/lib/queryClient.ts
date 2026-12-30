@@ -21,6 +21,14 @@ export function reportMutationError(error: unknown) {
   toast.error(describe(error));
 }
 
+/** The mutation cache's handler: a mutation with `meta.silent` reports its own failure. */
+export function onMutationError(
+  error: unknown, _variables: unknown, _onMutateResult: unknown, mutation: { meta?: Record<string, unknown> },
+) {
+  if (mutation.meta?.silent) return;
+  reportMutationError(error);
+}
+
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -35,5 +43,5 @@ export const queryClient = new QueryClient({
       // Queries render their own inline error UI; no toast (avoids loops).
     },
   }),
-  mutationCache: new MutationCache({ onError: reportMutationError }),
+  mutationCache: new MutationCache({ onError: onMutationError }),
 });

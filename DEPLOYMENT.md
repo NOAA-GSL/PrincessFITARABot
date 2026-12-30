@@ -207,8 +207,8 @@ If you ever decide to make this fully public:
 4. Re-scan with gitleaks against the full history, not just the current tree:
    `gitleaks detect --redact --verbose` (no `--no-git`).
 5. Strip team-specific files that aren't useful externally
-   (e.g. `NOAA-PROCUREMENT-README.md`, `gov-purchase-packager/reference/quote-analysis.json`
-   contains a real vendor quote — review before publishing).
+   (e.g. `NOAA-PROCUREMENT-README.md`; `gov-purchase-packager/reference/quote-analysis.json`
+   is a made-up sample — keep real vendor quotes out of it).
 6. `gh repo edit --visibility public --accept-visibility-change-consequences`.
 
 Don't do any of this casually. A public flip is one-way in practice.

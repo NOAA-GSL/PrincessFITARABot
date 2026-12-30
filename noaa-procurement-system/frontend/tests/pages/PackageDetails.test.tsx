@@ -89,6 +89,72 @@ describe('PackageDetails page', () => {
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
 
+  it('keeps the earlier documents and says so when generating again failed', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, last_attempt_failed: true })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/generating this package again did not finish/i)).toBeInTheDocument();
+    expect(screen.getByText(/from the earlier generation/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.getByText('IGCE')).toBeInTheDocument();
+  });
+
+  it('keeps showing the earlier documents while the package is generated again, then the new ones', async () => {
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    const NEW_DOC = { ...COMPLETED_PKG.documents[0], name: 'Statement of Need', filename: 'SON.pdf', file_type: 'pdf' };
+    let asked = 0;
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => {
+        asked += 1;
+        return HttpResponse.json(asked === 1
+          // An earlier attempt had failed: while another is running that is not what there is to say.
+          ? { ...COMPLETED_PKG, regenerating: true, last_attempt_failed: true }
+          : { ...COMPLETED_PKG, regenerating: false, documents: [NEW_DOC] });
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/is being generated again/i)).toBeInTheDocument();
+    expect(screen.getByText('IGCE')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    expect(success).not.toHaveBeenCalled();
+    // It asks again by itself, though the status never left "completed".
+    expect(await screen.findByText('Statement of Need', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText(/is being generated again/i)).not.toBeInTheDocument();
+    expect(success).toHaveBeenCalledTimes(1);
+  }, 10000);
+
+  it('does not call a regeneration that failed a success', async () => {
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    let asked = 0;
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => {
+        asked += 1;
+        return HttpResponse.json(asked === 1
+          ? { ...COMPLETED_PKG, regenerating: true }
+          : { ...COMPLETED_PKG, regenerating: false, last_attempt_failed: true });
+      }),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText(/is being generated again/i)).toBeInTheDocument();
+    expect(await screen.findByText(/did not finish/i, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(success).not.toHaveBeenCalled();
+  }, 10000);
+
+  it('says nothing about a failed attempt for a package that has none', async () => {
+    server.use(
+      http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...COMPLETED_PKG, last_attempt_failed: false })),
+      http.get(`${API}/intake/PR-1`, () => HttpResponse.json(INTAKE)),
+    );
+    renderAt('pkg-PR-1');
+    expect(await screen.findByText('IGCE')).toBeInTheDocument();
+    expect(screen.queryByText(/generation failed/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+  });
+
   it('leaves the checklist card out for a failed package', async () => {
     server.use(
       http.get(`${API}/packages/pkg-PR-1`, () => HttpResponse.json({ ...FAILED_PKG, checklist: [NEEDED_ITEM] })),

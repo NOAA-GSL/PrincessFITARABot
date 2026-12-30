@@ -87,6 +87,12 @@ export function LineSources({ line, mutations, busy }: LineSourcesProps) {
                       ? <a href={source.reference} target="_blank" rel="noreferrer" className="text-noaa-blue underline">{source.reference}</a>
                       : source.reference}
                   </p>
+                  {source.priced_product && (
+                    <p className="text-xs text-amber-800">
+                      Price of &ldquo;{source.priced_product}&rdquo;, a product chosen to fit the description.
+                      Check that it is the item wanted.
+                    </p>
+                  )}
                   {source.note && <p className="text-xs text-gray-500">{source.note}</p>}
                 </div>
                 <div className="flex gap-1 shrink-0">

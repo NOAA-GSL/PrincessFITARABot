@@ -327,8 +327,8 @@ def main():
             data.get('estimated_value', '0'),
             {
                 'vendor': data.get('previous_contractor', 'Vendor'),
-                'quote_number': 'B-532605',
-                'quote_date': '2/12/2026'
+                'quote_number': data.get('quote_number', 'N/A'),
+                'quote_date': data.get('quote_date', 'N/A')
             },
             {
                 'previous_amount': data.get('previous_award_amount', data.get('estimated_value'))

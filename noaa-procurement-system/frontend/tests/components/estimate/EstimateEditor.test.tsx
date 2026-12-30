@@ -45,6 +45,42 @@ describe('EstimateEditor', () => {
     expect(screen.getByText(/every line needs a cited source/i)).toBeInTheDocument();
   });
 
+  it('totals independent research and compares it with the seeded quote on the same lines', async () => {
+    server.use(
+      http.get(`${API}/estimates/PR-1`, () => HttpResponse.json(makeEstimate({
+        seeded_from_quote_id: 'q-1',
+        lines: [
+          makePricedLine({ id: 'a', suggested_unit_price: 90, quantity: 2, quote_item_index: 0 }),
+          makePricedLine({ id: 'b', suggested_unit_price: 40, quantity: 1, quote_item_index: null }),
+          makeLine({ id: 'c', description: 'Rail kit', quote_item_index: 1 }),
+        ],
+      }))),
+      http.get(`${API}/quotes/q-1`, () => HttpResponse.json({
+        quote_id: 'q-1',
+        extracted_data: { line_items: [
+          { description: 'Rack server', quantity: 2, unit_price: 100, total: 200 },
+          { description: 'Rail kit', quantity: 1, unit_price: 7, total: 7 },
+        ] },
+      })),
+    );
+    renderEditor({ quoteId: 'q-1' });
+
+    expect(await screen.findByTestId('research-total')).toHaveTextContent('$220.00');
+    expect(screen.getByText('Covers 2 of 3 lines')).toBeInTheDocument();
+    // Only line a is in both, so the comparison is $180 against $200.
+    expect(await screen.findByTestId('research-quote-total')).toHaveTextContent('$200.00');
+    expect(screen.getByText('Quote, same 1 line')).toBeInTheDocument();
+    expect(screen.getByText('Research is 10.0% under the quote on those lines')).toBeInTheDocument();
+  });
+
+  it('shows no research total before research has priced anything', async () => {
+    server.use(http.get(`${API}/estimates/PR-1`, () =>
+      HttpResponse.json(makeEstimate({ lines: [makeLine()] }))));
+    renderEditor();
+    expect(await screen.findByText('Rack server')).toBeInTheDocument();
+    expect(screen.queryByTestId('research-total')).not.toBeInTheDocument();
+  });
+
   it('says the estimate is ready when every line is priced', async () => {
     server.use(http.get(`${API}/estimates/PR-1`, () =>
       HttpResponse.json(makeEstimate({ lines: [makePricedLine()] }))));

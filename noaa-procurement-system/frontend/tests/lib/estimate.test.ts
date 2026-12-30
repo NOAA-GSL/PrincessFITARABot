@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASIS_LABELS, canSearchAgain, isQuotePriced, isResearching, isResearchTarget, linesPhrase,
-  quoteOfferLines, validateQuantity, validateUnitPrice,
+  quoteOfferLines, researchComparison, researchDifferencePhrase, validateQuantity, validateUnitPrice,
 } from '@/lib/estimate';
+import type { ExtractedQuoteData } from '@/types';
 import { makeEstimate, makeLine, makePricedLine, makeSource } from '../mocks/estimate';
 
 describe('validateUnitPrice', () => {
@@ -132,4 +133,77 @@ describe('linesPhrase', () => {
 
 it('labels the vendor quote basis', () => {
   expect(BASIS_LABELS.vendor_quote).toBe('From vendor quote');
+});
+
+describe('researchComparison', () => {
+  const quote = (items: { unit_price: number; quantity?: number; total?: number }[]): ExtractedQuoteData => ({
+    line_items: items.map((item, i) => ({
+      description: `Item ${i}`, quantity: item.quantity ?? 1, unit_price: item.unit_price, total: item.total ?? 0,
+    })),
+  } as ExtractedQuoteData);
+
+  it('sums the median research price times quantity over researched lines only', () => {
+    const estimate = makeEstimate({
+      lines: [
+        makePricedLine({ id: 'a', suggested_unit_price: 100, quantity: 2 }),
+        // An override does not change what research found.
+        makePricedLine({ id: 'b', suggested_unit_price: 10.5, manual_unit_price: 50, quantity: 3 }),
+        // Priced from the quote: no research behind it.
+        makeLine({ id: 'c', quote_unit_price: 80, price_basis: 'vendor_quote', priced: true }),
+      ],
+    });
+    const result = researchComparison(estimate, null);
+    expect(result.researchTotal).toBe(231.5);
+    expect(result.researchedCount).toBe(2);
+    expect(result.lineCount).toBe(3);
+    expect(result.matchedCount).toBe(0);
+  });
+
+  it('is null with no researched lines', () => {
+    expect(researchComparison(makeEstimate({ lines: [makeLine()] }), null).researchTotal).toBeNull();
+    expect(researchComparison(undefined, null).researchTotal).toBeNull();
+  });
+
+  it('compares with the quote price of the same lines, at the estimate quantity', () => {
+    const estimate = makeEstimate({
+      lines: [
+        makePricedLine({ id: 'a', suggested_unit_price: 90, quantity: 2, quote_item_index: 0 }),
+        // Added by hand: in the research total, not in the comparison.
+        makePricedLine({ id: 'b', suggested_unit_price: 40, quantity: 1, quote_item_index: null }),
+        // In the quote but not researched: in neither.
+        makeLine({ id: 'c', quote_item_index: 1 }),
+      ],
+    });
+    const result = researchComparison(estimate, quote([{ unit_price: 100, quantity: 5 }, { unit_price: 7 }]));
+    expect(result.researchTotal).toBe(220);
+    expect(result.matchedCount).toBe(1);
+    expect(result.matchedResearch).toBe(180);
+    expect(result.matchedQuote).toBe(200);
+  });
+
+  it('falls back to the item total over its quantity when the unit price is missing', () => {
+    const estimate = makeEstimate({
+      lines: [makePricedLine({ suggested_unit_price: 10, quantity: 1, quote_item_index: 0 })],
+    });
+    const result = researchComparison(estimate, quote([{ unit_price: 0, quantity: 4, total: 50 }]));
+    expect(result.matchedQuote).toBe(12.5);
+  });
+
+  it('skips a quote item with no price or an index past the end', () => {
+    const estimate = makeEstimate({
+      lines: [
+        makePricedLine({ id: 'a', quote_item_index: 0 }),
+        makePricedLine({ id: 'b', quote_item_index: 9 }),
+      ],
+    });
+    expect(researchComparison(estimate, quote([{ unit_price: 0 }])).matchedCount).toBe(0);
+  });
+});
+
+describe('researchDifferencePhrase', () => {
+  it('says how far research is under or over the quote', () => {
+    expect(researchDifferencePhrase(914, 1000)).toBe('Research is 8.6% under the quote');
+    expect(researchDifferencePhrase(1250, 1000)).toBe('Research is 25.0% over the quote');
+    expect(researchDifferencePhrase(1000.2, 1000)).toBe('Research matches the quote');
+  });
 });

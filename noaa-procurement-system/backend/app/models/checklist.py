@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.models.text import TextBody
+
 ChecklistSource = Literal["generated", "external"]
 
 # "will_generate" is the preview before generation; "generated"/"missing" are
@@ -43,7 +45,7 @@ class ChecklistPreviewResponse(BaseModel):
     entries: list[ChecklistEntry]
 
 
-class ChecklistProvidedRequest(BaseModel):
+class ChecklistProvidedRequest(TextBody):
     """A person marking an outside item provided, or clearing that mark."""
     provided: bool
     note: str | None = None

@@ -26,12 +26,14 @@ SENTENCES = (
 
 
 def _response(
-    text: str, chunks: list, entry_html: str | None = None, supports: list | None = None
+    text: str, chunks: list, entry_html: str | None = None, supports: list | None = None,
+    queries: list | None = None,
 ) -> SimpleNamespace:
     metadata = SimpleNamespace(
         grounding_chunks=chunks,
         grounding_supports=supports,
         search_entry_point=SimpleNamespace(rendered_content=entry_html) if entry_html else None,
+        web_search_queries=queries,
     )
     return SimpleNamespace(text=text, candidates=[SimpleNamespace(grounding_metadata=metadata)])
 
@@ -134,3 +136,17 @@ async def test_supports_with_no_text_or_no_pages_are_skipped() -> None:
     assert [(s.text, s.citation_indices) for s in result.supports] == [
         ("lists it at $5.00 per unit.", [0]),
     ]
+
+
+async def test_search_reports_the_queries_the_search_ran() -> None:
+    response = _response("No reliable price found.", None, None, None, ["unicor label printer", " ", None, 5])
+    result = await _provider(response).search("find a price")
+    # Only what is a query. They are the service's, not the model's text.
+    assert result.search_queries == ["unicor label printer"]
+
+
+async def test_search_without_queries_reports_none() -> None:
+    assert (await _provider(_response("No reliable price found.", None)).search("x")).search_queries == []
+    response = SimpleNamespace(text="No reliable price found.", candidates=[SimpleNamespace(grounding_metadata=None)])
+    assert (await _provider(response).search("x")).search_queries == []
+    assert (await _provider(SimpleNamespace(text="x", candidates=None)).search("x")).search_queries == []

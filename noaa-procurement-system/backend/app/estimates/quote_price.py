@@ -94,9 +94,10 @@ def offers(estimate: Estimate, output_dir: Path) -> dict[str, float]:
     """
     try:
         return _offers(estimate, output_dir)
-    except Exception:
+    except Exception as e:
+        # Type only, no traceback: an error's text can repeat what the quote holds.
         logger.warning(
-            "Could not work out the quote prices on offer for %s", estimate.intake_id, exc_info=True
+            "Could not work out the quote prices on offer for %s (%s)", estimate.intake_id, type(e).__name__
         )
         return {}
 

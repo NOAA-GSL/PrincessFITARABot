@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.models.checklist import ChecklistEntry
+from app.models.text import TextBody
 
 # What a package's documents were priced from. "partly_vendor_quote": some
 # lines took the quote's price because research found no independent one.
@@ -29,7 +30,7 @@ class GeneratedDocument(BaseModel):
     generated_at: str
 
 
-class PackageGenerateRequest(BaseModel):
+class PackageGenerateRequest(TextBody):
     """Request to generate a procurement package."""
     intake_id: str = Field(..., description="Intake session ID")
     convert_to_pdf: bool = Field(default=True, description="Convert Word docs to PDF")
@@ -59,6 +60,14 @@ class PackageResponse(BaseModel):
     # intake's ticks for outside items merged on read. Packages generated
     # before the checklist existed have none.
     checklist: list[ChecklistEntry] | None = None
+    # True when the package was generated again and that did not work: what is
+    # shown is the earlier package, kept as it was. Cleared by the next
+    # generation that succeeds.
+    last_attempt_failed: bool = False
+    last_attempt_at: str | None = None
+    # True while a package that is ready is being generated again: what is
+    # shown is still the earlier package, until the new one takes its place.
+    regenerating: bool = False
 
 
 class PackageListResponse(BaseModel):

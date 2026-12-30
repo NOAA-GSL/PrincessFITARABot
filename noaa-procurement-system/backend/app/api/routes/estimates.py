@@ -1,4 +1,5 @@
 """Independent cost estimate API endpoints."""
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
+from app import identity
 from app.config import Settings, get_settings
 from app.estimates import quote_price, store
 from app.estimates.merge import strip_prices
@@ -26,7 +28,9 @@ from app.models.estimate import (
     ResearchRequest,
 )
 from app.research import mode, runner
+from app.sourcing import service as sourcing_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -35,8 +39,17 @@ def _new_id() -> str:
 
 
 def _require_intake(intake_id: str, output_dir: Path) -> None:
-    if not (output_dir / "sessions" / f"intake-{intake_id}.json").exists():
+    """Stop with "not found" when the filesystem says there is no such intake; 503 when it cannot be looked at."""
+    if not identity.is_there(output_dir / "sessions" / f"intake-{intake_id}.json"):
         raise HTTPException(status_code=404, detail=f"Intake session not found: {intake_id}")
+
+
+def _has_estimate(output_dir: Path, intake_id: str) -> bool:
+    """Whether the intake has a stored estimate. 503 when that cannot be told just now: it is not "none"."""
+    try:
+        return store.exists(output_dir, intake_id)
+    except OSError as e:
+        raise identity.cannot_read(e) from None
 
 
 def _require_estimate(estimate: Estimate | None, intake_id: str) -> Estimate:
@@ -50,16 +63,22 @@ def _respond(estimate: Estimate, output_dir: Path) -> EstimateResponse:
     return EstimateResponse.from_estimate(estimate, quote_price.offers(estimate, output_dir))
 
 
+def _guard(intake_id: str, user: str | None, settings: Settings) -> None:
+    """Someone else's intake answers exactly as one with no estimate (see identity.guard_intake)."""
+    identity.guard_intake(intake_id, user, settings, f"Estimate not found: {intake_id}")
+
+
 def _mutate_existing(
-    settings: Settings, intake_id: str, apply: Callable[[Estimate | None], Estimate]
+    settings: Settings, user: str | None, intake_id: str, apply: Callable[[Estimate | None], Estimate]
 ) -> EstimateResponse:
-    """Apply a change to an estimate that must already exist.
+    """Apply a change to an estimate that must already exist, for someone who may see its intake.
 
     Checks existence before taking the lock so a request for an unknown intake
     is a plain 404 and leaves no lock file behind.
     """
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    if not store.exists(output_dir, intake_id):
+    if not _has_estimate(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
     return _respond(store.mutate(output_dir, intake_id, apply), output_dir)
 
@@ -139,10 +158,14 @@ def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
         except (TypeError, ValueError):
             quantity = 1
         part_number = item.get("part_number")
+        manufacturer = item.get("manufacturer")
         lines.append(EstimateLine(
             id=_new_id(),
             description=description,
             part_number=str(part_number) if part_number not in (None, "") else None,
+            manufacturer=(
+                manufacturer.strip() if isinstance(manufacturer, str) and manufacturer.strip() else None
+            ),
             quantity=quantity,
             quote_item_index=index - 1,
         ))
@@ -161,9 +184,11 @@ def _lines_from_quote(quote_id: str, output_dir: Path) -> list[EstimateLine]:
 @router.get("/estimates/{intake_id}", response_model=EstimateResponse)
 def get_estimate(
     intake_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Get an intake's estimate with computed totals."""
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
     estimate = _require_estimate(store.load(output_dir, intake_id), intake_id)
     return _respond(estimate, output_dir)
@@ -174,6 +199,7 @@ def seed_estimate(
     intake_id: str,
     request: EstimateSeedRequest,
     background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Create an estimate, from a quote's items or empty.
@@ -181,7 +207,13 @@ def seed_estimate(
     In agent mode an estimate seeded from a quote is researched straight away.
     """
     output_dir = Path(settings.OUTPUT_DIR)
+    identity.guard_intake(intake_id, user, settings, f"Intake session not found: {intake_id}")
     _require_intake(intake_id, output_dir)
+    if request.quote_id:
+        # The lines are copied from the quote: it must be one this person may see.
+        identity.guard_quote(
+            request.quote_id, user, settings, f"Quote not found or not yet analyzed: {request.quote_id}"
+        )
     lines = _lines_from_quote(request.quote_id, output_dir) if request.quote_id else []
     research = bool(request.quote_id) and mode.effective_research_mode() == "agent"
     run_id = _new_id()
@@ -205,6 +237,23 @@ def seed_estimate(
         )
 
     estimate = store.mutate(output_dir, intake_id, apply)
+    # Sourcing works from the lines, so start it now rather than when the
+    # Compliance step is first shown. It is secondary to the estimate: nothing
+    # here may fail the seed. Background tasks run one after another, so the
+    # short ones (SAM lookups, one suggestion call) go before price research,
+    # which can take minutes in agent mode.
+    try:
+        sourcing_service.schedule(background_tasks, output_dir, intake_id)
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logger.warning("Could not start sourcing for %s: %s", intake_id, type(exc).__name__)
+    if request.quote_id:
+        try:
+            sourcing_service.mark_suggestion_pending(output_dir, intake_id)
+        except Exception as exc:
+            logger.warning("Could not mark suggestion pending for %s: %s", intake_id, type(exc).__name__)
+        background_tasks.add_task(sourcing_service.suggest_and_store, output_dir, intake_id)
     _schedule_research(background_tasks, output_dir, estimate, started, run_id)
     return _respond(estimate, output_dir)
 
@@ -214,6 +263,7 @@ def start_research(
     intake_id: str,
     request: ResearchRequest,
     background_tasks: BackgroundTasks,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Start agent research on the estimate's unpriced lines, or on given lines."""
@@ -222,8 +272,10 @@ def start_research(
             status_code=409,
             detail="Price research is not available with the configured LLM provider.",
         )
+    # After the mode check, where an intake with no estimate is turned away too.
+    _guard(intake_id, user, settings)
     output_dir = Path(settings.OUTPUT_DIR)
-    if not store.exists(output_dir, intake_id):
+    if not _has_estimate(output_dir, intake_id):
         raise HTTPException(status_code=404, detail=f"Estimate not found: {intake_id}")
     run_id = _new_id()
     started: list[str] = []
@@ -244,6 +296,7 @@ def start_research(
 def apply_quote_prices(
     intake_id: str,
     request: QuotePriceRequest,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Price lines research could not price from the vendor quote.
@@ -271,7 +324,7 @@ def apply_quote_prices(
             raise HTTPException(status_code=409, detail="No line is waiting for a quote price.")
         return estimate
 
-    return _mutate_existing(settings, intake_id, price_from_quote)
+    return _mutate_existing(settings, user, intake_id, price_from_quote)
 
 
 @router.delete(
@@ -280,6 +333,7 @@ def apply_quote_prices(
 def remove_quote_price(
     intake_id: str,
     line_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Stop pricing a line from the vendor quote."""
@@ -288,13 +342,14 @@ def remove_quote_price(
         _find_line(estimate, line_id).quote_unit_price = None
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.post("/estimates/{intake_id}/lines", response_model=EstimateResponse)
 def add_line(
     intake_id: str,
     request: EstimateLineCreate,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Add a line to the estimate."""
@@ -303,7 +358,7 @@ def add_line(
         estimate.lines.append(EstimateLine(id=_new_id(), **request.model_dump()))
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.patch("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
@@ -311,6 +366,7 @@ def update_line(
     intake_id: str,
     line_id: str,
     request: EstimateLineUpdate,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Edit a line, including its manual price and note."""
@@ -334,13 +390,14 @@ def update_line(
         estimate.lines[estimate.lines.index(line)] = updated
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.delete("/estimates/{intake_id}/lines/{line_id}", response_model=EstimateResponse)
 def delete_line(
     intake_id: str,
     line_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Remove a line from the estimate."""
@@ -349,7 +406,7 @@ def delete_line(
         estimate.lines.remove(_find_line(estimate, line_id))
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.post(
@@ -359,6 +416,7 @@ def add_source(
     intake_id: str,
     line_id: str,
     request: PriceSourceInput,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Add a cited price source to a line."""
@@ -374,7 +432,7 @@ def add_source(
         line.sources.append(PriceSource(id=_new_id(), found_by="user", **request.model_dump()))
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.patch(
@@ -386,6 +444,7 @@ def update_source(
     line_id: str,
     source_id: str,
     request: PriceSourceUpdate,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Edit a price source."""
@@ -405,7 +464,7 @@ def update_source(
         line.sources[line.sources.index(source)] = updated
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)
 
 
 @router.delete(
@@ -416,6 +475,7 @@ def delete_source(
     intake_id: str,
     line_id: str,
     source_id: str,
+    user: str | None = Depends(identity.current_user),
     settings: Settings = Depends(get_settings),
 ) -> EstimateResponse:
     """Remove a price source from a line."""
@@ -429,4 +489,4 @@ def delete_source(
             line.clear_manual_price()
         return estimate
 
-    return _mutate_existing(settings, intake_id, apply)
+    return _mutate_existing(settings, user, intake_id, apply)

@@ -20,7 +20,7 @@ const INTAKE_RESP = {
     base_year_start: '2026-06-01',
     base_year_end: '2027-05-31',
     fisma_id: 'NOAA3500',
-    contact_name: 'Jenny Fox',
+    contact_name: 'Jane Doe',
     is_sole_source: false,
   },
   created_at: '2026-05-03T00:00:00',
@@ -163,6 +163,13 @@ async function stubIntakeQuoteAndPackage(page: Page): Promise<Calls> {
     calls.checklistReads += 1;
     await route.fulfill({ status: 200, json: CHECKLIST_PREVIEW });
   });
+  // The Sourcing section's checks; nothing to look up, and SAM is not set up.
+  await page.route(`**/api/intake/${INTAKE_ID}/sourcing`, (route) => route.fulfill({
+    status: 200,
+    json: { intake_id: INTAKE_ID, entries: [], created_at: '', updated_at: '', revision: 1,
+            warnings: [], sam_configured: false, suggestion_pending: false, intake_updated_at: null },
+  }));
+
   await page.route('**/api/quotes/upload', (route) => route.fulfill({ status: 200, json: UPLOAD_RESP }));
   await page.route(`**/api/quotes/${QUOTE_ID}/analyze`, (route) => route.fulfill({ status: 200, json: ANALYSIS_RESP }));
   await page.route(`**/api/quotes/${QUOTE_ID}`, (route) => route.fulfill({ status: 200, json: ANALYSIS_RESP }));

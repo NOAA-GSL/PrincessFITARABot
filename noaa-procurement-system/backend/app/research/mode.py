@@ -5,6 +5,7 @@ from typing import Literal
 
 from app.config import get_settings
 from app.llm.factory import LLMProviderError, get_cached_llm_provider
+from app.log_detail import error_detail
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,8 @@ def _provider_supports_search() -> bool:
     try:
         return get_cached_llm_provider().supports_search
     except LLMProviderError as e:
-        logger.warning("LLM provider unavailable, price research is manual: %s", e)
+        # By its type: the error's text says how the provider was set up.
+        logger.warning("LLM provider unavailable, price research is manual (%s)", error_detail(e))
         return False
 
 

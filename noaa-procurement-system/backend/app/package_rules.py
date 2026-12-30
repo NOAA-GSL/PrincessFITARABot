@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app import defaults
 from app.models.checklist import ChecklistEntry
 
 Intake = dict[str, Any]
@@ -41,7 +42,7 @@ def _section_508(intake: Intake) -> tuple[bool, str | None]:
     if intake.get("is_it_purchase"):
         return True, None
     if intake.get("is_it_purchase") is None:
-        return False, "The IT purchase question has not been answered"
+        return False, IT_UNANSWERED
     return False, "Marked as not an IT purchase"
 
 
@@ -76,6 +77,44 @@ ITEMS: tuple[ChecklistItem, ...] = (
 KEYS: frozenset[str] = frozenset(item.key for item in ITEMS)
 _BY_KEY = {item.key: item for item in ITEMS}
 
+IT_UNANSWERED = "The IT purchase question has not been answered"
+# How a limited path is named where the checklist says an item is not on it.
+_PATH_REASON = {"micropurchase": "Not required for a micropurchase"}
+
+
+def not_on_path(intake: Intake) -> str:
+    """The reason shown for an item the intake's purchase path leaves out."""
+    return _PATH_REASON.get(intake.get("purchase_path"), "Not required on this purchase path")
+
+
+def wanted_documents(intake: Intake) -> frozenset[str] | None:
+    """Document names this intake's purchase path is limited to; None = no limit.
+
+    An intake with no purchase path is never limited, whatever the defaults say.
+    """
+    path = intake.get("purchase_path")
+    if not path or not isinstance(path, str):
+        return None
+    # Only well-formed entries come back (defaults.forms_by_path checks them).
+    block = defaults.forms_by_path().get(path)
+    if not isinstance(block, dict):
+        return None
+    names = _names(block.get("always"))
+    if intake.get("is_it_purchase"):
+        names |= _names(block.get("it"))
+    return frozenset(names)
+
+
+def _names(value: Any) -> set[str]:
+    # Hand-edited settings: only a list of names counts.
+    return {name for name in value if isinstance(name, str)} if isinstance(value, list) else set()
+
+
+def wants(intake: Intake, document_name: str) -> bool:
+    """Whether the intake's purchase path allows this document at all."""
+    wanted = wanted_documents(intake)
+    return wanted is None or document_name in wanted
+
 
 def _external_status(entry: ChecklistEntry, intake: Intake) -> None:
     # Stored data may be malformed; only a dict under the key is a tick.
@@ -95,11 +134,28 @@ def _external_status(entry: ChecklistEntry, intake: Intake) -> None:
 def build_checklist(intake: Intake) -> list[ChecklistEntry]:
     """Applicability of every item before generation."""
     entries: list[ChecklistEntry] = []
+    wanted = wanted_documents(intake)
+    # What the path would add once the IT question is answered "yes".
+    awaiting_answer: frozenset[str] = frozenset()
+    if wanted is not None and intake.get("is_it_purchase") is None:
+        awaiting_answer = (wanted_documents({**intake, "is_it_purchase": True}) or frozenset()) - wanted
     for item in ITEMS:
         does_apply, reason = item.applies(intake)
+        source, document_name = item.source(intake), item.document_name(intake)
+        if wanted is not None:
+            # On a limited path the requirements document is always the generated Statement of Need.
+            if item.key == "requirements_document":
+                source, document_name, does_apply, reason = "generated", "Statement of Need", True, None
+            if source == "generated" and document_name in awaiting_answer:
+                # Not left out by the path: it waits on the IT answer, as it does
+                # without a path. An item's own reason for not applying stands.
+                if does_apply:
+                    does_apply, reason = False, IT_UNANSWERED
+            elif source != "generated" or document_name not in wanted:
+                does_apply, reason = False, not_on_path(intake)
         entry = ChecklistEntry(
-            key=item.key, title=item.title, source=item.source(intake), applies=does_apply,
-            reason=reason, status="not_applicable", document_name=item.document_name(intake),
+            key=item.key, title=item.title, source=source, applies=does_apply,
+            reason=reason, status="not_applicable", document_name=document_name,
         )
         if does_apply:
             if entry.source == "generated":
@@ -145,6 +201,37 @@ def applies(intake: Intake, key: str) -> bool:
 
 def is_generated_key(intake: Intake, key: str) -> bool:
     return _BY_KEY[key].source(intake) == "generated"
+
+
+# Documents the checklist makes conditional, beyond what the purchase path allows.
+_DOCUMENT_RULE = {"Brand/Sole Source": "sole_source", "Section 508": "section_508"}
+
+
+def generates(intake: Intake, document_name: str) -> bool:
+    """Whether a package for this intake gets the document.
+
+    The one decision the generator and the Package Summary both use: the
+    purchase path allows it, and its checklist rule (sole source, IT) applies.
+    """
+    if not wants(intake, document_name):
+        return False
+    key = _DOCUMENT_RULE.get(document_name)
+    return key is None or applies(intake, key)
+
+
+def tick_refusal(intake: Intake, key: str) -> str | None:
+    """Why this item cannot be marked provided on this intake, or None when it can.
+
+    Decided from the checklist as it is shown, so the purchase path counts: an
+    item the path makes generated, or drops, is no more tickable than one that
+    is always generated.
+    """
+    entry = next(e for e in build_checklist(intake) if e.key == key)
+    if entry.source == "generated":
+        return f"{key} is generated by the system and cannot be marked provided."
+    if not entry.applies and wanted_documents(intake) is not None and entry.reason == not_on_path(intake):
+        return f"{key} is not required for this purchase and cannot be marked provided."
+    return None
 
 
 def validation_warnings(intake: Intake) -> list[str]:

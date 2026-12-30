@@ -1,15 +1,21 @@
 """The package records which checklist items applied and how generation went."""
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import FillerSpy
+
 SOURCE = {"source_type": "gsa_advantage", "name": "GSA Advantage",
           "reference": "https://www.gsaadvantage.gov/item/123", "unit_price": 6100.0, "as_of_date": "2026-09-30"}
+
+
+# The estimate's line names no manufacturer, and generation reconciles sourcing
+# with the estimate as it is.
+NO_MANUFACTURER = "1 line names no manufacturer, so SAM was not checked for it."
 
 
 def _write_intake(output_dir: Path, **fields: Any) -> Path:
@@ -19,7 +25,9 @@ def _write_intake(output_dir: Path, **fields: Any) -> Path:
         "created_at": "2026-10-01T00:00:00", "updated_at": "2026-10-01T00:00:00",
         "requisition_number": "PR-1", "procurement_name": "Rack servers", "contract_type": "FFP",
         "requirement_kind": "supply", "is_sole_source": False, "is_it_purchase": True,
-        "delivery_schedule": "2026-07-01", "checklist_provided": {}, **fields,
+        "delivery_schedule": "2026-07-01", "checklist_provided": {},
+        "psc_code": "7025", "naics_code": "334111",
+        "checked_agency_inventory": True, "checked_excess_property": True, **fields,
     }))
     return path
 
@@ -29,47 +37,6 @@ def _priced_estimate(client: TestClient) -> None:
     body = client.post("/api/estimates/PR-1/lines", json={"description": "Rack server", "quantity": 2}).json()
     line_id = body["lines"][0]["id"]
     assert client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE).status_code == 200
-
-
-@dataclass
-class FillerSpy:
-    """What the fake filler was asked to do, and how it should misbehave."""
-    calls: list[str] = field(default_factory=list)
-    skip: set[str] = field(default_factory=set)                              # methods that return None
-    before: dict[str, Callable[[], None]] = field(default_factory=dict)      # run first; may raise
-    intake_data: dict[str, Any] = field(default_factory=dict)
-
-
-@pytest.fixture
-def fake_filler(monkeypatch: pytest.MonkeyPatch) -> FillerSpy:
-    """A form filler that writes a tiny file for every method it is asked for and
-    records which ones were called. Only methods the real filler has exist."""
-    from app.processors.form_filler import NOAAFormFiller as RealFiller
-
-    spy = FillerSpy()
-
-    class FakeFiller:
-        def __init__(self, intake_data: dict[str, Any], output_dir: Path, **_: Any) -> None:
-            self.output_dir = output_dir
-            spy.intake_data = intake_data
-
-        def __getattr__(self, name: str) -> Any:
-            if not hasattr(RealFiller, name):
-                raise AttributeError(name)
-
-            def fill(*args: Any, **kwargs: Any):
-                spy.calls.append(name)
-                if name in spy.before:
-                    spy.before[name]()
-                if name in spy.skip:
-                    return None
-                path = self.output_dir / f"{name}.pdf"
-                path.write_bytes(b"%PDF-1.4 fake")
-                return path
-            return fill
-
-    monkeypatch.setattr("app.processors.form_filler.NOAAFormFiller", FakeFiller)
-    return spy
 
 
 def _generate(client: TestClient, status: str = "completed") -> dict:
@@ -100,7 +67,7 @@ def test_snapshot_marks_generated_and_not_applicable(client: TestClient, temp_ou
     assert by["sole_source"]["status"] == "not_applicable"
     assert by["eo_14222"]["status"] == "needed"
     assert pkg["validation_passed"] is True
-    assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == []
+    assert pkg["validation_issues"] == [] and pkg["validation_warnings"] == [NO_MANUFACTURER]
 
 
 def test_generate_response_carries_the_snapshot(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
@@ -168,11 +135,76 @@ def test_missing_document_is_an_issue(client: TestClient, temp_output_dir: Path,
     assert pkg["validation_issues"] == ["FITARA was not generated."]
 
 
+def test_generation_reports_sourcing_warnings(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, checked_agency_inventory=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "Agency inventory has not been confirmed as checked (FAR 8.002)." in pkg["validation_warnings"]
+
+
+def test_generation_reports_a_failed_sourcing_check(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    from app.estimates import store as estimate_store
+    from app.models.sourcing import CheckResult, Sourcing, SourcingEntry
+    from app.sourcing import sam, store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    line_id = estimate_store.load(temp_output_dir, "PR-1").lines[0].id
+    now = "2026-10-18T00:00:00+00:00"
+    entry = SourcingEntry(id=f"line-{line_id}", subject="line", line_id=line_id, item=["Rack server", "", ""],
+                          checks={"sam_manufacturer": CheckResult(status="failed", note=sam.LIMIT_REACHED)})
+    store.mutate(temp_output_dir, "PR-1", lambda _: Sourcing(
+        intake_id="PR-1", entries=[entry], created_at=now, updated_at=now))
+    pkg = _generate(client)
+    assert pkg["validation_warnings"] == [f"A sourcing check failed: {sam.LIMIT_REACHED}"]
+
+
+def test_corrupt_sourcing_file_does_not_fail_generation(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    from app.sourcing import store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    store._path(temp_output_dir, "PR-1").write_text("{not json")
+    pkg = _generate(client)
+    # Read as no stored results: the line is reconciled afresh.
+    assert pkg["validation_warnings"] == [NO_MANUFACTURER]
+
+
+def test_generation_reconciles_sourcing_with_the_estimate_as_it_is_now(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy
+) -> None:
+    from app.sourcing import store
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    client.get("/api/intake/PR-1/sourcing")
+    revision = store.load(temp_output_dir, "PR-1").revision
+    body = client.post("/api/estimates/PR-1/lines", json={"description": "Rail kit", "quantity": 2}).json()
+    line_id = body["lines"][-1]["id"]
+    assert client.post(f"/api/estimates/PR-1/lines/{line_id}/sources", json=SOURCE).status_code == 200
+    pkg = _generate(client)
+    assert "2 lines name no manufacturer, so SAM was not checked for them." in pkg["validation_warnings"]
+    assert store.load(temp_output_dir, "PR-1").revision == revision  # generation writes nothing
+
+
+def test_a_sourcing_rules_error_does_not_fail_generation(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> list[str]:
+        raise RuntimeError("rules broke")
+
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    monkeypatch.setattr("app.sourcing.rules.warnings", boom)
+    pkg = _generate(client)
+    assert pkg["validation_warnings"] == []
+
+
 def test_date_gap_is_a_warning(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
     _write_intake(temp_output_dir, delivery_schedule=None)
     _priced_estimate(client)
     pkg = _generate(client)
-    assert pkg["validation_warnings"] == ["No estimated delivery date; FITARA shows TBD."]
+    assert pkg["validation_warnings"] == ["No estimated delivery date; FITARA shows TBD.", NO_MANUFACTURER]
     assert pkg["validation_passed"] is True
 
 
@@ -367,3 +399,189 @@ def test_generate_request_no_longer_takes_include_sole_source(client: TestClient
     r = client.post("/api/packages/generate", json={"intake_id": "PR-1", "include_sole_source": False})
     assert r.status_code == 200
     assert "fill_brand_sole_source" in fake_filler.calls   # the flag is ignored; the rule decides
+
+
+# --- purchase path -------------------------------------------------------------------------------
+
+
+def test_micropurchase_generates_only_its_forms(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert sorted(fake_filler.calls) == [
+        "create_package_summary", "fill_it_compliance_checklist", "fill_statement_of_need"]
+    assert {d["name"] for d in pkg["documents"]} == {
+        "Statement of Need", "Package Summary", "IT Compliance Checklist"}
+    assert pkg["validation_issues"] == []
+
+
+def test_it_micropurchase_adds_the_it_forms(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert sorted(fake_filler.calls) == [
+        "create_package_summary", "fill_it_compliance_checklist", "fill_section_508", "fill_statement_of_need"]
+
+
+def test_a_sole_source_micropurchase_generates_no_sole_source_form(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False, is_sole_source=True)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "fill_brand_sole_source" not in fake_filler.calls
+    assert _by_key(pkg)["sole_source"]["status"] == "not_applicable"
+    assert pkg["validation_issues"] == []
+
+
+def test_package_records_the_path_it_was_generated_for(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    intake = _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=False)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    record = _package_file(temp_output_dir, pkg)
+    card_documents = {d["name"] for d in pkg["documents"]}
+    assert json.loads(record.read_text())["purchase_path"] == "micropurchase"
+    assert "IGCE" not in card_documents and "fill_igce" not in fake_filler.calls      # the set that path gives
+
+    def set_path(**change: Any) -> None:
+        data = json.loads(intake.read_text())
+        data.pop("purchase_path")
+        intake.write_text(json.dumps({**data, **change}))
+
+    # Changing the intake afterwards does not relabel the package that already
+    # exists, however it is read: its documents are still the card set.
+    set_path(purchase_path="over_micropurchase")
+    assert client.get(f"/api/packages/{pkg['id']}").status_code == 200
+    assert client.get("/api/packages").status_code == 200
+    stored = json.loads(record.read_text())
+    assert stored["purchase_path"] == "micropurchase"
+    assert {d["name"] for d in stored["documents"]} == card_documents
+
+    # Generating again is a new decision: the record names the path of the
+    # documents it now holds, not the one the earlier record carried.
+    fake_filler.calls.clear()
+    again = _generate(client)
+    assert again["id"] == pkg["id"] and "fill_igce" in fake_filler.calls
+    assert json.loads(record.read_text())["purchase_path"] == "over_micropurchase"
+
+    # ...and with the path taken off the intake, none.
+    set_path()
+    _generate(client)
+    stored = json.loads(record.read_text())
+    assert "purchase_path" in stored and stored["purchase_path"] is None
+
+
+def test_a_package_with_no_path_records_none(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    stored = json.loads(_package_file(temp_output_dir, pkg).read_text())
+    assert "purchase_path" in stored and stored["purchase_path"] is None
+
+
+@pytest.mark.parametrize("is_it", [False, True])
+def test_a_card_package_never_has_a_fitara_checklist(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path, is_it: bool
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="micropurchase", is_it_purchase=is_it)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert "fill_fitara" not in fake_filler.calls
+    assert "FITARA Checklist" not in {d["name"] for d in pkg["documents"]}
+    assert _by_key(pkg)["fitara"]["status"] == "not_applicable"
+
+
+FULL_SET = [
+    "create_package_summary", "fill_fitara", "fill_iaa_attachment_b", "fill_igce",
+    "fill_it_compliance_checklist", "fill_section_508", "fill_statement_of_need",
+]
+
+
+def test_an_over_micropurchase_package_is_the_full_set(
+    client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, example_defaults: Path
+) -> None:
+    _write_intake(temp_output_dir, purchase_path="over_micropurchase", is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert "fill_fitara" in fake_filler.calls and "fill_igce" in fake_filler.calls
+    assert sorted(fake_filler.calls) == FULL_SET
+
+
+def test_a_package_with_no_path_is_the_full_set(client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy) -> None:
+    _write_intake(temp_output_dir, is_it_purchase=True)
+    _priced_estimate(client)
+    _generate(client)
+    assert sorted(fake_filler.calls) == FULL_SET
+
+
+def test_a_word_document_handed_on_in_place_of_its_pdf_is_said_in_the_package_s_warnings(
+        client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without LibreOffice, or when its conversion fails, the form filler hands on the .docx: the package says so."""
+    import zipfile
+
+    from app.api.routes.packages import word_in_place_of_pdf
+    from app.processors import form_filler
+
+    class WordOnly(form_filler.NOAAFormFiller):
+        def fill_statement_of_need(self) -> Path:
+            path = self.output_dir / "Statement_Of_Need-PR-1.docx"
+            path.write_bytes(b"PK a Word file")
+            return path
+
+    monkeypatch.setattr(form_filler, "NOAAFormFiller", WordOnly)
+    _write_intake(temp_output_dir)
+    _priced_estimate(client)
+    pkg = _generate(client)
+    said = "Statement of Need is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."
+    assert pkg["validation_warnings"] == [NO_MANUFACTURER, said]
+    assert pkg["validation_passed"] is True and pkg["validation_issues"] == []
+    assert [doc["filename"] for doc in pkg["documents"] if doc["name"] == "Statement of Need"] == [
+        "Statement_Of_Need-PR-1.docx"]
+    with zipfile.ZipFile(temp_output_dir / "packages" / pkg["id"] / f"{pkg['id']}.zip") as made:
+        assert "Statement_Of_Need-PR-1.docx" in made.namelist()
+    # Only of a Word file that stands for the document: not of a PDF, nor of a form that was not made.
+    assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.pdf"), "IAA Attachment B") == []
+    assert word_in_place_of_pdf(None, "IAA Attachment B") == []
+    assert word_in_place_of_pdf(Path("out/IAA_Attachment_B-PR-1.DOCX"), "IAA Attachment B") == [
+        "IAA Attachment B is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."]
+
+
+@pytest.mark.parametrize(("method", "name", "filename"), [
+    ("fill_statement_of_need", "Statement of Need", "Statement_Of_Need-PR-1.docx"),
+    ("fill_iaa_attachment_b", "IAA Attachment B", "IAA_Attachment_B-PR-1.docx"),
+    ("fill_brand_sole_source", "Brand/Sole Source", "Brand_Or_Sole_Source-PR-1.docx"),
+])
+def test_each_word_based_document_handed_on_as_word_has_the_warning_under_its_own_name(
+        client: TestClient, temp_output_dir: Path, fake_filler: FillerSpy, monkeypatch: pytest.MonkeyPatch,
+        method: str, name: str, filename: str) -> None:
+    """The three documents that are filled in as Word files: each is said by its name, and only the one it is."""
+    from app.processors import form_filler
+    fake = form_filler.NOAAFormFiller
+
+    class OneInWord(fake):
+        def __getattr__(self, asked: str) -> Any:
+            fill = super().__getattr__(asked)
+            if asked != method:
+                return fill
+
+            def in_word() -> Path:
+                fill()
+                path = self.output_dir / filename
+                path.write_bytes(b"PK a Word file")
+                return path
+            return in_word
+
+    monkeypatch.setattr(form_filler, "NOAAFormFiller", OneInWord)
+    _write_intake(temp_output_dir, is_sole_source=True, vendor_name="Acme")
+    _priced_estimate(client)
+    pkg = _generate(client)
+    assert method in fake_filler.calls
+    said = f"{name} is in the package as a Word document (.docx) and not as a PDF: no PDF could be made of it."
+    assert [warning for warning in pkg["validation_warnings"] if "Word document" in warning] == [said]
+    assert [doc["filename"] for doc in pkg["documents"] if doc["name"] == name] == [filename]

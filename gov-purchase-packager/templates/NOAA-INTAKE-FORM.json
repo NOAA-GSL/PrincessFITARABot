@@ -15,7 +15,7 @@
   "procurement_basic_info": {
     "requisition_number": {
       "value": "",
-      "description": "PR or Requisition number (e.g., PR-2026-001, 1305M325F0073)",
+      "description": "PR or Requisition number (e.g., PR-2026-001)",
       "required": true,
       "maps_to": ["IGCE:Summary:A8", "Statement_Of_Need:Para1", "Section508:Page0:Line5", "NOAALink:Page3:Line15", "BrandName:Para5"]
     },

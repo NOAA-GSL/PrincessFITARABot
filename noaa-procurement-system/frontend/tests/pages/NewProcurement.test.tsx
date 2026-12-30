@@ -101,6 +101,14 @@ describe('NewProcurement routing', () => {
     await waitFor(() => expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument());
   });
 
+  it('shows the Sourcing section on the Compliance step', async () => {
+    server.use(intakeHandler({ current_step: 4 }), estimateHandler());
+    renderRoute('/new/PR-1/compliance');
+    expect(await screen.findByText('Sourcing (FAR Part 8)')).toBeInTheDocument();
+    expect(screen.getByLabelText('I checked agency inventory')).toBeInTheDocument();
+    expect(screen.getByText(/Compliance flags/i)).toBeInTheDocument();
+  });
+
   it.each(['estimate', 'compliance', 'generate'])(
     'sends /%s back to Items when the intake has no estimate',
     async (path) => {
@@ -265,6 +273,92 @@ describe('NewProcurement — Intake step', () => {
     expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
     expect(put).toMatchObject({ requirement_kind: 'service', current_step: 2 });
     expect(put).not.toHaveProperty('delivery_schedule');
+  });
+
+  // An intake that is there, with a name and a purpose: what the save of the step was sent.
+  function storedIntakeBackend() {
+    const sent: { put: Record<string, unknown> | null } = { put: null };
+    server.use(
+      intakeHandler({ procurement_name: 'Laptops', purpose: 'The old ones failed.', delivery_schedule: '2026-07-01' }),
+      noEstimate, noQuotes,
+      http.put(`${API}/intake/PR-1`, async ({ request }) => {
+        sent.put = await request.json() as Record<string, unknown>;
+        return HttpResponse.json(intakeResponse({ current_step: 2 }));
+      }),
+    );
+    return sent;
+  }
+
+  // The workflow app may have given the intake a new title and reason since the
+  // page was opened: a name and a purpose nobody typed here are not put back.
+  it('sends neither the name nor the purpose of a stored intake that nobody changed on the page', async () => {
+    const sent = storedIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new/PR-1');
+
+    await user.type(await screen.findByLabelText(/^office/i), 'GSL');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.put).toMatchObject({ office: 'GSL', requisition_number: 'PR-1', current_step: 2 });
+    expect(sent.put).not.toHaveProperty('procurement_name');
+    expect(sent.put).not.toHaveProperty('purpose');
+  });
+
+  it('sends the name of a stored intake once it is changed on the page, and still not the purpose', async () => {
+    const sent = storedIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new/PR-1');
+
+    await user.type(await screen.findByLabelText(/procurement name/i), ' for the field crew');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.put).toMatchObject({ procurement_name: 'Laptops for the field crew' });
+    expect(sent.put).not.toHaveProperty('purpose');
+  });
+
+  it('sends the purpose of a stored intake once it is changed on the page, even to nothing, and still not the name', async () => {
+    const sent = storedIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new/PR-1');
+
+    await user.clear(await screen.findByLabelText(/^purpose/i));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.put).toMatchObject({ purpose: '' });
+    expect(sent.put).not.toHaveProperty('procurement_name');
+  });
+
+  it('sends neither when a name typed over is typed back as it was', async () => {
+    const sent = storedIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new/PR-1');
+
+    const name = await screen.findByLabelText(/procurement name/i);
+    await user.type(name, 's');
+    await user.type(name, '{Backspace}');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.put).not.toBeNull();
+    expect(sent.put).not.toHaveProperty('procurement_name');
+    expect(sent.put).not.toHaveProperty('purpose');
+  });
+
+  it('sends the name and the purpose of a new intake with its first save', async () => {
+    const sent = newIntakeBackend();
+    const user = userEvent.setup();
+    renderRoute('/new');
+
+    await user.type(screen.getByLabelText(/requisition number/i), 'PR-1');
+    await user.type(screen.getByLabelText(/procurement name/i), 'Rack servers');
+    await user.type(screen.getByLabelText(/delivery date/i), '2026-07-01');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    expect(await screen.findByRole('button', { name: /enter items by hand/i })).toBeInTheDocument();
+    expect(sent.put).toMatchObject({ procurement_name: 'Rack servers', purpose: '' });
   });
 
   it('marks the intakes list out of date after a save', async () => {

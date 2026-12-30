@@ -11,6 +11,11 @@ services:
     # below makes ./backend/app live-editable; --reload picks up the changes
     # without a container restart.
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/app"]
+    # For local development: this publishes the backend's port on the host. A
+    # shared deployment (IDENTITY_HEADER or SERVICE_API_TOKEN set) must NOT
+    # publish it: the identity header is trusted as given, so whoever reaches
+    # this port directly can be anyone. Remove the entry there; the frontend's
+    # nginx reaches the backend over the compose network without it.
     ports:
       - "8000:8000"
     # The .env file lives at the repo root, not next to docker-compose.yml,
