@@ -96,6 +96,10 @@ class GeminiProvider(LLMProvider):
         Documentation source: google-genai 2.23.0 types (GoogleSearch,
         GroundingMetadata, GroundingSupport) and live calls to Vertex AI.
         Last verified: 2026-10-02
+        The same types and fields were read again in the installed
+        google-genai 3.12.0 (2026-12-30, no live call): unchanged. From 3.0
+        the SDK's HTTP client is httpx2, which logs under "httpx2" and
+        "httpcore2" (quieted in app.main).
         The HTTP limit is per request, as in generate_json:
         GenerateContentConfig.http_options, HttpOptions.timeout in
         milliseconds, a whole number (installed source, verified 2026-12-09).
@@ -156,8 +160,10 @@ class GeminiProvider(LLMProvider):
         # mandatory-source prompt for a made-up item): web_search_queries
         # was present, four queries that each named the source and the item;
         # there were no citations and no supports, and rendered_content was
-        # present. That is one reply: the SDK still does not document the
-        # field as the queries that were executed.
+        # present. That is one reply: the 2.23.0 SDK did not document the
+        # field as the queries that were executed. The 3.12.0 types (read
+        # 2026-12-30) describe it as "the web search queries that were used
+        # to generate the content".
         queries = [
             query for query in (metadata.web_search_queries or [] if metadata else [])
             if isinstance(query, str) and query.strip()
@@ -181,7 +187,8 @@ class GeminiProvider(LLMProvider):
         GenerateContentConfig.http_options, HttpOptions.timeout in
         milliseconds (_api_client.get_timeout_in_seconds divides by 1000 for
         the HTTP client), and with no retry_options a call is made once.
-        Last verified: 2026-12-09
+        Last verified: 2026-12-09; read again in the installed 3.12.0 source
+        on 2026-12-30 (synchronous client): unchanged.
         """
         # The SDK call blocks; keep it off the event loop so a time limit can cancel the wait.
         return await asyncio.to_thread(self._call_json, prompt, max_tokens)

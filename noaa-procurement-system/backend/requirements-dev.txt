@@ -9,6 +9,7 @@ anyio==4.16.0
     #   fastapi
     #   google-genai
     #   httpx
+    #   httpx2
     #   starlette
     #   watchfiles
 ast-serialize==0.13.1
@@ -54,25 +55,31 @@ flatbuffers==25.12.19
     # via onnxruntime
 google-auth==2.63.7
     # via google-genai
-google-genai==2.31.0
+google-genai==3.12.0
     # via noaa-procurement-backend (pyproject.toml)
 h11==0.16.0
     # via
     #   httpcore
+    #   httpcore2
     #   uvicorn
 httpcore==1.0.9
     # via httpx
+httpcore2==2.18.4 ; sys_platform != 'emscripten'
+    # via httpx2
 httptools==0.9.0
     # via uvicorn
 httpx==0.29.0
-    # via
-    #   noaa-procurement-backend (pyproject.toml)
-    #   google-genai
+    # via noaa-procurement-backend (pyproject.toml)
+httpx2==2.18.4
+    # via google-genai
+httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
+    # via httpx2
 idna==3.22
     # via
     #   anyio
     #   email-validator
     #   httpx
+    #   httpx2
     #   requests
 iniconfig==2.3.1
     # via pytest
@@ -87,7 +94,9 @@ lxml==6.2.1
 mypy==2.5.0
     # via noaa-procurement-backend (pyproject.toml)
 mypy-extensions==1.2.0
-    # via mypy
+    # via
+    #   librt
+    #   mypy
 networkx==3.7
     # via pymupdf
 numpy==2.5.4
@@ -199,6 +208,10 @@ tabulate==0.10.0
     # via pymupdf
 tenacity==9.1.4
     # via google-genai
+truststore==0.10.5 ; sys_platform != 'emscripten'
+    # via
+    #   httpcore2
+    #   httpx2
 typing-extensions==4.16.0
     # via
     #   anyio

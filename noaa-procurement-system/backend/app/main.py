@@ -33,8 +33,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 # The HTTP client logs the address of every request it makes at INFO, and an address carries what
-# was asked for: the vendor's name sent to SAM.gov. Only its warnings are logged.
-for _http_client in ("httpx", "httpcore"):
+# was asked for: the vendor's name sent to SAM.gov. Only its warnings are logged. httpx2 and
+# httpcore2 are the client of google-genai 3 (and of the test client, where they are installed).
+for _http_client in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(_http_client).setLevel(logging.WARNING)
 
 settings = get_settings()
